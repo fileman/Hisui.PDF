@@ -294,6 +294,12 @@ public partial class MainWindow : Window
             _ = OpenAndConvertAsync(vm, path, convert);
     }
 
+    /// <summary>Shows a document made in the app (e.g. from images) as an unsaved document in an empty tab.</summary>
+    public void OpenUnsavedInTab(byte[] pdf, string title)
+    {
+        if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.ShowUnsavedAsync(pdf, title);
+    }
+
     /// <summary>An empty tab to load a document into (the current one first), else a new one; marked as claimed. Reusing
     /// an empty tab keeps it from sitting in front of the documents. Loading is async, so IsDocumentLoaded alone can't
     /// tell that a tab was just claimed by a previous file or is opening one itself.</summary>

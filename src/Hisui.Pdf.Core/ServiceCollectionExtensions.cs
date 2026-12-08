@@ -35,6 +35,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPdfTextEditService, PdfTextEditService>();
         services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
         services.AddSingleton<IPdfOcrService, PdfOcrService>();
+        services.AddSingleton<IPdfImageImporter, PdfImageImporter>();
+        services.AddSingleton<IPdfPageImageExporter, PdfPageImageExporter>();
+        services.AddSingleton<IPdfTextExporter, PdfTextExporter>();
+        services.AddSingleton<IPdfAttachmentService, PdfAttachmentService>();
         return services;
     }
 }

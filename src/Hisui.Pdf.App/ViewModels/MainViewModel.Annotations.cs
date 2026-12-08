@@ -267,6 +267,7 @@ public partial class MainViewModel
         StartPresentationCommand.NotifyCanExecuteChanged();
         SetContinuousViewCommand.NotifyCanExecuteChanged();
         SelectAllPageFieldsCommand.NotifyCanExecuteChanged();
+        RaiseCreateExportCanExecute();
     }
 
     public bool IsAnnotationActive => ActiveTool != AnnotationTool.None;

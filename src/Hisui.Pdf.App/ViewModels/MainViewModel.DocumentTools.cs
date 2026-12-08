@@ -46,7 +46,9 @@ public partial class MainViewModel
 
     // ── Convert (PDF to Word / text / images) ───────────────────────────────
 
-    /// <summary>Exports the open document: "docx" (Word), "txt" (plain text) or "png" (one image per page, into a folder).</summary>
+    /// <summary>Exports the open document: "docx" (Word), "txt" (plain text), "html" (the text as simple HTML, a section
+    /// per page) or "png" (one image per page at 150 DPI, into a folder: the command-line export; the app's menu uses the
+    /// page-image export with its options).</summary>
     [RelayCommand(CanExecute = nameof(HasDocument))]
     public async Task ConvertAsync(string format)
     {
@@ -57,6 +59,7 @@ public partial class MainViewModel
         {
             "docx" => await _dialogs.SaveFileAsync(baseName + ".docx", ".docx", _loc["Picker.WordType"]),
             "txt" => await _dialogs.SaveFileAsync(baseName + ".txt", ".txt", _loc["Picker.TextType"]),
+            "html" => await _dialogs.SaveFileAsync(baseName + ".html", ".html", _loc["Picker.HtmlType"]),
             "xlsx" => await _dialogs.SaveFileAsync(baseName + ".xlsx", ".xlsx", _loc["Picker.ExcelType"]),
             "pptx" => await _dialogs.SaveFileAsync(baseName + ".pptx", ".pptx", _loc["Picker.PowerPointType"]),
             "png" => await _dialogs.PickFolderAsync(),
@@ -87,6 +90,11 @@ public partial class MainViewModel
                 case "txt":
                     var text = await _textExtractor.ExtractTextAsync(current, null, ct);
                     await File.WriteAllTextAsync(target, text.Replace("\f", "\r\n\r\n"), ct);
+                    break;
+                case "html":
+                    var html = await _textExporter.ExportHtmlAsync(current,
+                        new HtmlExportOptions(baseName, CurrentLanguage, _loc["Export.Html.PageHeading"]), ct);
+                    await File.WriteAllTextAsync(target, html, new System.Text.UTF8Encoding(false), ct);
                     break;
                 case "png":
                     var count = await _renderer.GetPageCountAsync(current, ct);

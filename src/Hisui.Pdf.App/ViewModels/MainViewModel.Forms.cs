@@ -68,6 +68,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsBookmarksPanel));
         _ = RefreshCommentsAsync();
         _ = RefreshBookmarksAsync();
+        OnPropertyChanged(nameof(IsAttachmentsPanel));
+        _ = RefreshAttachmentsAsync();
         if (!IsFormLayoutMode) ClearFieldSelection();
     }
 

@@ -73,6 +73,8 @@ public partial class DocumentView : UserControl
         viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
         viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
         viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
+        viewModel.PromptImageImportAsync = title => CreateExportDialogs.ImageImportAsync(Owner, title);
+        viewModel.PromptPageImageExportAsync = prompt => CreateExportDialogs.PageImageExportAsync(Owner, prompt);
         viewModel.PromptPageColorsAsync = (paper, ink) => PromptPageColorsAsync(Owner, paper, ink);
         viewModel.FullScreenToggleRequested += () => (TopLevel.GetTopLevel(this) as MainWindow)?.ToggleFullScreen();
         viewModel.PickSignatureImageAsync = async () =>
@@ -289,6 +291,7 @@ public partial class DocumentView : UserControl
         flyout.Items.Add(recent);
         flyout.Items.Add(MakeItem(loc["Menu.OpenInNewWindow"], vm.OpenInNewWindowCommand));
         flyout.Items.Add(MakeItem(loc["Menu.NewWindow"], vm.NewWindowCommand));
+        flyout.Items.Add(MakeItem(loc["Menu.CreateFromImages"], vm.CreatePdfFromImagesCommand, "IconImage"));
         flyout.Items.Add(new Separator());
 
         flyout.Items.Add(MakeItem(loc["Menu.Save"], vm.SaveCommand, "IconSave", new KeyGesture(Key.S, KeyModifiers.Control)));
@@ -298,8 +301,9 @@ public partial class DocumentView : UserControl
         saveOther.Items.Add(MakeItem(loc["Menu.ReducedSize"], vm.CompressCommand));
         flyout.Items.Add(saveOther);
         var convert = new MenuItem { Header = loc["Menu.Convert"], IsEnabled = vm.IsDocumentLoaded, Icon = Glyph("IconExport") };
-        foreach (var (key, format) in new[] { ("Menu.ConvertWord", "docx"), ("Menu.ConvertExcel", "xlsx"), ("Menu.ConvertPowerPoint", "pptx"), ("Menu.ConvertText", "txt"), ("Menu.ConvertImages", "png") })
+        foreach (var (key, format) in new[] { ("Menu.ConvertWord", "docx"), ("Menu.ConvertExcel", "xlsx"), ("Menu.ConvertPowerPoint", "pptx"), ("Menu.ConvertText", "txt"), ("Menu.ConvertHtml", "html") })
             convert.Items.Add(new MenuItem { Header = loc[key], Command = vm.ConvertCommand, CommandParameter = format });
+        convert.Items.Add(MakeItem(loc["Menu.ConvertImages"], vm.ExportPageImagesCommand));
         convert.Items.Add(new Separator());
         convert.Items.Add(MakeItem(loc["Menu.ExtractImages"], vm.ExtractImagesCommand));
         flyout.Items.Add(convert);

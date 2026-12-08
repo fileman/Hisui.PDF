@@ -779,6 +779,20 @@
                                 <Viewbox Classes="rail-caption"><TextBlock Classes="rail-caption" Text="{loc:Tr Rail.Bookmarks}" /></Viewbox>
                             </StackPanel>
                         </ToggleButton>
+                        <ToggleButton Classes="rail" Command="{Binding ToggleToolPanelCommand}"
+                                      CommandParameter="{x:Static vm:RibbonTab.Attachments}"
+                                      ToolTip.Tip="{loc:Tr Rail.Attachments}" AutomationProperties.Name="{loc:Tr Rail.Attachments}">
+                            <ToggleButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{x:Static BoolConverters.And}">
+                                    <Binding Path="IsToolPanelOpen" />
+                                    <Binding Path="RibbonTab" Converter="{StaticResource EnumToBool}" ConverterParameter="Attachments" />
+                                </MultiBinding>
+                            </ToggleButton.IsChecked>
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <Path Classes="glyph" Width="18" Height="18" Data="M11 4.5L5.8 9.7a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.6 7.7a4.5 4.5 0 0 0 6.4 6.4l3.5-3.5" />
+                                <Viewbox Classes="rail-caption"><TextBlock Classes="rail-caption" Text="{loc:Tr Rail.Attachments}" /></Viewbox>
+                            </StackPanel>
+                        </ToggleButton>
                     </StackPanel>
                 </Border>
 
@@ -855,6 +869,12 @@
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconAdd}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Add}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding InsertImagesCommand}" ToolTip.Tip="{loc:Tr Cmd.InsertImages.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconImage}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.InsertImages}" />
                                     </StackPanel>
                                 </Button>
                                 <Button Classes="ribbon-small" Command="{Binding ReplacePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Replace.Tooltip}">
@@ -1275,6 +1295,45 @@
                                                 <TextBlock Grid.Column="1" Text="{Binding PageLabel}" FontSize="10.5" Margin="6,0,0,0"
                                                            Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                             </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+
+                            <!-- ATTACHMENTS: files embedded in the document; extracting saves a copy, never opens it -->
+                            <StackPanel Spacing="4"
+                                        IsVisible="{Binding RibbonTab, Converter={StaticResource EnumToBool}, ConverterParameter=Attachments}">
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Attachments.Section}" />
+                                <Button Classes="ribbon-small" Command="{Binding AddAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Add.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconAdd}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Add}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding ExtractAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Extract.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconExtract}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Extract}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding RemoveAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Remove.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Remove}" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Classes="dialog-hint" Text="{loc:Tr Attachments.Empty}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
+                                           IsVisible="{Binding !AttachmentRows.Count}" />
+                                <ListBox ItemsSource="{Binding AttachmentRows}" SelectedItem="{Binding SelectedAttachment, Mode=TwoWay}"
+                                         Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AttachmentRow">
+                                            <StackPanel Spacing="1" ToolTip.Tip="{Binding Description}">
+                                                <TextBlock Text="{Binding Name}" FontSize="12" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Details}" FontSize="10.5" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
+                                                <TextBlock Text="{Binding Description}" IsVisible="{Binding HasDescription}" FontSize="10.5"
+                                                           TextWrapping="Wrap" MaxHeight="48" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
@@ -1950,6 +2009,8 @@
                                        TextAlignment="Center" />
                             <Button Content="{loc:Tr Empty.OpenButton}" Command="{Binding OpenCommand}"
                                     Classes="primary" Padding="22,9" HorizontalAlignment="Center" />
+                            <Button Content="{loc:Tr Menu.CreateFromImages}" Command="{Binding CreatePdfFromImagesCommand}"
+                                    Classes="recent-link" HorizontalAlignment="Center" />
                         </StackPanel>
 
                         <Grid IsVisible="{Binding HasRecentFiles}" RowDefinitions="Auto,Auto,Auto,*" Margin="28,20,28,8">

@@ -48,6 +48,10 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfWordExporter _wordExporter;
     private readonly IPdfMetadataService _metadata;
     private readonly IPdfSecurityService _security;
+    private readonly IPdfImageImporter _imageImporter;
+    private readonly IPdfPageImageExporter _pageImageExporter;
+    private readonly IPdfTextExporter _textExporter;
+    private readonly IPdfAttachmentService _attachments;
     private readonly IPrintService _print;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
@@ -94,6 +98,10 @@ public partial class MainViewModel : ObservableObject
         IPdfWordExporter wordExporter,
         IPdfMetadataService metadata,
         IPdfSecurityService security,
+        IPdfImageImporter imageImporter,
+        IPdfPageImageExporter pageImageExporter,
+        IPdfTextExporter textExporter,
+        IPdfAttachmentService attachments,
         IPrintService print,
         IWindowService windows,
         ILocalizer localizer,
@@ -127,6 +135,10 @@ public partial class MainViewModel : ObservableObject
         _wordExporter = wordExporter;
         _metadata = metadata;
         _security = security;
+        _imageImporter = imageImporter;
+        _pageImageExporter = pageImageExporter;
+        _textExporter = textExporter;
+        _attachments = attachments;
         _print = print;
         _windows = windows;
         _loc = localizer;
@@ -315,7 +327,7 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, stamp) = loaded.Value;
+            var (bytes, wasEncrypted, stamp, zone) = loaded.Value;
 
             await ShowNewDocumentAsync(bytes, () =>
             {
@@ -329,7 +341,7 @@ public partial class MainViewModel : ObservableObject
                 _currentPath = path; // before Title: the tab tooltip reads it when Title changes
                 _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
                 Title = $"Hisui PDF — {Path.GetFileName(path)}";
-            }, ct);
+            }, ct, new SourceZone(zone));
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
@@ -346,7 +358,9 @@ public partial class MainViewModel : ObservableObject
     /// cancelled from there on, such as its signature check (a save must know about its signatures) and its encrypted
     /// flag.
     /// </summary>
-    private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct)
+    /// <param name="zone">The Mark of the Web of the file <paramref name="bytes"/> were read from; null when they were not
+    /// read from a file (made in the app, recovered): unknown.</param>
+    private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct, SourceZone? zone = null)
     {
         var (count, labels) = await _pageService.ReadPageCountAndLabelsAsync(bytes, ct);
 
@@ -355,6 +369,8 @@ public partial class MainViewModel : ObservableObject
         _session = new PdfDocumentSession();
         var sourceId = _session.AddSource(bytes, count);
         _session.SetInitialPageLabels(sourceId, labels); // the file's own: no edit, and a save keeps its /PageLabels
+        _sourceZones.Clear(); // the previous document's sources
+        if (zone is { } z) _sourceZones[sourceId] = z.Zone;
         _savedVersion = _session.Version;
         _pageGeometry.Clear();
         _thumbCache.Clear();
@@ -444,13 +460,19 @@ public partial class MainViewModel : ObservableObject
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
+            // The Mark of the Web the file gets: the most restrictive of its sources' and, over the same file, of its own
+            // (the move below would drop that).
+            var sameFile = SamePath(_currentPath, path);
+            var sourcesZone = MostRestrictiveSourceZone();
             // Write beside the target and swap, so a failure mid-write never leaves a truncated original.
             var stamp = await Task.Run(() =>
             {
                 var temp = path + ".tmp";
                 try
                 {
+                    var zone = sameFile ? ZoneIdentifier.MostRestrictive([ReadZone(path), sourcesZone]) : sourcesZone;
                     File.WriteAllBytes(temp, bytes);
+                    MarkFile(temp, zone); // before the stamp: writing the stream may touch the file's times
                     var written = FileStamp.TryOf(temp);
                     File.Move(temp, path, overwrite: true);
                     // The move keeps the stamp; a file that no longer has it (written again already) gets none: unknown.
@@ -782,10 +804,10 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
-            _session.AddSource(bytes, count);
+            _sourceZones[_session.AddSource(bytes, count)] = zone;
             if (wasEncrypted) SetOpenedFromEncrypted(true); // a merged encrypted source enables "remove password"
             await LoadPageSizesAsync(ct);
             SyncPagesFromSession();
@@ -796,11 +818,16 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// Reads a PDF and, if it is encrypted, prompts (via the view) for a password and decrypts it so any
     /// library can read it. Returns the readable bytes plus whether the file was encrypted and the file's stamp as read,
-    /// or null if the user cancelled the password prompt.
+    /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
+    /// same trip off the UI thread.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, string? Zone)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
-        var (bytes, stamp) = await Task.Run(() => FileStamp.Read(path), ct);
+        var (bytes, stamp, zone) = await Task.Run(() =>
+        {
+            var (b, s) = FileStamp.Read(path);
+            return (b, s, ReadZone(path));
+        }, ct);
 
         var wasEncrypted = await _security.IsEncryptedAsync(bytes, ct); // a full parse: never on the UI thread
         if (wasEncrypted)
@@ -809,7 +836,7 @@ public partial class MainViewModel : ObservableObject
             if (password is null) return null;
             bytes = await _security.DecryptAsync(bytes, password, ct);
         }
-        return (bytes, wasEncrypted, stamp);
+        return (bytes, wasEncrypted, stamp, zone);
     }
 
     private void SyncPagesFromSession()
@@ -1170,6 +1197,10 @@ public partial class MainViewModel : ObservableObject
         catch (OperationCanceledException)
         {
             StatusMessage = _loc["Status.Canceled"];
+        }
+        catch (AttachmentException ex)
+        {
+            StatusMessage = AttachmentErrorText(ex);
         }
         catch (Exception ex)
         {

@@ -195,6 +195,13 @@ internal sealed class PdfPageService : IPdfPageService
             if (outline.Count > 0)
                 OutlineIO.Write(output, outline, i => i >= 0 && i < flatPages.Count ? flatPages[i] : null);
 
+            // Attached files (the catalog's /EmbeddedFiles) of every source with a page in the document: page import
+            // leaves them behind, and the attachments panel lists them as the document's.
+            if (wholeDocument)
+                EmbeddedFileTree.CopyInto(output, pages.Select(p => p.SourceDocumentId).Distinct()
+                    .SelectMany(id => EmbeddedFileTree.Entries(importers[id], cancellationToken)).ToList(),
+                    EmbeddedFileTree.MaxCopyBytes, cancellationToken);
+
             if (copyOf is not null)
                 IsolateFormFields(output, () => RootFieldNames(copyOf, importers, cancellationToken));
 
