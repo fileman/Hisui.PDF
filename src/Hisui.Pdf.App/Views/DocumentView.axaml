@@ -52,6 +52,12 @@
         <StreamGeometry x:Key="IconCompress">M8 2v6 M5.5 5.5L8 8l2.5-2.5 M4 11.5h8 M4 13.5h8</StreamGeometry>
         <StreamGeometry x:Key="IconPages">M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z</StreamGeometry>
         <StreamGeometry x:Key="IconTools">M3 5h10 M3 11h10 M6 3v4 M10 9v4</StreamGeometry>
+        <StreamGeometry x:Key="IconBlankPage">M4 2h6l2.5 2.5V14H4z M8 7v4 M6 9h4</StreamGeometry>
+        <StreamGeometry x:Key="IconDuplicate">M5.5 5h7v9h-7z M3.5 11V2h7</StreamGeometry>
+        <StreamGeometry x:Key="IconReplace">M2.5 5.5h9 M9 3l2.5 2.5L9 8 M13.5 10.5h-9 M7 8l-2.5 2.5L7 13</StreamGeometry>
+        <StreamGeometry x:Key="IconMoveTo">M2 8h8.5 M8 5l3 3-3 3 M13.5 3v10</StreamGeometry>
+        <StreamGeometry x:Key="IconCrop">M4.5 1.5v10h10 M1.5 4.5h10v10</StreamGeometry>
+        <StreamGeometry x:Key="IconPageLabel">M2 8.5l6.5-6.5H14v5.5L7.5 14z M10.8 5.2h.01</StreamGeometry>
 
         <!-- Annotation tool glyphs (16-unit coordinate space, stroked, no fill) -->
         <StreamGeometry x:Key="IconHighlight">M5 11l6-6 3 3-6 6H5z M3 14h10</StreamGeometry>
@@ -768,16 +774,52 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.MoveDown.Tooltip}" />
                                     </StackPanel>
                                 </Button>
+                                <Button Classes="ribbon-small" Command="{Binding MovePagesToCommand}" ToolTip.Tip="{loc:Tr Cmd.MoveTo.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconMoveTo}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.MoveTo}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Classes="ribbon-small" Command="{Binding DeleteSelectedCommand}" ToolTip.Tip="{loc:Tr Cmd.Delete.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Delete}" />
                                     </StackPanel>
                                 </Button>
+                                <Button Classes="ribbon-small" Command="{Binding DuplicatePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Duplicate.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDuplicate}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Duplicate}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding InsertBlankPageCommand}" ToolTip.Tip="{loc:Tr Cmd.InsertBlank.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconBlankPage}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.InsertBlank}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Classes="ribbon-small" Command="{Binding AddFilesCommand}" ToolTip.Tip="{loc:Tr Cmd.Add.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconAdd}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Add}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding ReplacePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Replace.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconReplace}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Replace}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding CropPagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Crop.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconCrop}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Crop}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding EditPageLabelsCommand}" ToolTip.Tip="{loc:Tr Cmd.PageLabels.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconPageLabel}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.PageLabels}" />
                                     </StackPanel>
                                 </Button>
                                 <Button Classes="ribbon-small" Command="{Binding ExtractSelectedCommand}" ToolTip.Tip="{loc:Tr Cmd.Extract.Tooltip}">
@@ -1406,10 +1448,41 @@
                         <TextBlock DockPanel.Dock="Top" Text="{Binding PageCountLabel}"
                                    FontSize="11" FontWeight="SemiBold" LetterSpacing="1"
                                    Foreground="{DynamicResource RibbonCaptionBrush}" Margin="2,0,0,12" />
-                        <ListBox x:Name="ThumbList" Classes="thumbs"
+                      <Panel>
+                        <!-- Ctrl/Shift extend the selection; drag moves the selected pages (code-behind); the context
+                             menu (right click, Shift+F10, Menu key) and the keys below reach every page command. -->
+                        <ListBox x:Name="ThumbList" Classes="thumbs" SelectionMode="Multiple"
                                  ItemsSource="{Binding Pages}"
                                  SelectedItem="{Binding SelectedPage, Mode=TwoWay}"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="{loc:Tr Thumbs.Name}">
+                            <ListBox.KeyBindings>
+                                <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectedCommand}" />
+                                <KeyBinding Gesture="Alt+Up" Command="{Binding MoveUpCommand}" />
+                                <KeyBinding Gesture="Alt+Down" Command="{Binding MoveDownCommand}" />
+                                <KeyBinding Gesture="Ctrl+D" Command="{Binding DuplicatePagesCommand}" />
+                            </ListBox.KeyBindings>
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="{loc:Tr Cmd.RotateRight.Tooltip}" Command="{Binding RotateRightCommand}" InputGesture="Ctrl+R" />
+                                    <MenuItem Header="{loc:Tr Cmd.RotateLeft.Tooltip}" Command="{Binding RotateLeftCommand}" InputGesture="Ctrl+Shift+R" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Duplicate}" Command="{Binding DuplicatePagesCommand}" InputGesture="Ctrl+D" />
+                                    <MenuItem Header="{loc:Tr Cmd.InsertBlank}" Command="{Binding InsertBlankPageCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Add}" Command="{Binding AddFilesCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Replace}" Command="{Binding ReplacePagesCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveUp.Tooltip}" Command="{Binding MoveUpCommand}" InputGesture="Alt+Up" />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveDown.Tooltip}" Command="{Binding MoveDownCommand}" InputGesture="Alt+Down" />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveTo}" Command="{Binding MovePagesToCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Crop}" Command="{Binding CropPagesCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.PageLabels}" Command="{Binding EditPageLabelsCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Extract}" Command="{Binding ExtractSelectedCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Delete}" Command="{Binding DeleteSelectedCommand}" InputGesture="Delete" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <WrapPanel Orientation="Horizontal" />
@@ -1422,22 +1495,39 @@
                                                 BorderBrush="#22000000" BorderThickness="1"
                                                 CornerRadius="3" Width="{Binding ThumbWidth}" Height="{Binding ThumbHeight}"
                                                 ClipToBounds="True" HorizontalAlignment="Center">
-                                            <Image Source="{Binding Thumbnail}"
-                                                   Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
-                                                   Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                   RenderTransformOrigin="50%,50%">
-                                                <Image.RenderTransform>
-                                                    <RotateTransform Angle="{Binding RotationAngle}" />
-                                                </Image.RenderTransform>
-                                            </Image>
+                                            <Panel>
+                                                <Image Source="{Binding Thumbnail}"
+                                                       Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                                                       Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       RenderTransformOrigin="50%,50%">
+                                                    <Image.RenderTransform>
+                                                        <RotateTransform Angle="{Binding RotationAngle}" />
+                                                    </Image.RenderTransform>
+                                                </Image>
+                                                <!-- What the page's crop hides, turned with the image -->
+                                                <views:CropShade Crop="{Binding CropFraction}"
+                                                                 Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                 RenderTransformOrigin="50%,50%">
+                                                    <views:CropShade.RenderTransform>
+                                                        <RotateTransform Angle="{Binding RotationAngle}" />
+                                                    </views:CropShade.RenderTransform>
+                                                </views:CropShade>
+                                            </Panel>
                                         </Border>
-                                        <TextBlock Text="{Binding PageNumber}" FontSize="11.5"
-                                                   HorizontalAlignment="Center"
+                                        <TextBlock Text="{Binding Label}" FontSize="11.5"
+                                                   HorizontalAlignment="Center" MaxWidth="110" TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{Binding PageNumber}"
                                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                     </StackPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                        <!-- Insertion marker of a thumbnail drag (code-behind) -->
+                        <Canvas x:Name="ThumbDropLayer" IsHitTestVisible="False" ClipToBounds="True">
+                            <Rectangle x:Name="ThumbDropMarker" IsVisible="False" Fill="{DynamicResource RibbonAccentBrush}" RadiusX="1.5" RadiusY="1.5" />
+                        </Canvas>
+                      </Panel>
                     </DockPanel>
                 </Border>
 
@@ -1488,6 +1578,7 @@
                                                 <!-- The thumbnail stands in (blurry) until the full render arrives and covers it. -->
                                                 <Image Source="{Binding Thumbnail}" Stretch="Fill" />
                                                 <Image Source="{Binding Preview}" Stretch="Fill" />
+                                                <views:CropShade Crop="{Binding CropFraction}" />
                                                 <views:TextSelectionLayer Page="{Binding}" />
                                                 <views:LinkLayer Page="{Binding}" />
                                                 <views:FieldLayer Page="{Binding}" />
@@ -1516,6 +1607,10 @@
                                    Height="{Binding PreviewDisplayHeight}"
                                    HorizontalAlignment="Left" VerticalAlignment="Top">
                             </Image>
+                            <views:CropShade Crop="{Binding SelectedPage.CropFraction}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
 
             <!-- Search-match highlight layer (over the image, under the annotation canvas) -->
                             <ItemsControl x:Name="HighlightLayer" ItemsSource="{Binding Highlights}"
@@ -1694,7 +1789,7 @@
                                     ToolTip.Tip="{loc:Tr ViewBar.PrevPage}" AutomationProperties.Name="{loc:Tr ViewBar.PrevPage}">
                                 <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconChevronLeft}" />
                             </Button>
-                            <TextBox x:Name="PageNumberBox" Width="44" Height="28" MinHeight="28" Padding="4,0"
+                            <TextBox x:Name="PageNumberBox" MinWidth="44" MaxWidth="96" Height="28" MinHeight="28" Padding="4,0"
                                      TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12.5"
                                      Text="{Binding PageNumberText, UpdateSourceTrigger=LostFocus}"
                                      KeyDown="OnPageNumberKeyDown"

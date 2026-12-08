@@ -11,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Reactive;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Hisui.Pdf.App.Localization;
 using Hisui.Pdf.App.Services;
 using Hisui.Pdf.App.ViewModels;
@@ -68,6 +69,10 @@ public partial class DocumentView : UserControl
         viewModel.PromptOcrLanguagesAsync = (store, current) => ToolDialogs.PromptOcrLanguagesAsync(Owner, store, current);
         viewModel.PromptBatchAsync = () => ToolDialogs.PromptBatchAsync(Owner);
         viewModel.ChooseAsync = (message, choices) => FormDialog.ChooseAsync(Owner, "Hisui PDF", message, choices);
+        viewModel.PromptCropAsync = prompt => PageToolDialogs.CropAsync(Owner, prompt);
+        viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
+        viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
+        viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
         viewModel.PickSignatureImageAsync = async () =>
         {
             var picker = new SignatureManagerDialog(_signatures);
@@ -158,7 +163,13 @@ public partial class DocumentView : UserControl
         {
             thumbs.GetObservable(Visual.BoundsProperty).Subscribe(new AnonymousObserver<Rect>(_ => UpdateThumbLayout()));
             if (DataContext is MainViewModel tvm)
+            {
                 tvm.Pages.CollectionChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(UpdateThumbLayout);
+                // The page commands act on the whole selection; edits that rebuild or move the pages select them again.
+                thumbs.SelectionChanged += (_, _) => tvm.SetPageSelection(thumbs.SelectedItems?.OfType<PageItemViewModel>() ?? []);
+                tvm.PageSelectionRequested += pages => SelectThumbs(thumbs, pages);
+            }
+            WireThumbDrag(thumbs);
         }
 
         // Track the scroll viewport (for fit-width/height) and handle the wheel (Ctrl = zoom, edge = page flip).
@@ -949,6 +960,174 @@ public partial class DocumentView : UserControl
         {
             if (DataContext is MainViewModel vm) vm.StatusMessage = Localizer.Instance.Format("Status.Error", ex.Message);
         }
+    }
+
+    // ── Thumbnail selection and drag-reorder ─────────────────────────────────
+
+    /// <summary>Makes <paramref name="pages"/> the thumbnail selection (the first one current) and shows the first.</summary>
+    private static void SelectThumbs(ListBox list, IReadOnlyList<PageItemViewModel> pages)
+    {
+        if (list.DataContext is not MainViewModel vm || list.Selection is not { } selection) return;
+        selection.BeginBatchUpdate();
+        try
+        {
+            selection.Clear();
+            foreach (var page in pages)
+                if (vm.Pages.IndexOf(page) is var index and >= 0) selection.Select(index);
+        }
+        finally
+        {
+            selection.EndBatchUpdate();
+        }
+        if (pages.Count > 0) list.ScrollIntoView(pages[0]);
+    }
+
+    // The drag is the list's own (pointer capture, no system drag-and-drop): nothing of it reaches the window's file drop
+    // handlers, so dropping files from Explorer works as before.
+    private const double ThumbDragThreshold = 6, ThumbAutoScrollEdge = 28, ThumbAutoScrollStep = 14;
+    private PageItemViewModel? _thumbPressed;
+    private Point _thumbPressPoint;
+    private bool _thumbDragging, _thumbSelectOnRelease;
+    private IReadOnlyList<PageItemViewModel> _thumbDragPages = [];
+    private int _thumbDropIndex = -1;
+
+    private void WireThumbDrag(ListBox list)
+    {
+        list.AddHandler(PointerPressedEvent, OnThumbPressed, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerMovedEvent, OnThumbMoved, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerReleasedEvent, OnThumbReleased, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerCaptureLostEvent, (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, list)) EndThumbDrag(); // the list's own capture (the drag), not an item's
+        });
+        list.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (!_thumbDragging || e.Key != Key.Escape) return;
+            EndThumbDrag(); // Esc drops the drag where it started
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private void OnThumbPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+        if (sender is not ListBox list || !e.GetCurrentPoint(list).Properties.IsLeftButtonPressed) return;
+        if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not PageItemViewModel page) return;
+        _thumbPressed = page;
+        _thumbPressPoint = e.GetPosition(list);
+        // A plain press on a page of a multiple selection keeps the selection, which the drag may move; released
+        // without a drag it selects that page alone, as a click does.
+        if (e.KeyModifiers == KeyModifiers.None && list.SelectedItems is { Count: > 1 } selected && selected.Contains(page))
+        {
+            _thumbSelectOnRelease = true;
+            list.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void OnThumbMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not ListBox list || _thumbPressed is null) return;
+        if (!e.GetCurrentPoint(list).Properties.IsLeftButtonPressed)
+        {
+            EndThumbDrag();
+            return;
+        }
+        var pos = e.GetPosition(list);
+        if (!_thumbDragging)
+        {
+            if (Math.Abs(pos.X - _thumbPressPoint.X) < ThumbDragThreshold && Math.Abs(pos.Y - _thumbPressPoint.Y) < ThumbDragThreshold) return;
+            var selected = list.SelectedItems?.OfType<PageItemViewModel>().ToList() ?? [];
+            _thumbDragPages = selected.Contains(_thumbPressed) ? selected : [_thumbPressed];
+            _thumbDragging = true;
+            _thumbSelectOnRelease = false;
+            e.Pointer.Capture(list);
+        }
+        if (list.FindDescendantOfType<ScrollViewer>() is { } scroll)
+        {
+            if (pos.Y < ThumbAutoScrollEdge) scroll.Offset = scroll.Offset.WithY(Math.Max(0, scroll.Offset.Y - ThumbAutoScrollStep));
+            else if (pos.Y > list.Bounds.Height - ThumbAutoScrollEdge) scroll.Offset = scroll.Offset.WithY(scroll.Offset.Y + ThumbAutoScrollStep);
+        }
+        ShowDropMarker(list, e);
+        e.Handled = true;
+    }
+
+    private void OnThumbReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not ListBox list || DataContext is not MainViewModel vm) return;
+        if (_thumbDragging)
+        {
+            var (pages, drop) = (_thumbDragPages, _thumbDropIndex);
+            EndThumbDrag();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            if (drop >= 0) vm.MovePages(pages, drop); // one undo step; the moved pages stay selected
+            return;
+        }
+        if (_thumbSelectOnRelease && _thumbPressed is { } page)
+        {
+            SelectThumbs(list, [page]);
+            e.Handled = true;
+        }
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+    }
+
+    /// <summary>Places the insertion marker at the gap nearest the pointer and records the drop index (the index of the
+    /// page the dragged pages will go before).</summary>
+    private void ShowDropMarker(ListBox list, PointerEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || list.ItemsPanelRoot is not Panel panel) return;
+        var pos = e.GetPosition(panel);
+        Control? nearest = null;
+        var best = double.MaxValue;
+        foreach (var child in panel.Children)
+        {
+            if (!child.IsVisible || child.DataContext is not PageItemViewModel) continue;
+            var b = child.Bounds;
+            var dx = Math.Max(0, Math.Max(b.Left - pos.X, pos.X - b.Right));
+            var dy = Math.Max(0, Math.Max(b.Top - pos.Y, pos.Y - b.Bottom));
+            if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; nearest = child; }
+        }
+        if (nearest?.DataContext is not PageItemViewModel target || vm.Pages.IndexOf(target) is not (var index and >= 0) ||
+            nearest.TranslatePoint(default, ThumbDropLayer) is not { } origin)
+        {
+            ThumbDropMarker.IsVisible = false;
+            _thumbDropIndex = -1;
+            return;
+        }
+        var bounds = nearest.Bounds;
+        // Two thumbnails a row: the gap is beside a page; one a row: above or below it.
+        var sideBySide = panel.Children.Where(c => c.IsVisible).GroupBy(c => Math.Round(c.Bounds.Top)).Any(row => row.Count() > 1);
+        var after = sideBySide ? pos.X > bounds.Center.X : pos.Y > bounds.Center.Y;
+        _thumbDropIndex = index + (after ? 1 : 0);
+        const double thickness = 3;
+        if (sideBySide)
+        {
+            Canvas.SetLeft(ThumbDropMarker, origin.X + (after ? bounds.Width : 0) - thickness / 2);
+            Canvas.SetTop(ThumbDropMarker, origin.Y + 4);
+            ThumbDropMarker.Width = thickness;
+            ThumbDropMarker.Height = Math.Max(0, bounds.Height - 8);
+        }
+        else
+        {
+            Canvas.SetLeft(ThumbDropMarker, origin.X + 6);
+            Canvas.SetTop(ThumbDropMarker, origin.Y + (after ? bounds.Height : 0) - thickness / 2);
+            ThumbDropMarker.Width = Math.Max(0, bounds.Width - 12);
+            ThumbDropMarker.Height = thickness;
+        }
+        ThumbDropMarker.IsVisible = true;
+    }
+
+    private void EndThumbDrag()
+    {
+        _thumbDragging = false;
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+        _thumbDragPages = [];
+        _thumbDropIndex = -1;
+        ThumbDropMarker.IsVisible = false;
     }
 
     // ── Drag-drop ────────────────────────────────────────────────────────────

@@ -463,7 +463,8 @@ public partial class MainViewModel
         {
             try
             {
-                var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+                // Uncropped, as the preview shows the page (its crop is only shaded there): the region maps onto it.
+                var current = await _pageService.BuildUncroppedAsync(_session!, ct);
                 // The region is in the unrotated-preview space; the built document has the page rotation baked in.
                 var text = await _ocr.RecognizeRegionAsync(current, pageIndex, region.RotateClockwise(PageTurns), CurrentOcrOptions(), ct);
                 if (text.Length == 0) { StatusMessage = _loc["Status.OcrSelectionEmpty"]; return; }
@@ -491,7 +492,8 @@ public partial class MainViewModel
         await RunBusyAsync(_loc["Status.CapturingArea"], async ct =>
         {
             // The built document has the on-screen page rotation baked in, so rotate the region the same way.
-            var current = await _pageService.BuildFromSessionAsync(_session, ct);
+            // Uncropped, as the preview shows the page (its crop is only shaded there): the region maps onto it.
+            var current = await _pageService.BuildUncroppedAsync(_session, ct);
             var page = await _renderer.RenderPageAsync(current, pageIndex, CaptureDpi, ct);
             var r = region.RotateClockwise(PageTurns);
             var x0 = Math.Clamp((int)Math.Floor(r.Left * page.Width), 0, page.Width - 1);

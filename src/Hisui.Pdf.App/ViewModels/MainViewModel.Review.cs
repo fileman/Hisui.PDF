@@ -26,7 +26,8 @@ public partial class MainViewModel
         DocumentComparison? result = null;
         await RunBusyAsync(_loc["Compare.Running"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session, ct);
+            // Uncropped, as the preview shows the pages: the marks land where the preview draws them.
+            var current = await _pageService.BuildUncroppedAsync(_session, ct);
             var other = await ReadAndDecryptAsync(path, ct);
             if (other is null) return;
             result = await _compare.CompareAsync(current, other.Value.Bytes, ct);
@@ -58,7 +59,7 @@ public partial class MainViewModel
         var preview = new List<TextSearchResult>();
         await RunBusyAsync(_loc["Redact.Searching"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session, ct);
+            var current = await _pageService.BuildUncroppedAsync(_session, ct); // uncropped, as the preview shows it
             foreach (var p in patterns) preview.AddRange(await _textExtractor.SearchPatternAsync(current, p, ct));
         });
         if (preview.Count == 0) { StatusMessage = _loc["Redact.NoneFound"]; return; }

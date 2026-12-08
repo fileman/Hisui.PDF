@@ -19,8 +19,30 @@ public interface IPdfPageService
     /// <summary>Splits a document into chunks of at most <paramref name="pagesPerChunk"/> pages each.</summary>
     Task<IReadOnlyList<byte[]>> SplitEveryAsync(byte[] pdf, int pagesPerChunk, CancellationToken cancellationToken = default);
 
-    /// <summary>Materialises a <see cref="PdfDocumentSession"/> back into a single PDF. When the session is one source as
+    /// <summary>Materialises a <see cref="PdfDocumentSession"/> back into a single PDF, with each page's crop written as
+    /// its /CropBox and the session's page labels as the catalog's /PageLabels. When the session is one source as
     /// is (<see cref="PdfDocumentSession.UnchangedSingleSource"/>), returns that source's bytes unchanged (same array),
     /// so the digital signatures in it stay valid.</summary>
     Task<byte[]> BuildFromSessionAsync(PdfDocumentSession session, CancellationToken cancellationToken = default);
+
+    /// <summary>The document as the preview shows it: <see cref="BuildFromSessionAsync"/> without the session's crops
+    /// (the preview shows each page whole, with its crop only shaded), so positions measured on it (search hits, OCR
+    /// and capture regions, comparison and redaction marks) line up with the preview. Each page keeps its source's own
+    /// box. Not for saving.</summary>
+    Task<byte[]> BuildUncroppedAsync(PdfDocumentSession session, CancellationToken cancellationToken = default);
+
+    /// <summary>A stand-alone document of the session pages at <paramref name="pageIndices"/> (in that order) as the
+    /// preview shows them: rotation applied, annotations and form widgets kept, crop, page labels and outline left out.
+    /// The independent copy behind a duplicated page.</summary>
+    Task<byte[]> BuildPagesAsync(PdfDocumentSession session, IReadOnlyList<int> pageIndices, CancellationToken cancellationToken = default);
+
+    /// <summary>Number of pages and the page labels of the catalog's /PageLabels (normalized for that count; empty when
+    /// there are none or they are plain numbers), read in one parse.</summary>
+    Task<(int PageCount, IReadOnlyList<PageLabelRange> Labels)> ReadPageCountAndLabelsAsync(byte[] pdf, CancellationToken cancellationToken = default);
+
+    /// <summary>Each page's MediaBox, visible box (CropBox clipped to the MediaBox) and /Rotate, inherited values included.</summary>
+    Task<IReadOnlyList<SourcePageGeometry>> GetPageGeometryAsync(byte[] pdf, CancellationToken cancellationToken = default);
+
+    /// <summary>A one-page document holding a blank page of <paramref name="width"/> × <paramref name="height"/> points.</summary>
+    Task<byte[]> CreateBlankPageAsync(double width, double height, CancellationToken cancellationToken = default);
 }

@@ -146,7 +146,7 @@ public partial class MainViewModel : ObservableObject
         Live.RemoveAll(r => !r.TryGetTarget(out _));
         Live.Add(new WeakReference<MainViewModel>(this));
 
-        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); InvalidateSearch(); };
+        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); };
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
     }
@@ -181,6 +181,7 @@ public partial class MainViewModel : ObservableObject
         _previewCache.Clear();
         _thumbCache.Clear();
         _pageSizes.Clear();
+        _pageGeometry.Clear();
         ClearPageDataCaches();
         ReleaseBuffers(buffers);
     }
@@ -190,7 +191,7 @@ public partial class MainViewModel : ObservableObject
     private IEnumerable<byte[]> OpenBuffers()
     {
         if (_session is { } session)
-            for (var id = 0; id < session.SourceCount; id++) yield return session.GetSource(id);
+            foreach (var id in session.SourceIds.ToList()) yield return session.GetSource(id);
         foreach (var known in _pageSizes.Values) yield return known.Bytes;
         foreach (var page in Pages)
             if (page.OverlaySource is { } overlay) yield return overlay;
@@ -240,6 +241,7 @@ public partial class MainViewModel : ObservableObject
     {
         Pending = null; // a box placed on the previous page must not land on this one
         RaisePageInfoChanged();
+        RaisePageToolsCanExecute();
         _ = UpdatePreviewAsync(value);
         RecomputeHighlights(); // refreshed again by the preview-size push once the new page lays out
     }
@@ -316,10 +318,12 @@ public partial class MainViewModel : ObservableObject
                 // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
                 // password" only for once-encrypted files.
                 SetOpenedFromEncrypted(wasEncrypted);
+                // Also with the swap: an open cancelled from here on must not leave the previous file's path (a plain
+                // Save would write this document over it).
+                _currentPath = path; // before Title: the tab tooltip reads it when Title changes
+                _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
+                Title = $"Hisui PDF — {Path.GetFileName(path)}";
             }, ct);
-            _currentPath = path; // before Title: the tab tooltip reads it when Title changes
-            _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
-            Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
@@ -338,13 +342,15 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct)
     {
-        var count = await _pageService.GetPageCountAsync(bytes, ct);
+        var (count, labels) = await _pageService.ReadPageCountAndLabelsAsync(bytes, ct);
 
         _thumbCts?.Cancel();
         var superseded = OpenBuffers().ToList(); // the document this tab showed until now
         _session = new PdfDocumentSession();
-        _session.AddSource(bytes, count);
+        var sourceId = _session.AddSource(bytes, count);
+        _session.SetInitialPageLabels(sourceId, labels); // the file's own: no edit, and a save keeps its /PageLabels
         _savedVersion = _session.Version;
+        _pageGeometry.Clear();
         _thumbCache.Clear();
         _previewCache.Clear();
         _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
@@ -355,9 +361,9 @@ public partial class MainViewModel : ObservableObject
                                // which may set the new document's (a restore)
         afterSwap();
         ReleaseBuffers(superseded);
-        await LoadPageSizesAsync(ct);
-
-        SyncPagesFromSession();
+        // Pages show even when the open is cancelled during the size read: the swap already happened.
+        try { await LoadPageSizesAsync(ct); }
+        finally { SyncPagesFromSession(); }
     }
 
     /// <summary>Handles files dropped onto the main window. Opens first file; merges the rest.</summary>
@@ -390,7 +396,7 @@ public partial class MainViewModel : ObservableObject
 
         var path = await _dialogs.OpenPdfAsync();
         if (path is null) return;
-        await AddExistingPathAsync(path);
+        await InsertFromPathAsync(path); // asks where (and which of its pages); a file dropped on the window is appended
     }
 
     /// <summary>Path of the file the document was opened from or last saved to; null for a new/merged document.</summary>
@@ -483,31 +489,33 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void RotateLeft() => Rotate(PageRotation.CounterClockwise90);
 
+    /// <summary>Rotates every selected page (one undo step).</summary>
     private void Rotate(PageRotation delta)
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        if (index < 0) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.Rotate(index, delta);
-        var angle = (int)_session.Pages[index].Rotation;
-        SelectedPage.RotationAngle = angle;
-        PreviewRotationAngle = angle;
+        using (_session.BeginTransaction())
+            foreach (var index in indices) _session.Rotate(index, delta);
+        foreach (var index in indices) Pages[index].RotationAngle = (int)_session.Pages[index].Rotation;
+        PreviewRotationAngle = SelectedPage.RotationAngle;
         RefitIfSticky(); // fit width/height now measure the page's other side (issue 75)
         RaiseCanExecute(); // undo stack changed; no Pages/selection event to piggyback on
     }
 
+    /// <summary>Deletes every selected page (one undo step).</summary>
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void DeleteSelected()
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        if (index < 0) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.RemoveAt(index);
-        Pages.RemoveAt(index);
+        _session.RemoveAt(indices);
+        foreach (var index in indices.Reverse()) Pages.RemoveAt(index);
         Renumber();
-        SelectedPage = Pages.Count == 0 ? null : Pages[Math.Min(index, Pages.Count - 1)];
+        SelectedPage = Pages.Count == 0 ? null : Pages[Math.Min(indices[0], Pages.Count - 1)];
     }
 
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
@@ -516,16 +524,15 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void MoveDown() => MoveSelected(+1);
 
+    /// <summary>Moves every selected page one place (one undo step); the selection follows.</summary>
     private void MoveSelected(int offset)
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        var target = index + offset;
-        if (index < 0 || target < 0 || target >= Pages.Count) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.Move(index, target);
-        Pages.Move(index, target);
-        Renumber();
+        var (order, moved) = _session.ShiftPages(indices, offset);
+        ApplyPageOrder(order, moved);
     }
 
     [RelayCommand(CanExecute = nameof(CanUndo))]
@@ -552,19 +559,21 @@ public partial class MainViewModel : ObservableObject
         await RenderThumbnailsAsync();
     }
 
+    /// <summary>Saves the selected pages, in document order, as a new PDF.</summary>
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private async Task ExtractSelectedAsync()
     {
         if (!HasDocument || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        var path = await _dialogs.SavePdfAsync($"pagina-{index + 1}.pdf");
+        var path = await _dialogs.SavePdfAsync(indices.Count == 1 ? $"pagina-{indices[0] + 1}.pdf" : $"pagine-{indices[0] + 1}-{indices[^1] + 1}.pdf");
         if (path is null) return;
 
         await RunBusyAsync(_loc["Status.Extracting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            var extracted = await _pageService.ExtractPagesAsync(current, [index], ct);
+            var extracted = await _pageService.ExtractPagesAsync(current, indices, ct);
             await Task.Run(() => File.WriteAllBytes(path, extracted), ct);
             StatusMessage = _loc.Format("Status.PageExtracted", Path.GetFileName(path));
         });
@@ -809,6 +818,7 @@ public partial class MainViewModel : ObservableObject
             var item = new PageItemViewModel(pageRef.SourceDocumentId, pageRef.SourcePageIndex)
             {
                 PageNumber = i + 1,
+                Label = _session.PageLabel(i),
                 RotationAngle = (int)pageRef.Rotation,
             };
             if (_thumbCache.TryGetValue((pageRef.SourceDocumentId, pageRef.SourcePageIndex), out var thumb))
@@ -816,6 +826,7 @@ public partial class MainViewModel : ObservableObject
             PreparePage(item);
             Pages.Add(item);
         }
+        UpdateCropOverlays();
 
         if (Pages.Count == 0)
             SelectedPage = null; // undo emptied the document — clear the dangling selection + preview
@@ -1117,7 +1128,11 @@ public partial class MainViewModel : ObservableObject
     private void Renumber()
     {
         for (var i = 0; i < Pages.Count; i++)
+        {
             Pages[i].PageNumber = i + 1;
+            Pages[i].Label = _session is { } session && i < session.Pages.Count ? session.PageLabel(i) : (i + 1).ToString();
+        }
+        RaisePageNavigationChanged(); // the page box shows the selected page's label
     }
 
     private Task RunBusyAsync(string status, Func<Task> action) =>

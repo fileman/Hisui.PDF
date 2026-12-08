@@ -101,19 +101,30 @@ public partial class MainViewModel
         if ((uint)index < (uint)Pages.Count) SelectedPage = Pages[index];
     }
 
-    /// <summary>The 1-based page number in the view toolbar's box; typing a number (then Enter) jumps there.</summary>
+    private bool HasPageLabels => _session is { PageLabels.Count: > 0 };
+
+    /// <summary>The page in the view toolbar's box: its label when the document has page labels, else its 1-based
+    /// number. Typing a label or a number (then Enter) jumps there; a label wins over a number.</summary>
     public string PageNumberText
     {
-        get => SelectedIndex < 0 ? string.Empty : (SelectedIndex + 1).ToString(System.Globalization.CultureInfo.CurrentCulture);
+        get => SelectedIndex < 0 ? string.Empty
+            : HasPageLabels ? Pages[SelectedIndex].Label
+            : (SelectedIndex + 1).ToString(System.Globalization.CultureInfo.CurrentCulture);
         set
         {
-            if (int.TryParse(value, out var n)) GoToPage(Math.Clamp(n, 1, Math.Max(1, Pages.Count)) - 1);
+            var text = value?.Trim() ?? string.Empty;
+            var byLabel = !HasPageLabels || text.Length == 0 ? null
+                : Pages.FirstOrDefault(p => p.Label == text) ?? Pages.FirstOrDefault(p => string.Equals(p.Label, text, StringComparison.OrdinalIgnoreCase));
+            if (byLabel is not null) SelectedPage = byLabel;
+            else if (int.TryParse(text, out var n)) GoToPage(Math.Clamp(n, 1, Math.Max(1, Pages.Count)) - 1);
             OnPropertyChanged(); // snap the box back to the real page when the input was out of range or invalid
         }
     }
 
-    /// <summary>"/ 12" next to the page number box.</summary>
-    public string PageTotalText => Pages.Count == 0 ? string.Empty : $"/ {Pages.Count}";
+    /// <summary>"/ 12" next to the page number box; "(3 / 12)" when the box shows page labels.</summary>
+    public string PageTotalText => Pages.Count == 0 ? string.Empty
+        : HasPageLabels && SelectedIndex >= 0 ? $"({SelectedIndex + 1} / {Pages.Count})"
+        : $"/ {Pages.Count}";
 
     private void RaisePageNavigationChanged()
     {

@@ -20,6 +20,15 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private int _pageNumber;
 
+    /// <summary>The page's label (its page label, e.g. "iii" or "A-2", or its number when the document has none).</summary>
+    [ObservableProperty]
+    private string _label = "";
+
+    /// <summary>Where the page's crop lies on its render (normalized, before the on-screen rotation); null when the page
+    /// is not cropped (or its geometry is not read yet). The viewer shades what the crop hides.</summary>
+    [ObservableProperty]
+    private Hisui.Pdf.Core.Model.PdfRect? _cropFraction;
+
     [ObservableProperty]
     private IImage? _thumbnail;
 

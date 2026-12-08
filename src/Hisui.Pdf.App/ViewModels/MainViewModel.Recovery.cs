@@ -261,6 +261,7 @@ public partial class MainViewModel
                 _restoredFrom = original;
                 _originalStamp = entry.Info.OriginalStamp; // carried as it is: never the copy's time
                 _recoveredTitle = entry.Info.Title;
+                Title = $"Hisui PDF — {_loc.Format("Recovery.TitleSuffix", DocumentName)}";
                 if (RecoveryEnabled)
                 {
                     _recoveryId = entry.Id; // the entry already holds this content: the next pass leaves it until an edit
@@ -273,7 +274,6 @@ public partial class MainViewModel
                 }
                 VerifyOriginal(original, entry.Info.OriginalStamp);
             }, ct);
-            Title = $"Hisui PDF — {_loc.Format("Recovery.TitleSuffix", DocumentName)}";
             OnPropertyChanged(nameof(HasUnsavedChanges));
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
