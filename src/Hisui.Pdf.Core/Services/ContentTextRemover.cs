@@ -26,7 +26,9 @@ internal static class ContentTextRemover
     /// <summary>A region in raw user space (origin bottom-left) and the group it counts towards.</summary>
     public readonly record struct Region(double X1, double Y1, double X2, double Y2, int Group);
 
-    /// <summary>Removes the glyphs centred inside any region; returns how many glyphs each group lost.</summary>
+    /// <summary>Removes the glyphs centred inside any region; returns how many glyphs each group lost. All counts are
+    /// zero when a form XObject on the page could not be walked (it draws itself, or the page is past the work limits):
+    /// glyphs may remain there, so the callers must cover the text.</summary>
     public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount)
     {
         var removed = new int[groupCount];
@@ -36,7 +38,9 @@ internal static class ContentTextRemover
         if (content is null || content.Length == 0) return removed;
 
         var initial = new GraphicsState { Ctm = Matrix.Identity, HScale = 1 };
-        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, new FormWalk()).Run();
+        var walk = new FormWalk();
+        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, walk).Run();
+        if (walk.Incomplete) Array.Clear(removed);
         if (rewritten is null) return removed;
 
         page.Contents.Elements.Clear();
@@ -175,8 +179,9 @@ internal static class ContentTextRemover
     /// The form XObjects walked for one page. A form already being drawn (on the path from the page to here) is not
     /// entered again: a form that draws itself is a loop, not content, and would otherwise cost (draws per form)^depth.
     /// The same form drawn again after it finished (twice on a page, or by two other forms) is walked again, since it
-    /// may sit in another place. The total work is capped: forms past the cap keep their glyphs, which the callers see
-    /// in the returned counts and cover instead.
+    /// may sit in another place. The total work is capped. A form not entered (a loop, past the cap or too deep) keeps
+    /// its glyphs where an edited copy may still draw it, so the walk is <see cref="Incomplete"/>: the page's counts are
+    /// then reported as zero and the callers cover the text.
     /// </summary>
     private sealed class FormWalk
     {
@@ -187,9 +192,16 @@ internal static class ContentTextRemover
         private int _forms;
         private long _bytes;
 
+        /// <summary>Some form drawn on the page was not walked: glyphs may remain anywhere it draws.</summary>
+        public bool Incomplete { get; set; }
+
         public bool TryEnter(PdfDictionary form, int length)
         {
-            if (_forms >= MaxForms || _bytes + length > MaxBytes || !_active.Add(form)) return false;
+            if (_forms >= MaxForms || _bytes + length > MaxBytes || !_active.Add(form))
+            {
+                Incomplete = true;
+                return false;
+            }
             _forms++;
             _bytes += length;
             return true;
@@ -283,11 +295,15 @@ internal static class ContentTextRemover
         /// </summary>
         private void DrawForm(Token op, Token name)
         {
-            if (depth >= MaxFormDepth) return;
             var xobjects = resources?.Elements.GetDictionary("/XObject");
             if (xobjects?.Elements.GetDictionary(name.Text) is not { } form || form.Elements.GetName("/Subtype") != "/Form") return;
+            if (depth >= MaxFormDepth)
+            {
+                walk.Incomplete = true; // its glyphs were not looked at
+                return;
+            }
             if (form.Stream?.UnfilteredValue is not { Length: > 0 } body) return;
-            if (!walk.TryEnter(form, body.Length)) return; // drawing itself, or past the work cap
+            if (!walk.TryEnter(form, body.Length)) return; // drawing itself, or past the work cap (marks the walk incomplete)
 
             var state = _gs;
             if (form.Elements.GetArray("/Matrix") is { Elements.Count: 6 } m)

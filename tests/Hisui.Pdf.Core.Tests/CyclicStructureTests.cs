@@ -299,6 +299,33 @@ public class CyclicStructureTests
         Assert.True(info.IntegrityOk, info.Problem);
     }
 
+    [Theory(Timeout = Timeout)]
+    [InlineData(1, 4)]
+    [InlineData(2, 3)]
+    public async Task Sign_PagesNodeListedTwice_SignsThePageAtTheIndexPdfsharpShows(int pageIndex, int pageObject)
+    {
+        // /Kids [5 5 3] with 5 a /Pages node holding page 4: PDFsharp lists pages 4, 4, 3.
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = Pdf(
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [5 0 R 5 0 R 3 0 R] /Count 3 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+            "<< /Type /Page /Parent 5 0 R /MediaBox [0 0 200 200] >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>");
+        using var cert = SelfSigned();
+        using var http = new HttpClient();
+
+        var signed = await new PdfSignatureService(http).SignAsync(pdf,
+            new SignRequest { Certificate = cert, PageIndex = pageIndex, Rect = new PdfRect(0.1, 0.1, 0.5, 0.3) }, ct);
+
+        Assert.True(Assert.Single(await new PdfSignatureService(http).VerifyAsync(signed, ct)).IntegrityOk);
+        using var doc = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(signed), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+        var stamped = doc.Internals.GetAllObjects().OfType<PdfSharp.Pdf.PdfDictionary>()
+            .Where(o => o.Elements.GetName("/Type") == "/Page" && o.Elements.GetArray("/Annots") is { Elements.Count: > 0 })
+            .Select(o => o.Reference!.ObjectID.ObjectNumber);
+        Assert.Equal([pageObject], stamped);
+    }
+
     private static System.Security.Cryptography.X509Certificates.X509Certificate2 SelfSigned()
     {
         using var rsa = System.Security.Cryptography.RSA.Create(2048);
@@ -445,7 +472,7 @@ public class CyclicStructureTests
     }
 
     [Fact(Timeout = Timeout)]
-    public async Task TextRemoval_FormThatDrawsItself_Returns()
+    public async Task TextRemoval_FormThatDrawsItself_Returns_AndReportsNothingRemoved()
     {
         await Task.Run(() =>
         {
@@ -459,7 +486,9 @@ public class CyclicStructureTests
                 Helvetica);
             using var doc = Open(pdf);
 
-            Assert.Equal([6], RemoveText(doc, 0, 90, 95, 160, 120)); // the drawing on the page; the self-draws are a loop
+            // The drawing on the page loses its glyphs, but its edited copy still draws the original form (the loop), glyphs
+            // included: no count, so the text edit covers the text.
+            Assert.Equal([0], RemoveText(doc, 0, 90, 95, 160, 120));
         }, TestContext.Current.CancellationToken);
     }
 

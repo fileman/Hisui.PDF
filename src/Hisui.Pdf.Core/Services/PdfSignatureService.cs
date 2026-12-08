@@ -95,7 +95,16 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         else
         {
             page = pages[request.PageIndex];
-            rect = request.Rect is { } r ? PageGeometry.ToRaw(geo.Pages[request.PageIndex], r) : new PdfRectangle();
+            rect = new PdfRectangle();
+            if (request.Rect is { } r)
+            {
+                // The rectangle is measured on PDFsharp's page list: it must be the same page object (a malformed tree
+                // could list pages differently), or the stamp would land on another page.
+                var measured = geo.Pages[request.PageIndex];
+                if (measured.Reference?.ObjectID != page.Reference?.ObjectID)
+                    throw new ArgumentException("The page tree is malformed: the page to sign cannot be located.", nameof(request));
+                rect = PageGeometry.ToRaw(measured, r);
+            }
         }
 
         var visible = rect.Width > 0 && rect.Height > 0;
@@ -179,22 +188,30 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         return bytes;
     }
 
-    /// <summary>Leaf pages in document order, read without letting PDFsharp restructure the tree. A page listed twice
-    /// comes out twice (as in PDFsharp's page list, which the indices refer to); each intermediate node is expanded once,
-    /// so a /Kids loop or a shared node can't make the walk run away.</summary>
-    private static IEnumerable<PdfDictionary> PageTree(PdfDictionary catalog)
+    /// <summary>Leaf pages in document order, read without letting PDFsharp restructure the tree. A page or a /Pages node
+    /// listed twice comes out (with its pages) twice, as in PDFsharp's page list, which the request's page index counts;
+    /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
+    private static IEnumerable<PdfDictionary> PageTree(PdfDictionary catalog) =>
+        Resolve(catalog.Elements["/Pages"]) is PdfDictionary root ? PageTree(root, new PdfTreeWalk.RouteWalk("page tree", MaxPageTreeVisits)) : [];
+
+    // Real documents can have hundreds of thousands of pages: a larger budget than for field trees.
+    private const int MaxPageTreeVisits = 5_000_000;
+
+    private static IEnumerable<PdfDictionary> PageTree(PdfDictionary node, PdfTreeWalk.RouteWalk walk)
     {
-        var stack = new Stack<PdfDictionary>();
-        var expanded = PdfTreeWalk.NewVisited();
-        if (Resolve(catalog.Elements["/Pages"]) is PdfDictionary root) stack.Push(root);
-        while (stack.Count > 0)
+        if (!walk.Visit()) yield break;
+        if (node.Elements.GetName("/Type") == "/Page" || Resolve(node.Elements["/Kids"]) is not PdfArray kids)
         {
-            var node = stack.Pop();
-            if (node.Elements.GetName("/Type") == "/Page" || Resolve(node.Elements["/Kids"]) is not PdfArray kids) { yield return node; continue; }
-            if (!expanded.Add(node)) continue;
-            for (var i = kids.Elements.Count - 1; i >= 0; i--)
-                if (Resolve(kids.Elements[i]) is PdfDictionary kid) stack.Push(kid);
+            yield return node;
+            yield break;
         }
+        if (!walk.Enter(node)) yield break;
+        try
+        {
+            foreach (var kid in kids.Elements.Select(Resolve).OfType<PdfDictionary>())
+                foreach (var page in PageTree(kid, walk)) yield return page;
+        }
+        finally { walk.Leave(node); }
     }
 
     private static PdfDictionary? PageOf(PdfDictionary widget, List<PdfDictionary> pages)
@@ -480,7 +497,7 @@ internal sealed class PdfSignatureService : IPdfSignatureService
     /// comes out under each name; a /Kids loop stops where it closes and the walk is bounded (see
     /// <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
     private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix) =>
-        SignatureFields(fields, prefix, new PdfTreeWalk.RouteWalk());
+        SignatureFields(fields, prefix, new PdfTreeWalk.RouteWalk("signature field"));
 
     private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {

@@ -459,7 +459,7 @@ internal sealed partial class PdfFormService : IPdfFormService
     /// routes (a file listing a kid in /Fields as well as under its parent) comes out under each name, with its kids;
     /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
     private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix) =>
-        WalkFields(fields, prefix, new PdfTreeWalk.RouteWalk());
+        WalkFields(fields, prefix, new PdfTreeWalk.RouteWalk("form field"));
 
     private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {

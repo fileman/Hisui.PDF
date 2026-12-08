@@ -553,10 +553,14 @@ public class PdfPageServiceTests
         static PdfItem? Resolve(PdfItem? item) => item is PdfReference r ? r.Value : item;
     }
 
-    [Fact]
-    public async Task BuildPages_RadioGroupSpanningPages_KeepsTheExportValueOfTheCopiedWidget()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BuildPages_RadioGroupSpanningPages_KeepsTheExportValueOfTheCopiedWidget(bool indexStates)
     {
         // Radio group "Pick" with /Opt [(First) (Second)]: one export value per kid, widget 1 on page 1, widget 2 on page 2.
+        // Their on states are named by export value (/First, /Second) or, as Acrobat writes them, by kid position
+        // (/0, /1): a position indexes the original /Opt, so then /Opt must stay whole.
         var pdf = Fixture(2, d =>
         {
             var group = new PdfDictionary(d);
@@ -574,6 +578,12 @@ public class PdfPageServiceTests
                 w.Elements["/Rect"] = new PdfArray(d, new PdfInteger(50), new PdfInteger(50), new PdfInteger(70), new PdfInteger(70));
                 w.Elements["/P"] = d.Pages[p].Reference!;
                 w.Elements["/Parent"] = group.Reference!;
+                var normal = new PdfDictionary(d);
+                normal.Elements[indexStates ? $"/{p}" : p == 0 ? "/First" : "/Second"] = new PdfDictionary(d);
+                normal.Elements["/Off"] = new PdfDictionary(d);
+                var ap = new PdfDictionary(d);
+                ap.Elements["/N"] = normal;
+                w.Elements["/AP"] = ap;
                 kids.Elements.Add(w.Reference!);
                 d.Pages[p].Elements["/Annots"] = new PdfArray(d, w.Reference!);
             }
@@ -590,7 +600,7 @@ public class PdfPageServiceTests
         using var doc = Read(copy);
         var root = (PdfDictionary)((PdfReference)doc.AcroForm.Elements.GetArray("/Fields")!.Elements[0]).Value;
         Assert.Single(root.Elements.GetArray("/Kids")!.Elements);
-        Assert.Equal(["Second"], root.Elements.GetArray("/Opt")!.Elements.Select(e => ((PdfString)e).Value));
+        Assert.Equal(indexStates ? ["First", "Second"] : ["Second"], root.Elements.GetArray("/Opt")!.Elements.Select(e => ((PdfString)e).Value));
     }
 
     [Fact]

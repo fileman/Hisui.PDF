@@ -510,9 +510,11 @@ internal sealed class PdfPageService : IPdfPageService
             if (OutlineIO.Resolve(node.Elements["/Kids"]) is PdfArray kids)
             {
                 // A check box or radio field's /Opt holds one export value per kid (ISO 32000-1 12.7.4.2.4): it loses
-                // the same entries, so each kept widget keeps its own value.
+                // the same entries, so each kept widget keeps its own value. Not when a kept widget names its on state
+                // by its position in /Kids (/0, /1 …, as Acrobat writes them): that name indexes the original /Opt.
                 var opt = OutlineIO.Resolve(node.Elements["/Opt"]) is PdfArray o && o.Elements.Count == kids.Elements.Count &&
-                          PdfTreeWalk.SelfAndAncestors(node).Select(f => NameOf(f.Elements["/FT"])).FirstOrDefault(ft => ft is not null) == "/Btn"
+                          PdfTreeWalk.SelfAndAncestors(node).Select(f => NameOf(f.Elements["/FT"])).FirstOrDefault(ft => ft is not null) == "/Btn" &&
+                          !kids.Elements.Select(OutlineIO.Resolve).OfType<PdfDictionary>().Any(k => kept.Contains(k) && HasIndexStates(k))
                     ? o
                     : null;
                 for (var i = kids.Elements.Count - 1; i >= 0; i--)
@@ -580,6 +582,11 @@ internal sealed class PdfPageService : IPdfPageService
     }
 
     private static string? NameOf(PdfItem? item) => (OutlineIO.Resolve(item) as PdfName)?.Value;
+
+    /// <summary>The widget's normal appearance has a state named by a number (/0, /1 …): a position in its field's /Kids.</summary>
+    private static bool HasIndexStates(PdfDictionary widget) =>
+        OutlineIO.Resolve(widget.Elements["/AP"]) is PdfDictionary ap && OutlineIO.Resolve(ap.Elements["/N"]) is PdfDictionary normal &&
+        normal.Elements.Keys.Any(key => key.Length > 1 && key.Skip(1).All(char.IsAsciiDigit));
 
     private static string? TextOf(PdfItem? item) => OutlineIO.Resolve(item) switch
     {
