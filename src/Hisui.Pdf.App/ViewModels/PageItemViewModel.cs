@@ -56,6 +56,9 @@ public partial class PageItemViewModel : ObservableObject
     private Avalonia.Size _baseSize;
     private double _zoom = 1;
 
+    /// <summary>Unrotated, unzoomed size of the page's full render (known or estimated before it is rendered).</summary>
+    public Avalonia.Size BaseSize => _baseSize;
+
     public void SetBaseSize(Avalonia.Size size) { _baseSize = size; ApplySize(); }
 
     public void SetZoom(double zoom) { _zoom = zoom; ApplySize(); }

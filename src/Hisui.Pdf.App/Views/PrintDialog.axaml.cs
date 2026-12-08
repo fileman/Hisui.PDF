@@ -43,6 +43,14 @@ public partial class PrintDialog : Window
     private bool _ready; // false while controls are being populated, so changes don't trigger rebuilds
     private bool _scrolledToCurrent;
     private bool _rebuildQueued;
+    // Printer queries hit the spooler and the driver, which can take seconds (or hang) for offline or redirected
+    // printers, so they run on the thread pool. _capabilityRequest identifies the newest capabilities query: an older
+    // result (the user picked another printer meanwhile) is discarded. Printing waits until the selected printer's
+    // capabilities are in, so the sheets are laid out on its real paper sizes.
+    private int _capabilityRequest;
+    private bool _capabilitiesPending = true;
+    private bool _populatingPrinters;
+    private bool _closed;
 
     public PrintJob? Result { get; private set; }
 
@@ -62,9 +70,9 @@ public partial class PrintDialog : Window
         Title = Localizer.Instance["Print.Title"];
         PropertiesButton.IsVisible = print?.SupportsSystemDialog == true;
 
-        if (print is not null) PopulatePrinters();
+        if (print is not null) ShowPrintersLoading();
 
-        PrinterCombo.SelectionChanged += (_, _) => OnPrinterChanged();
+        PrinterCombo.SelectionChanged += (_, _) => { if (!_populatingPrinters) OnPrinterChanged(); };
         PropertiesButton.Click += (_, _) => OnPrinterProperties();
 
         RangeCombo.SelectionChanged += (_, _) =>
@@ -98,7 +106,7 @@ public partial class PrintDialog : Window
 
         Opened += async (_, _) =>
         {
-            PrinterCombo.Focus();
+            if (_print is not null) _ = LoadPrintersAsync(); // in parallel with the page sizes below; focuses the printer list
             try
             {
                 if (_renderer is not null && _pdf.Length > 0)
@@ -116,6 +124,7 @@ public partial class PrintDialog : Window
         // (same convention as SignatureManagerDialog).
         Closed += (_, _) =>
         {
+            _closed = true; // printer queries still running must not touch the dialog any more
             SheetCanvas.Children.Clear();
             foreach (var bitmap in _previewCache.Values) bitmap.Dispose();
             _previewCache.Clear();
@@ -124,10 +133,44 @@ public partial class PrintDialog : Window
 
     // ── Printer ───────────────────────────────────────────────────────────────
 
-    private void PopulatePrinters()
+    // The dialog opens at once with a generic layout; the printer list and capabilities fill in when they arrive.
+    private void ShowPrintersLoading()
     {
-        var printers = _print.GetPrinters();
-        PrinterCombo.ItemsSource = printers;
+        PrinterCombo.IsEnabled = false;
+        PrintButton.IsEnabled = false;
+        PropertiesButton.IsEnabled = false;
+        ApplyCapabilities(PrinterCapabilities.Fallback);
+        PrinterInfo.Text = "…";
+    }
+
+    private async Task LoadPrintersAsync()
+    {
+        IReadOnlyList<string> printers = [];
+        string? preferred = null;
+        try
+        {
+            (printers, preferred) = await Task.Run(() => (_print.GetPrinters(), _print.DefaultPrinter));
+        }
+        catch
+        {
+            // A broken spooler reads as "no printers", not a crash.
+        }
+        if (_closed) return;
+
+        _populatingPrinters = true;
+        try
+        {
+            PrinterCombo.ItemsSource = printers;
+            if (printers.Count > 0)
+            {
+                var index = preferred is not null ? IndexOf(printers, preferred) : 0;
+                PrinterCombo.SelectedIndex = index < 0 ? 0 : index;
+            }
+        }
+        finally
+        {
+            _populatingPrinters = false;
+        }
 
         if (printers.Count == 0)
         {
@@ -135,13 +178,14 @@ public partial class PrintDialog : Window
             PrinterCombo.IsEnabled = false;
             PrintButton.IsEnabled = false;
             PropertiesButton.IsEnabled = false;
+            _capabilitiesPending = false;
             ApplyCapabilities(PrinterCapabilities.Fallback);
+            Rebuild();
             return;
         }
 
-        var preferred = _print.DefaultPrinter;
-        var index = preferred is not null ? IndexOf(printers, preferred) : 0;
-        PrinterCombo.SelectedIndex = index < 0 ? 0 : index;
+        PrinterCombo.IsEnabled = true;
+        PrinterCombo.Focus(); // a disabled control can't take focus, so not before the list is in
         OnPrinterChanged();
     }
 
@@ -153,13 +197,35 @@ public partial class PrintDialog : Window
         return -1;
     }
 
-    private void OnPrinterChanged()
+    private async void OnPrinterChanged()
     {
-        if (_print is null) return;
+        if (_print is null || _closed) return;
         _driverSettings = null; // driver settings belong to the printer they were made for
+        var request = ++_capabilityRequest;
         var printer = PrinterCombo.SelectedItem as string;
-        ApplyCapabilities(printer is null ? PrinterCapabilities.Fallback : _print.GetCapabilities(printer));
-        Rebuild();
+
+        var capabilities = PrinterCapabilities.Fallback;
+        if (printer is not null)
+        {
+            _capabilitiesPending = true;
+            PrintButton.IsEnabled = false;
+            PropertiesButton.IsEnabled = false;
+            PrinterInfo.Text = "…";
+            try
+            {
+                capabilities = await Task.Run(() => _print.GetCapabilities(printer));
+            }
+            catch
+            {
+                // An offline or misbehaving driver: lay out on the generic paper sizes.
+            }
+            if (_closed || request != _capabilityRequest) return; // another printer was picked meanwhile
+        }
+
+        _capabilitiesPending = false;
+        PropertiesButton.IsEnabled = printer is not null;
+        ApplyCapabilities(capabilities);
+        Rebuild(); // before the page sizes are in this is a no-op; the first layout enables Print
     }
 
     private void ApplyCapabilities(PrinterCapabilities capabilities)
@@ -375,7 +441,7 @@ public partial class PrintDialog : Window
         SheetCanvas.Children.Clear();
         PrevButton.IsEnabled = _sheetIndex > 0;
         NextButton.IsEnabled = _sheetIndex < _sheets.Count - 1;
-        PrintButton.IsEnabled = _sheets.Count > 0 && PrinterCombo.SelectedItem is not null;
+        PrintButton.IsEnabled = _sheets.Count > 0 && PrinterCombo.SelectedItem is not null && !_capabilitiesPending;
 
         if (_sheets.Count == 0)
         {
@@ -490,6 +556,7 @@ public partial class PrintDialog : Window
 
     private void OnPrint()
     {
+        if (_capabilitiesPending) return; // the selected printer's paper sizes are still loading
         var printer = PrinterCombo.SelectedItem as string;
         if (string.IsNullOrEmpty(printer)) { ShowError(Localizer.Instance["Print.NoPrinters"]); return; }
 

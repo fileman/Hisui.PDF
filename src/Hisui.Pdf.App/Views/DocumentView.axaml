@@ -424,6 +424,33 @@
             <Setter Property="Opacity" Value="0.4" />
         </Style>
 
+        <!-- ── Signature bar above the page: neutral strip, status colour on the symbol; critical surface when invalid ── -->
+        <Style Selector="Border.sigbar">
+            <Setter Property="Background" Value="{DynamicResource RibbonTabStripBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RibbonDividerBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="12,3,6,3" />
+        </Style>
+        <Style Selector="Border.sigbar TextBlock.sigbar-text, Border.sigbar TextBlock.sigbar-glyph">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource RibbonTextBrush}" />
+        </Style>
+        <Style Selector="Border.sigbar TextBlock.sigbar-glyph">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.sigbar.valid TextBlock.sigbar-glyph">
+            <Setter Property="Foreground" Value="{DynamicResource RibbonAccentBrush}" />
+        </Style>
+        <Style Selector="Border.sigbar.invalid">
+            <Setter Property="Background" Value="{DynamicResource RibbonCriticalSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RibbonCriticalBorderBrush}" />
+        </Style>
+        <Style Selector="Border.sigbar.invalid TextBlock.sigbar-text, Border.sigbar.invalid TextBlock.sigbar-glyph">
+            <Setter Property="Foreground" Value="{DynamicResource RibbonCriticalBrush}" />
+        </Style>
+
         <!-- Hairline between groups on the floating surfaces -->
         <Style Selector="Border.fw-sep">
             <Setter Property="Width" Value="1" />
@@ -1348,6 +1375,25 @@
 
                 <!-- Page preview + annotation overlay -->
                 <Border Grid.Column="4" Background="{DynamicResource RibbonPreviewBrush}">
+                  <DockPanel>
+                    <!-- Signature bar (issue 74): what the background check of the document's signatures found -->
+                    <Border DockPanel.Dock="Top" Classes="sigbar" IsVisible="{Binding ShowSignatureBar}"
+                            Classes.valid="{Binding SignatureBarIsValid}" Classes.invalid="{Binding SignatureBarIsInvalid}"
+                            AutomationProperties.Name="{loc:Tr Sign.Bar.Name}">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                            <TextBlock Classes="sigbar-glyph" Text="{Binding SignatureBarGlyph}" Margin="0,0,8,0" />
+                            <TextBlock Grid.Column="1" Classes="sigbar-text" Text="{Binding SignatureBarText}"
+                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SignatureBarText}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                            <Button Grid.Column="2" Classes="fw-text" Margin="8,0,2,0" Content="{loc:Tr Sign.Bar.Details}"
+                                    Command="{Binding ShowSignatureDetailsCommand}"
+                                    ToolTip.Tip="{loc:Tr Sign.Bar.Details.Tooltip}" />
+                            <Button Grid.Column="3" Classes="fw" Command="{Binding DismissSignatureBarCommand}"
+                                    ToolTip.Tip="{loc:Tr Sign.Bar.Dismiss}" AutomationProperties.Name="{loc:Tr Sign.Bar.Dismiss}">
+                                <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconClose}" />
+                            </Button>
+                        </Grid>
+                    </Border>
                   <Panel>
                     <!-- Continuous view: every page stacked; previews load lazily as pages near the viewport (code-behind) -->
                     <ScrollViewer x:Name="ContinuousScroll" IsVisible="{Binding ShowContinuousPages}"
@@ -1386,28 +1432,25 @@
 
                     <ScrollViewer x:Name="PreviewScroll" IsVisible="{Binding ShowSinglePage}"
                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                        <Grid Margin="16" HorizontalAlignment="Left" VerticalAlignment="Top">
+                        <!-- Rotation is a layout transform, as in continuous view: a sideways page scrolls and fits by its turned size. -->
+                        <LayoutTransformControl Margin="16" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <LayoutTransformControl.LayoutTransform>
+                                <RotateTransform Angle="{Binding PreviewRotationAngle}" />
+                            </LayoutTransformControl.LayoutTransform>
+                        <Grid HorizontalAlignment="Left" VerticalAlignment="Top">
                             <Image x:Name="PreviewImageControl"
                                    Source="{Binding PreviewImage}"
                                    Stretch="Fill"
                                    Width="{Binding PreviewDisplayWidth}"
                                    Height="{Binding PreviewDisplayHeight}"
-                                   HorizontalAlignment="Left" VerticalAlignment="Top"
-                                   RenderTransformOrigin="50%,50%">
-                                <Image.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </Image.RenderTransform>
+                                   HorizontalAlignment="Left" VerticalAlignment="Top">
                             </Image>
 
             <!-- Search-match highlight layer (over the image, under the annotation canvas) -->
                             <ItemsControl x:Name="HighlightLayer" ItemsSource="{Binding Highlights}"
                                           HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
                                           Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                          Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                          RenderTransformOrigin="50%,50%">
-                                <ItemsControl.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </ItemsControl.RenderTransform>
+                                          Height="{Binding #PreviewImageControl.Bounds.Height}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
                                         <Canvas />
@@ -1432,50 +1475,30 @@
                             <views:TextSelectionLayer Page="{Binding SelectedPage}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                    Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                    RenderTransformOrigin="50%,50%">
-                                <views:TextSelectionLayer.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </views:TextSelectionLayer.RenderTransform>
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:TextSelectionLayer>
 
                             <views:LinkLayer Page="{Binding SelectedPage}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                    Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                    RenderTransformOrigin="50%,50%">
-                                <views:LinkLayer.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </views:LinkLayer.RenderTransform>
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:LinkLayer>
 
                             <!-- Form fields: editors to fill them, or boxes to move/resize in form layout mode (code-behind) -->
                             <views:FieldLayer x:Name="FieldCanvas" Page="{Binding SelectedPage}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                    Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                    RenderTransformOrigin="50%,50%">
-                                <views:FieldLayer.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </views:FieldLayer.RenderTransform>
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:FieldLayer>
                             <views:CommentLayer Page="{Binding SelectedPage}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                    Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                    RenderTransformOrigin="50%,50%">
-                                <views:CommentLayer.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </views:CommentLayer.RenderTransform>
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:CommentLayer>
                             <views:AnnotationLayer Page="{Binding SelectedPage}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
-                                    Height="{Binding #PreviewImageControl.Bounds.Height}"
-                                    RenderTransformOrigin="50%,50%">
-                                <views:AnnotationLayer.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </views:AnnotationLayer.RenderTransform>
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:AnnotationLayer>
 
                             <Canvas x:Name="AnnotationCanvas"
@@ -1485,11 +1508,7 @@
                                     Height="{Binding #PreviewImageControl.Bounds.Height}"
                                     IsVisible="{Binding CanAnnotate}"
                                     IsEnabled="{Binding CanAnnotate}"
-                                    RenderTransformOrigin="50%,50%"
                                     Cursor="{Binding CanvasCursor}">
-                                <Canvas.RenderTransform>
-                                    <RotateTransform Angle="{Binding PreviewRotationAngle}" />
-                                </Canvas.RenderTransform>
                                 <Rectangle IsVisible="{Binding IsDragging}"
                                            Canvas.Left="{Binding DragRect.X}"
                                            Canvas.Top="{Binding DragRect.Y}"
@@ -1500,6 +1519,7 @@
                             </Canvas>
 
                         </Grid>
+                        </LayoutTransformControl>
                     </ScrollViewer>
 
                     <!-- ── Find widget: floats top-right over the page (Ctrl+F, Ctrl+H for replace, Esc closes) ── -->
@@ -1790,6 +1810,7 @@
                                    Foreground="{DynamicResource RibbonAccentBrush}" />
                     </Border>
                   </Panel>
+                  </DockPanel>
                 </Border>
             </Grid>
 

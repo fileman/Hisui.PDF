@@ -158,6 +158,8 @@ public class PdfPageServiceTests
         }
         var session = new PdfDocumentSession();
         session.AddSource(source, 1);
+        // An edited document is rewritten and stamped; one left as it is comes back verbatim (signatures survive).
+        session.Rotate(0, PageRotation.Clockwise90);
 
         var built = await new PdfPageService().BuildFromSessionAsync(session);
 

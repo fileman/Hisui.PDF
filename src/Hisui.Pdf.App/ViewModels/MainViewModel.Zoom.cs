@@ -1,6 +1,7 @@
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Hisui.Pdf.Core.Model;
 
 namespace Hisui.Pdf.App.ViewModels;
 
@@ -27,8 +28,15 @@ public partial class MainViewModel
     /// <summary>Preview pixels per PDF point at the current zoom (the preview is rendered at the settings' DPI).</summary>
     public double PixelsPerPoint => ZoomLevel * _settings.Settings.PreviewDpi / 72.0;
 
-    private double NativeW => PreviewImage?.Size.Width ?? 0;
-    private double NativeH => PreviewImage?.Size.Height ?? 0;
+    // While a thumbnail stands in for the render, the page is laid out at the render's size.
+    private Avalonia.Size NativeSize =>
+        _placeholder is { } p && ReferenceEquals(p.Image, PreviewImage) ? p.Size : PreviewImage?.Size ?? default;
+    private double NativeW => NativeSize.Width;
+    private double NativeH => NativeSize.Height;
+
+    // Fit width / fit height stay in force (rotating the page, or another page in single-page view, re-fits) until the
+    // zoom is set another way.
+    private PageFitMode _fitMode;
 
     partial void OnZoomLevelChanged(double value)
     {
@@ -58,13 +66,23 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void FitWidth()
     {
-        if (NativeW > 0 && _viewportW > 0) SetZoom((_viewportW - ViewportPadding) / NativeW);
+        _fitMode = PageFitMode.Width;
+        RefitIfSticky();
     }
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void FitHeight()
     {
-        if (NativeH > 0 && _viewportH > 0) SetZoom((_viewportH - ViewportPadding) / NativeH);
+        _fitMode = PageFitMode.Height;
+        RefitIfSticky();
+    }
+
+    /// <summary>Re-applies fit width / fit height to the page as shown now: a page turned sideways fits by its
+    /// height across (it used to be fitted by its unrotated width, so a rotated page overflowed or fell short).</summary>
+    private void RefitIfSticky()
+    {
+        if (PageFit.Zoom(_fitMode, NativeW, NativeH, PreviewRotationAngle, _viewportW, _viewportH, ViewportPadding) is { } zoom)
+            ZoomLevel = Math.Clamp(zoom, MinZoom, MaxZoom);
     }
 
     // ── Page navigation (view toolbar) ───────────────────────────────────────
@@ -110,7 +128,11 @@ public partial class MainViewModel
     // The preview sits inside a 16px margin; leave room so the fitted page doesn't trip a scrollbar.
     private const double ViewportPadding = 36;
 
-    private void SetZoom(double zoom) => ZoomLevel = Math.Clamp(zoom, MinZoom, MaxZoom);
+    private void SetZoom(double zoom)
+    {
+        _fitMode = PageFitMode.None; // a zoom of the user's own
+        ZoomLevel = Math.Clamp(zoom, MinZoom, MaxZoom);
+    }
 
     /// <summary>Pushed from the view: the preview scroll viewport size, used by fit-width / fit-height.</summary>
     public void UpdateViewportSize(double width, double height)

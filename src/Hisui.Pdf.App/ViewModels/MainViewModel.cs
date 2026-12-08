@@ -9,6 +9,8 @@ using Hisui.Pdf.App.Localization;
 using Hisui.Pdf.App.Services;
 using Hisui.Pdf.App.Theming;
 using Hisui.Pdf.Core.Abstractions;
+using Hisui.Pdf.Core.Collections;
+using Hisui.Pdf.Core.IO;
 using Hisui.Pdf.Core.Model;
 
 namespace Hisui.Pdf.App.ViewModels;
@@ -49,10 +51,15 @@ public partial class MainViewModel : ObservableObject
     private readonly IPrintService _print;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
+    private readonly Microsoft.Extensions.Logging.ILogger _log;
 
     private readonly Dictionary<(int Source, int Page), IImage> _thumbCache = [];
-    private readonly Dictionary<(int Source, int Page), IImage> _previewCache = [];
+    private readonly LruCache<(int Source, int Page), IImage> _previewCache = new();
     private readonly Dictionary<(int Source, int Page), Task<IImage?>> _renderingPreviews = [];
+    // The single-page preview's pending render; a newer selection cancels it (latest wins).
+    private CancellationTokenSource? _selectionCts;
+    // Page whose image (render or stand-in thumbnail) the single-page preview shows.
+    private (int Source, int Page)? _shownKey;
     private IReadOnlySet<PageItemViewModel> _nearPages = new HashSet<PageItemViewModel>();
     private readonly SemaphoreSlim _previewGate = new(1, 1); // one full-size render at a time; "still near?" checked per turn
     private int _previewRendersPending;
@@ -89,7 +96,8 @@ public partial class MainViewModel : ObservableObject
         IPdfSecurityService security,
         IPrintService print,
         IWindowService windows,
-        ILocalizer localizer)
+        ILocalizer localizer,
+        Microsoft.Extensions.Logging.ILogger<MainViewModel> log)
     {
         _pageService = pageService;
         _renderer = renderer;
@@ -119,22 +127,88 @@ public partial class MainViewModel : ObservableObject
         _print = print;
         _windows = windows;
         _loc = localizer;
+        _log = log;
 
         StatusMessage = _loc["Status.Ready"];
 
         // When the language changes, refresh the labels the view model computes itself. StatusMessage
         // holds a resolved snapshot, so re-resolve the idle text too (transient operation messages are
         // overwritten by the next operation anyway).
-        _loc.PropertyChanged += (_, _) =>
+        // The localizer lives for the whole process: Close removes this handler, or it keeps a closed tab alive.
+        _onLanguageChanged = (_, _) =>
         {
             OnPropertyChanged(nameof(PageInfo));
             OnPropertyChanged(nameof(PageCountLabel));
+            OnPropertyChanged(nameof(SignatureBarText));
             if (!IsBusy) StatusMessage = _loc["Status.Ready"];
         };
+        _loc.PropertyChanged += _onLanguageChanged;
+        Live.RemoveAll(r => !r.TryGetTarget(out _));
+        Live.Add(new WeakReference<MainViewModel>(this));
 
         Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); InvalidateSearch(); };
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
+    }
+
+    private readonly System.ComponentModel.PropertyChangedEventHandler _onLanguageChanged;
+
+    // Tabs of every window (UI thread only). Weak, so a tab that never got closed can't be kept alive by this list.
+    private static readonly List<WeakReference<MainViewModel>> Live = [];
+    private bool _closed;
+
+    /// <summary>
+    /// Lets a closed tab's document go: unhooks it from the process-wide localizer (which kept every closed tab, its
+    /// pages, caches and undo history alive), stops its background renders and closes its documents in the shared
+    /// renderer, except a buffer another open tab still uses. A tab moved to another window is not closed. Not
+    /// IDisposable on purpose: the DI container would then hold every (transient) view model until exit.
+    /// </summary>
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        Live.RemoveAll(r => !r.TryGetTarget(out var vm) || ReferenceEquals(vm, this));
+        _loc.PropertyChanged -= _onLanguageChanged;
+        // A save/export/OCR running when the tab closes finishes and writes its output; only an open in progress (nothing
+        // to lose) is cancelled. While a path is opening, the busy operation is that open (OpenPathAsync starts only
+        // when not busy).
+        if (OpeningPath is not null) _cts?.Cancel();
+        _thumbCts?.Cancel();
+        _signatureCts?.Cancel();
+        _selectionCts?.Cancel();
+        var buffers = OpenBuffers().ToList();
+        _previewCache.Clear();
+        _thumbCache.Clear();
+        _pageSizes.Clear();
+        ClearPageDataCaches();
+        ReleaseBuffers(buffers);
+    }
+
+    /// <summary>Buffers this tab may have open in the renderer: its sources, and the ones its page sizes and page
+    /// overlays were read from (older versions while an edit's re-read is pending).</summary>
+    private IEnumerable<byte[]> OpenBuffers()
+    {
+        if (_session is { } session)
+            for (var id = 0; id < session.SourceCount; id++) yield return session.GetSource(id);
+        foreach (var known in _pageSizes.Values) yield return known.Bytes;
+        foreach (var page in Pages)
+            if (page.OverlaySource is { } overlay) yield return overlay;
+    }
+
+    /// <summary>Closes <paramref name="buffers"/> in the shared renderer unless another open tab uses the same array
+    /// (reference identity: each tab reads its own copy of a file). Off the UI thread: closing waits for the render in
+    /// progress, which can take seconds on a heavy page.</summary>
+    private void ReleaseBuffers(IEnumerable<byte[]> buffers)
+    {
+        var unused = new HashSet<byte[]>(buffers, ReferenceEqualityComparer.Instance);
+        foreach (var weak in Live)
+            if (weak.TryGetTarget(out var other) && !ReferenceEquals(other, this) && !other._closed)
+                unused.ExceptWith(other.OpenBuffers());
+        if (unused.Count == 0) return;
+        _ = Task.Run(() =>
+        {
+            foreach (var bytes in unused) _renderer.Release(bytes);
+        });
     }
 
     public ObservableCollection<PageItemViewModel> Pages { get; } = [];
@@ -227,13 +301,20 @@ public partial class MainViewModel : ObservableObject
             var count = await _pageService.GetPageCountAsync(bytes, ct);
 
             _thumbCts?.Cancel();
+            var superseded = OpenBuffers().ToList(); // the document this tab showed until now
             _session = new PdfDocumentSession();
             _session.AddSource(bytes, count);
             _savedVersion = _session.Version;
             _thumbCache.Clear();
             _previewCache.Clear();
+            _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
             _pageSizes.Clear();
             ClearPageDataCaches();
+            ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
+            // In the background, started now so an open cancelled from here on still leaves the session checked (a
+            // save must know about its signatures). A decrypted copy is not the bytes that were signed.
+            CheckSignatures(bytes, decrypted: wasEncrypted);
+            ReleaseBuffers(superseded);
             await LoadPageSizesAsync(ct);
 
             SyncPagesFromSession();
@@ -241,6 +322,7 @@ public partial class MainViewModel : ObservableObject
             _currentPath = path; // before Title: the tab tooltip reads it when Title changes
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _settings.AddRecentFile(path);
+            FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
             // Show the first page right away; thumbnails fill in behind it.
             SelectedPage = Pages.FirstOrDefault();
@@ -313,6 +395,9 @@ public partial class MainViewModel : ObservableObject
 
     private async Task SaveToAsync(string path)
     {
+        if (IsBusy) return; // RunBusyAsync would skip it anyway; don't ask about signatures for a save that won't run
+        await FlushFieldEditAsync(); // part of what is saved, so part of "was the signed document changed?"
+        if (await ConfirmSignatureLossAsync() is not { } lossAccepted) return;
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -330,10 +415,14 @@ public partial class MainViewModel : ObservableObject
                     if (File.Exists(temp)) File.Delete(temp);
                 }
             }, ct);
+            FileProbe.Shared.Forget(path); // size and write time changed
 
             _currentPath = path;
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _savedVersion = _session!.Version;
+            _signatureBarDismissed = false; // a new file on disk: its signatures are worth showing again
+            NoteSignatureLoss(lossAccepted); // written: don't ask again for this document
+            CheckSignatures(bytes, decrypted: false); // describe the signatures of the file as written
             OnPropertyChanged(nameof(HasUnsavedChanges));
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
         });
@@ -369,6 +458,7 @@ public partial class MainViewModel : ObservableObject
         var angle = (int)_session.Pages[index].Rotation;
         SelectedPage.RotationAngle = angle;
         PreviewRotationAngle = angle;
+        RefitIfSticky(); // fit width/height now measure the page's other side (issue 75)
         RaiseCanExecute(); // undo stack changed; no Pages/selection event to piggyback on
     }
 
@@ -475,6 +565,7 @@ public partial class MainViewModel : ObservableObject
 
         var path = await _dialogs.SavePdfAsync("documento-ocr.pdf");
         if (path is null) return;
+        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         await RunBusyAsync(_loc["Status.Ocr"], async ct =>
         {
@@ -492,6 +583,7 @@ public partial class MainViewModel : ObservableObject
             {
                 var searchable = await _ocr.MakeSearchableAsync(current, CurrentOcrOptions(), ct);
                 await Task.Run(() => File.WriteAllBytes(path, searchable), ct);
+                NoteSignatureLoss(lossAccepted);
                 StatusMessage = _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path));
             }
             catch (OcrUnavailableException ex)
@@ -557,6 +649,7 @@ public partial class MainViewModel : ObservableObject
 
         var path = await _dialogs.SavePdfAsync("documento-compresso.pdf");
         if (path is null) return;
+        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         await RunBusyAsync(_loc["Status.Compressing"], async ct =>
         {
@@ -568,6 +661,7 @@ public partial class MainViewModel : ObservableObject
             var gained = compressed.Length < current.Length;
             var output = gained ? compressed : current;
             await Task.Run(() => File.WriteAllBytes(path, output), ct);
+            NoteSignatureLoss(lossAccepted);
 
             if (gained)
             {
@@ -657,7 +751,7 @@ public partial class MainViewModel : ObservableObject
     {
         var bytes = await Task.Run(() => File.ReadAllBytes(path), ct);
 
-        var wasEncrypted = _security.IsEncrypted(bytes);
+        var wasEncrypted = await _security.IsEncryptedAsync(bytes, ct); // a full parse: never on the UI thread
         if (wasEncrypted)
         {
             var password = RequestPasswordAsync is null ? null : await RequestPasswordAsync();
@@ -736,7 +830,7 @@ public partial class MainViewModel : ObservableObject
                 foreach (var item in Pages) PreparePage(item);
             foreach (var item in Pages.ToList())
             {
-                if (ct.IsCancellationRequested || _session is not { } session) return;
+                if (_closed || ct.IsCancellationRequested || _session is not { } session) return;
                 if (item.Thumbnail is not null) continue;
 
                 var key = (item.SourceDocumentId, item.SourcePageIndex);
@@ -820,50 +914,73 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// The cached full-size render of <paramref name="item"/>'s page, rendered once however many callers ask meanwhile
     /// (the continuous stack and the single-page preview used to render the selected page twice). Renders run one at a
-    /// time; with <paramref name="onlyIfNear"/> a render whose page scrolled away from the viewport before its turn is
-    /// skipped (null), so a fast scroll doesn't leave a queue of off-screen pages ahead of the visible one.
+    /// time, and a render whose page is no longer wanted when its turn comes (not selected, and not near the viewport in
+    /// continuous view) is skipped (null), so neither a fast scroll nor fast paging leaves a queue of pages nobody looks
+    /// at ahead of the one on screen. <paramref name="ct"/> (a newer selection) also takes a render out of the queue at
+    /// once, or before PDFium starts on it; a cancellable render is not shared with the continuous stack.
     /// </summary>
-    private Task<IImage?> GetPreviewAsync(PageItemViewModel item, bool onlyIfNear)
+    private Task<IImage?> GetPreviewAsync(PageItemViewModel item, bool onlyIfNear, CancellationToken ct = default)
     {
         var key = (item.SourceDocumentId, item.SourcePageIndex);
         if (_previewCache.TryGetValue(key, out var cached)) return Task.FromResult<IImage?>(cached);
         // A pending render that may be skipped is not reused by a caller that needs the page regardless.
         if (onlyIfNear && _renderingPreviews.TryGetValue(key, out var pending)) return pending;
-        var task = RenderPreviewAsync(item, key, onlyIfNear);
-        if (!task.IsCompleted) _renderingPreviews[key] = task;
+        var task = RenderPreviewAsync(item, key, ct);
+        if (!task.IsCompleted && !ct.CanBeCanceled) _renderingPreviews[key] = task;
         return task;
     }
 
-    private async Task<IImage?> RenderPreviewAsync(PageItemViewModel item, (int Source, int Page) key, bool onlyIfNear)
+    private async Task<IImage?> RenderPreviewAsync(PageItemViewModel item, (int Source, int Page) key, CancellationToken ct)
     {
         _previewRendersPending++;
         try
         {
-            await _previewGate.WaitAsync();
+            try { await _previewGate.WaitAsync(ct); }
+            catch (OperationCanceledException) { return null; } // superseded while queued
             try
             {
                 if (_previewCache.TryGetValue(key, out var done)) return done; // rendered by an earlier turn
-                if (_session is not { } session) return null;
-                if (onlyIfNear && !_nearPages.Contains(item) && !ReferenceEquals(item, SelectedPage)) return null;
+                if (_closed || _session is not { } session) return null;
+                if (!ReferenceEquals(item, SelectedPage) && !(ShowContinuousPages && _nearPages.Contains(item))) return null;
                 RenderedPage page;
                 byte[] source;
                 do // edited while rendering: that render is out of date, so render the new bytes instead of caching it
                 {
                     source = session.GetSource(key.Source);
-                    page = await _renderer.RenderPageAsync(source, key.Page, _settings.Settings.PreviewDpi);
+                    page = await _renderer.RenderPageAsync(source, key.Page, _settings.Settings.PreviewDpi, ct);
                     if (!ReferenceEquals(_session, session)) return null;
                 } while (!ReferenceEquals(session.GetSource(key.Source), source));
+                // Kept even when superseded meanwhile: the work is done, and the cache is bounded.
                 var preview = BitmapConversions.ToFrozenBitmap(page);
                 _previewCache[key] = preview;
+                TrimSinglePagePreviews();
                 return preview;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; } // before PDFium started
             finally { _previewGate.Release(); }
         }
         finally
         {
             _previewRendersPending--;
-            _renderingPreviews.Remove(key);
+            if (!ct.CanBeCanceled) _renderingPreviews.Remove(key); // a cancellable render was never registered
         }
+    }
+
+    /// <summary>Full-size previews kept in single-page view, most recently shown first (about 9 MB each for an A4 page
+    /// at 150 DPI): paging through a long document used to keep every page it showed until the tab closed.</summary>
+    private const int MaxSinglePagePreviews = 12;
+
+    /// <summary>In single-page view, drops the least recently used previews beyond <see cref="MaxSinglePagePreviews"/>,
+    /// never the selected page's or the one on screen. Continuous view trims around its viewport instead.</summary>
+    private void TrimSinglePagePreviews()
+    {
+        if (ShowContinuousPages || _previewCache.Count <= MaxSinglePagePreviews) return;
+        var selected = SelectedPage is { } s ? (s.SourceDocumentId, s.SourcePageIndex) : ((int, int)?)null;
+        var dropped = _previewCache.TrimTo(MaxSinglePagePreviews, (key, image) => key == selected || ReferenceEquals(image, PreviewImage));
+        if (dropped.Count == 0) return;
+        var keys = dropped.Select(d => d.Key).ToHashSet();
+        foreach (var page in Pages) // left over from continuous view
+            if (page.Preview is not null && keys.Contains((page.SourceDocumentId, page.SourcePageIndex))) page.Preview = null;
     }
 
     /// <summary>Full-size previews kept in memory in continuous view (about 9 MB each for an A4 page at 150 DPI).</summary>
@@ -892,27 +1009,74 @@ public partial class MainViewModel : ObservableObject
             if (!ReferenceEquals(_previewCache[key], PreviewImage)) _previewCache.Remove(key);
     }
 
+    /// <summary>
+    /// Shows <paramref name="item"/> in the preview. Latest wins: each call cancels the render the previous one is still
+    /// waiting for, so paging faster than pages render costs at most the render in progress plus the newest page. Until
+    /// the render arrives a different page shows its thumbnail, scaled to the page's size.
+    /// </summary>
     private async Task UpdatePreviewAsync(PageItemViewModel? item)
     {
+        _selectionCts?.Cancel();
+        _selectionCts = null;
         if (item is null || _session is null)
         {
-            PreviewImage = null;
+            _shownKey = null;
+            ShowPreview(null, placeholderSize: null);
             return;
         }
 
         PreviewRotationAngle = item.RotationAngle;
+        var key = (item.SourceDocumentId, item.SourcePageIndex);
 
         IImage? preview;
-        try { preview = await GetPreviewAsync(item, onlyIfNear: false); }
-        catch (Exception ex)
+        if (_previewCache.TryGetValue(key, out var cached))
         {
-            StatusMessage = _loc.Format("Status.RenderError", ex.Message);
-            return;
+            if (!ReferenceEquals(item, SelectedPage)) return;
+            preview = cached;
         }
-        if (preview is null || !ReferenceEquals(item, SelectedPage)) return; // superseded while rendering
+        else
+        {
+            // The same page re-rendered after an edit keeps showing its previous render instead (no flash).
+            if (_shownKey != key)
+            {
+                _shownKey = key;
+                ShowPreview(item.Thumbnail, item.BaseSize);
+            }
+            // Continuous view shares its renders with the stack, which skips pages scrolled away on its own.
+            var cts = ShowContinuousPages ? null : _selectionCts = new CancellationTokenSource();
+            try { preview = await GetPreviewAsync(item, onlyIfNear: false, cts?.Token ?? CancellationToken.None); }
+            catch (Exception ex)
+            {
+                StatusMessage = _loc.Format("Status.RenderError", ex.Message);
+                return;
+            }
+            if (preview is null || !ReferenceEquals(item, SelectedPage)) return; // superseded while rendering
+        }
 
-        PreviewImage = preview;
+        _shownKey = key;
+        ShowPreview(preview, placeholderSize: null);
         await LoadFieldsAsync(item);
+    }
+
+    /// <summary>A stand-in image (a thumbnail, or none) and the size the page is laid out at meanwhile: its full
+    /// render's, so the view doesn't jump when the render replaces it.</summary>
+    private (IImage? Image, Avalonia.Size Size)? _placeholder;
+
+    private void ShowPreview(IImage? image, Avalonia.Size? placeholderSize)
+    {
+        _placeholder = placeholderSize is { } size ? (image, size) : null;
+        if (ReferenceEquals(PreviewImage, image))
+        {
+            OnPropertyChanged(nameof(PreviewDisplayWidth));
+            OnPropertyChanged(nameof(PreviewDisplayHeight));
+        }
+        else
+        {
+            PreviewImage = image;
+        }
+        // Single-page view: a page of another size or orientation keeps fit width/height. Continuous view selects
+        // pages as it scrolls, where re-zooming the whole stack would jump.
+        if (!ShowContinuousPages) RefitIfSticky();
     }
 
     private void Renumber()

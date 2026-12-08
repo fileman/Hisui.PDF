@@ -340,23 +340,39 @@ internal sealed class PdfSignatureService : IPdfSignatureService
     public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
-        return Task.Run<IReadOnlyList<SignatureInfo>>(() =>
+        return Task.Run(() => Verify(pdf, downloadCertificates: true, ct), ct);
+    }
+
+    public async Task<SignatureSummary?> SummarizeAsync(byte[] pdf, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        return await Task.Run(() =>
         {
-            var result = new List<SignatureInfo>();
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
-            if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
-            foreach (var (name, field) in SignatureFields(fields, ""))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
-                result.Add(Check(pdf, name, sig));
-            }
-            return result;
+            // A signature's /ByteRange must sit uncompressed in the file (the ranges are file offsets around its
+            // /Contents), so a file without the key has no signature to check: skip the full parse.
+            if (pdf.AsSpan().IndexOf("/ByteRange"u8) < 0) return null;
+            // Offline: the certificates come from the document, so fetching their issuers (AIA) would let any file
+            // make the app contact a server of its choosing just by being opened.
+            return SignatureSummary.From(Verify(pdf, downloadCertificates: false, ct));
         }, ct);
     }
 
-    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig)
+    private static IReadOnlyList<SignatureInfo> Verify(byte[] pdf, bool downloadCertificates, CancellationToken ct)
+    {
+        var result = new List<SignatureInfo>();
+        using var stream = new MemoryStream(pdf, writable: false);
+        using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
+        if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
+        foreach (var (name, field) in SignatureFields(fields, ""))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
+            result.Add(Check(pdf, name, sig, downloadCertificates));
+        }
+        return result;
+    }
+
+    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates)
     {
         var info = new SignatureInfo
         {
@@ -372,7 +388,7 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         var r = br.Elements.Select(e => Resolve(e) switch { PdfInteger i => (long)i.Value, PdfLongInteger l => l.Value, PdfReal d => (long)d.Value, _ => -1L }).ToArray();
         if (r.Any(v => v < 0) || r[0] + r[1] > pdf.Length || r[2] + r[3] > pdf.Length || r[2] < r[0] + r[1] + 2)
             return info with { Problem = "ByteRange" };
-        info = info with { CoversWholeDocument = r[0] == 0 && r[2] + r[3] >= TrimmedLength(pdf) };
+        info = info with { CoversWholeDocument = r[0] == 0 && r[2] + r[3] >= TrimmedLength(pdf), SignedUpTo = r[2] + r[3] };
 
         try
         {
@@ -407,6 +423,7 @@ internal sealed class PdfSignatureService : IPdfSignatureService
             {
                 using var chain = new X509Chain();
                 chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // offline: no OCSP/CRL lookups
+                chain.ChainPolicy.DisableCertificateDownloads = !downloadCertificates;
                 chain.ChainPolicy.ExtraStore.AddRange(cms.Certificates);
                 if (stampTime is { } t) chain.ChainPolicy.VerificationTime = t; // validity at signing time
                 trusted = chain.Build(cert);
@@ -417,6 +434,7 @@ internal sealed class PdfSignatureService : IPdfSignatureService
                 SignerName = cert?.GetNameInfo(X509NameType.SimpleName, false) ?? info.SignerName,
                 Issuer = cert?.GetNameInfo(X509NameType.SimpleName, forIssuer: true),
                 CertificateNotAfter = cert?.NotAfter,
+                IntegrityChecked = true,
                 IntegrityOk = integrity,
                 CertificateTrusted = trusted,
                 HasTimestamp = stampTime is not null,

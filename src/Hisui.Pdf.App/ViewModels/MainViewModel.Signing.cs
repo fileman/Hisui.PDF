@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.IO;
 using System.Text;
 using CommunityToolkit.Mvvm.Input;
 using Hisui.Pdf.Core.Model;
+using Microsoft.Extensions.Logging;
 
 namespace Hisui.Pdf.App.ViewModels;
 
@@ -97,5 +99,209 @@ public partial class MainViewModel
         }
         sb.AppendLine(_loc["Sign.VerifyNote"]);
         if (ShowReportAsync is not null) await ShowReportAsync(_loc["Sign.ReportTitle"], sb.ToString());
+    }
+
+    // ── Signature bar: shown above the page when the document carries signatures ──
+
+    /// <summary>Outcome of the last background check: the bytes it checked (kept only when they hold, or may hold,
+    /// signatures), the summary (null = no signatures), whether the check failed, and whether the bytes were a
+    /// decrypted copy (not the ones signed).</summary>
+    private sealed record SignatureCheck(byte[]? Bytes, SignatureSummary? Summary, bool Failed, bool Decrypted);
+
+    private SignatureCheck? _signatureCheck;
+    private Task? _signatureCheckTask;
+    private CancellationTokenSource? _signatureCts;
+    private bool _signatureBarDismissed;
+    // The user chose "Save anyway" for this document: later saves don't ask again.
+    private bool _signatureLossAccepted;
+
+    /// <summary>Forgets the previous document's signatures and stops a check still running for them.</summary>
+    private void ResetSignatureBar()
+    {
+        _signatureCts?.Cancel();
+        _signatureCts = null;
+        _signatureCheck = null;
+        _signatureCheckTask = null;
+        _signatureBarDismissed = false;
+        _signatureLossAccepted = false;
+        RaiseSignatureBarChanged();
+    }
+
+    /// <summary>Starts checking the signatures of <paramref name="bytes"/> (the file just opened or saved) in the background.</summary>
+    private void CheckSignatures(byte[] bytes, bool decrypted)
+    {
+        if (_closed) return;
+        _signatureCheckTask = CheckSignaturesAsync(bytes, decrypted);
+    }
+
+    /// <summary>
+    /// Checks the signatures of <paramref name="bytes"/> off the UI thread. Latest wins: a newer check, another file or
+    /// closing the tab cancels it, and a result for a document this tab no longer shows is dropped. A failure shows as
+    /// "could not be checked" and is logged. Never throws.
+    /// </summary>
+    private async Task CheckSignaturesAsync(byte[] bytes, bool decrypted)
+    {
+        _signatureCts?.Cancel();
+        var cts = _signatureCts = new CancellationTokenSource();
+        var session = _session;
+        _signatureCheck = null; // never keep the verdict on bytes that were just replaced
+        RaiseSignatureBarChanged();
+
+        SignatureCheck check;
+        try
+        {
+            var summary = await _signatures.SummarizeAsync(bytes, cts.Token);
+            check = new SignatureCheck(summary is null ? null : bytes, summary, Failed: false, decrypted);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Checking the document's signatures failed");
+            check = new SignatureCheck(bytes, null, Failed: true, decrypted);
+        }
+        if (cts.IsCancellationRequested || _closed || !ReferenceEquals(_session, session)) return; // superseded
+        _signatureCheck = check;
+        RaiseSignatureBarChanged();
+    }
+
+    /// <summary>True when the document would be written as exactly the bytes that were checked (one source as is, not a
+    /// decrypted copy): then their signatures survive a save.</summary>
+    private bool IsCheckedFileAsIs(SignatureCheck check) =>
+        !check.Decrypted && check.Bytes is not null && ReferenceEquals(_session?.UnchangedSingleSource(), check.Bytes);
+
+    /// <summary>What the bar reports (null: hidden), and whether the document was edited here since that check.</summary>
+    private (SignatureState State, bool EditedHere)? SignatureBarState
+    {
+        get
+        {
+            if (_signatureBarDismissed || _session is null || _signatureCheck is not { } check) return null;
+            if (check.Failed) return (SignatureState.Unknown, false);
+            if (check.Summary is not { } summary) return null;
+            if (check.Decrypted) return (SignatureState.Unknown, false);
+            // Edited in this window: the document is no longer the checked file, so its signatures don't cover it.
+            if (!IsCheckedFileAsIs(check) && summary.State is SignatureState.Valid or SignatureState.CertificateNotTrusted)
+                return (SignatureState.Modified, true);
+            return (summary.State, false);
+        }
+    }
+
+    /// <summary>Longest a save waits for a signature check still running before asking anyway.</summary>
+    private static readonly TimeSpan SignatureCheckWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Before writing the open file: null = cancelled, false = nothing to ask, true = the user chose to lose the
+    /// signatures (record it with <see cref="NoteSignatureLoss"/> once the write succeeded). Asks when the document has
+    /// (or may have) digital signatures and the output is not the signed file as is: edited, rebuilt or a decrypted
+    /// copy, or always when <paramref name="asIsKeepsSignatures"/> is false (the output is transformed: compressed,
+    /// encrypted, OCR, metadata). A check still running is awaited (bounded) rather than skipped; if it has not finished
+    /// by then, the question is asked anyway.
+    /// </summary>
+    private async Task<bool?> ConfirmSignatureLossAsync(bool asIsKeepsSignatures = true)
+    {
+        if (_session is null || _signatureLossAccepted) return false;
+        if (_signatureCheck is null && _signatureCheckTask is { IsCompleted: false } running)
+            await Task.WhenAny(running, Task.Delay(SignatureCheckWait));
+
+        string message;
+        if (_signatureCheck is { } check)
+        {
+            if (check.Summary is null && !check.Failed) return false;          // no signatures
+            if (asIsKeepsSignatures && IsCheckedFileAsIs(check)) return false; // written verbatim: they stay valid
+            message = check.Summary is { } summary ? _loc.Format("Sign.SaveWarning", summary.Count) : _loc["Sign.SaveWarningUnknown"];
+        }
+        else if (_signatureCheckTask is { IsCompleted: false })
+        {
+            message = _loc["Sign.SaveWarningUnknown"]; // still checking: don't assume there is nothing to lose
+        }
+        else
+        {
+            return false; // never checked: no file was opened in this tab
+        }
+
+        if (ChooseAsync is null || await ChooseAsync(message, [_loc["Dialog.Cancel"], _loc["Sign.SaveAnyway"]]) != 1) return null;
+        return true;
+    }
+
+    /// <summary>A tool writing a transformed copy to <paramref name="path"/>: asks about the signatures only when that is
+    /// the open file itself (another path leaves the signed original untouched).</summary>
+    private async Task<bool?> ConfirmOverwriteSignedAsync(string path) =>
+        SamePath(_currentPath, path) ? await ConfirmSignatureLossAsync(asIsKeepsSignatures: false) : false;
+
+    /// <summary>After a write the user accepted with "Save anyway" succeeded: don't ask again for this document.</summary>
+    private void NoteSignatureLoss(bool accepted)
+    {
+        if (accepted) _signatureLossAccepted = true;
+    }
+
+    public bool ShowSignatureBar => SignatureBarState is not null;
+    public bool SignatureBarIsValid => SignatureBarState?.State == SignatureState.Valid;
+    public bool SignatureBarIsInvalid => SignatureBarState?.State == SignatureState.Invalid;
+
+    /// <summary>Status symbol, as in the verification report: ✔ valid, ✖ invalid, ⚠ anything in between.</summary>
+    public string SignatureBarGlyph => SignatureBarState?.State switch
+    {
+        SignatureState.Valid => "✔",
+        SignatureState.Invalid => "✖",
+        _ => "⚠",
+    };
+
+    public string SignatureBarText
+    {
+        get
+        {
+            if (SignatureBarState is not { } bar || _signatureCheck is not { } check) return "";
+            if (check.Failed) return _loc["Sign.Bar.CheckFailed"];
+            var summary = check.Summary!;
+            var signer = string.IsNullOrWhiteSpace(summary.FirstSignerName) ? _loc["Sign.Bar.UnknownSigner"] : summary.FirstSignerName;
+            var who = summary.Count == 1 ? _loc.Format("Sign.Bar.One", signer) : _loc.Format("Sign.Bar.Many", summary.Count, signer);
+            var what = check.Decrypted ? _loc["Sign.Bar.Encrypted"]
+                : bar.EditedHere ? _loc["Sign.Bar.EditedHere"]
+                : bar.State switch
+                {
+                    SignatureState.Valid => _loc["Sign.Bar.Valid"],
+                    SignatureState.CertificateNotTrusted => _loc["Sign.Bar.NotTrusted"],
+                    SignatureState.Modified => _loc["Sign.Bar.Modified"],
+                    SignatureState.Invalid => _loc["Sign.Bar.Invalid"],
+                    _ => _loc["Sign.Bar.Unknown"],
+                };
+            return _loc.Format("Sign.Bar.Text", who, what);
+        }
+    }
+
+    private void RaiseSignatureBarChanged()
+    {
+        OnPropertyChanged(nameof(ShowSignatureBar));
+        OnPropertyChanged(nameof(SignatureBarIsValid));
+        OnPropertyChanged(nameof(SignatureBarIsInvalid));
+        OnPropertyChanged(nameof(SignatureBarGlyph));
+        OnPropertyChanged(nameof(SignatureBarText));
+    }
+
+    /// <summary>Edits raise <see cref="HasUnsavedChanges"/> (and most run as busy operations): re-evaluate the bar then,
+    /// so a document edited here stops being reported as matching its signatures.</summary>
+    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.PropertyName is nameof(HasUnsavedChanges) or nameof(IsBusy)) RaiseSignatureBarChanged();
+    }
+
+    /// <summary>Bar's "Details": the Sign panel, and the signature list with every check.</summary>
+    [RelayCommand]
+    private async Task ShowSignatureDetailsAsync()
+    {
+        RibbonTab = RibbonTab.Sign;
+        IsToolPanelOpen = true;
+        await VerifySignaturesCommand.ExecuteAsync(null);
+    }
+
+    /// <summary>Hides the bar for this document (it comes back with the next file opened in the tab).</summary>
+    [RelayCommand]
+    private void DismissSignatureBar()
+    {
+        _signatureBarDismissed = true;
+        RaiseSignatureBarChanged();
     }
 }

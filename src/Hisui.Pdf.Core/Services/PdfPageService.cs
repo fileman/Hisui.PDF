@@ -101,6 +101,10 @@ internal sealed class PdfPageService : IPdfPageService
         return Task.Run(
             () =>
             {
+                // The working document is one file as it is (its own pages, in order, unrotated): hand back those
+                // bytes verbatim. Rewriting them would break every digital signature in the file for nothing.
+                if (session.UnchangedSingleSource() is { } unchanged) return unchanged;
+
                 // One source, every page exactly once: edit it in place. Keeps everything page import loses —
                 // tags (structure tree), XMP metadata, output intents, outline, links, JavaScript, attachments.
                 if (TryBuildInPlace(session) is { } inPlace) return inPlace;

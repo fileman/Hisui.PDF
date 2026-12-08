@@ -31,6 +31,26 @@ public class PdfSecurityServiceTests
         Assert.True(_sut.IsEncrypted(encrypted));
     }
 
+    // Opening a file awaits this instead of parsing the whole PDF on the UI thread.
+    [Fact]
+    public async Task IsEncryptedAsync_AgreesWithIsEncrypted()
+    {
+        var plain = PdfFixtureBuilder.Create(1);
+        var encrypted = await _sut.EncryptAsync(plain, DefaultOptions);
+
+        Assert.False(await _sut.IsEncryptedAsync(plain));
+        Assert.True(await _sut.IsEncryptedAsync(encrypted));
+    }
+
+    [Fact]
+    public async Task IsEncryptedAsync_CancelledBeforeStart_Throws()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _sut.IsEncryptedAsync(PdfFixtureBuilder.Create(1), cts.Token));
+    }
+
     [Fact]
     public async Task EncryptAsync_ProducesValidPdf()
     {

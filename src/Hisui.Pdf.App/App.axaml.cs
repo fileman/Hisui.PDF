@@ -99,6 +99,7 @@ public partial class App : Application
 
             desktop.Exit += async (_, _) =>
             {
+                (settings as SettingsService)?.Flush(); // settings are written in the background: finish before exiting
                 await _host.StopAsync();
                 _host.Dispose();
             };

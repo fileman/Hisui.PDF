@@ -4,6 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using Hisui.Pdf.App.Imaging;
+using Hisui.Pdf.Core.IO;
 
 namespace Hisui.Pdf.App.ViewModels;
 
@@ -37,7 +38,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HasRecentFiles));
         OnPropertyChanged(nameof(HasUnpinnedRecentFiles));
         Hisui.Pdf.App.Services.WindowsJumpList.Update(RecentFiles.Select(r => r.FullPath), _loc["Menu.Recent"]);
-        _ = LoadThumbnailsAsync([.. RecentFiles]);
+        _ = LoadRecentDetailsAsync([.. RecentFiles]);
     }
 
     private string OpenedText(DateTime? opened) => opened switch
@@ -48,30 +49,39 @@ public partial class MainViewModel
         { } t => t.ToString("d"),
     };
 
-    /// <summary>Renders the first page of each listed file, one at a time, off the UI thread; a newer refresh cancels it.</summary>
-    private async Task LoadThumbnailsAsync(IReadOnlyList<RecentFileEntry> entries)
+    /// <summary>Checks every listed file at once, off the UI thread, then renders the first page of each one found,
+    /// one at a time and in the order the checks finish (a dead share holds up only its own rows); a newer refresh
+    /// cancels it.</summary>
+    private async Task LoadRecentDetailsAsync(IReadOnlyList<RecentFileEntry> entries)
     {
         _thumbnailsCts?.Cancel();
         var cts = _thumbnailsCts = new CancellationTokenSource();
-        foreach (var entry in entries)
+        var probes = entries.Select(e => e.ProbeAsync()).ToList();
+        try
         {
-            if (cts.IsCancellationRequested) return;
-            if (!entry.Exists) continue;
-            var key = (entry.FullPath, entry.LastWriteTime);
-            if (!ThumbnailCache.TryGetValue(key, out var bitmap))
+            await foreach (var probed in Task.WhenEach(probes).WithCancellation(cts.Token))
             {
-                try
+                var entry = await probed;
+                if (cts.IsCancellationRequested) return;
+                if (!entry.Exists) continue;
+                var key = (entry.FullPath, entry.LastWriteTime);
+                if (!ThumbnailCache.TryGetValue(key, out var bitmap))
                 {
-                    var bytes = await File.ReadAllBytesAsync(entry.FullPath, cts.Token);
-                    var page = await _renderer.RenderPageAsync(bytes, 0, 24, cts.Token);
-                    bitmap = await Dispatcher.UIThread.InvokeAsync(() => BitmapConversions.ToFrozenBitmap(page));
+                    try
+                    {
+                        // Opening the file is synchronous I/O even in ReadAllBytesAsync: keep it off the UI thread.
+                        var bytes = await Task.Run(() => File.ReadAllBytesAsync(entry.FullPath, cts.Token), cts.Token);
+                        var page = await _renderer.RenderPageAsync(bytes, 0, 24, cts.Token);
+                        bitmap = await Dispatcher.UIThread.InvokeAsync(() => BitmapConversions.ToFrozenBitmap(page));
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch (Exception) { bitmap = null; } // encrypted, damaged or locked: the icon stays
+                    ThumbnailCache[key] = bitmap;
                 }
-                catch (OperationCanceledException) { return; }
-                catch (Exception) { bitmap = null; } // encrypted, damaged or locked: the icon stays
-                ThumbnailCache[key] = bitmap;
+                entry.Thumbnail = bitmap;
             }
-            entry.Thumbnail = bitmap;
         }
+        catch (OperationCanceledException) { } // a newer refresh took over while checks were still running
     }
 
     /// <summary>Pins a file to the top of the list (like a favourite), or unpins it back among the recent ones.</summary>
@@ -101,7 +111,12 @@ public partial class MainViewModel
     [RelayCommand]
     private async Task OpenRecentAsync(string path)
     {
-        if (!File.Exists(path))
+        // Checked off the UI thread: a dead share takes the SMB timeout to answer, so say something meanwhile.
+        var status = StatusMessage;
+        StatusMessage = _loc["Status.Opening"];
+        var found = await FileProbe.Shared.ExistsAsync(path);
+        StatusMessage = status;
+        if (!found)
         {
             // A pinned file stays (its drive may just be offline); a recent one that is gone leaves the list.
             if (!_settings.Settings.PinnedFiles.Contains(path)) _settings.RemoveRecentFile(path);

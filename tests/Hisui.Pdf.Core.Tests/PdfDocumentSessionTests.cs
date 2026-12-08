@@ -273,6 +273,131 @@ public class PdfDocumentSessionTests
         Assert.NotEqual(saved, session.Version);
     }
 
+    // ── bounded history ────────────────────────────────────────────────────────
+
+    [Fact]
+    public void History_KeepsAtMostMaxUndoSteps_DroppingTheOldest()
+    {
+        var session = new PdfDocumentSession(maxUndoSteps: 3, maxHistoryBytes: long.MaxValue);
+        session.AddSource([1], 1);
+        var versions = new List<long> { session.Version };
+        for (var i = 0; i < 5; i++)
+        {
+            session.Rotate(0, PageRotation.Clockwise90);
+            versions.Add(session.Version);
+        }
+
+        // Only the three newest steps survive: undo walks back to the state after the second rotation, then stops.
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        Assert.True(session.Undo());
+        Assert.Equal(versions[2], session.Version);
+        Assert.Equal(PageRotation.UpsideDown, session.Pages[0].Rotation);
+        Assert.False(session.CanUndo);
+        Assert.False(session.Undo());
+
+        // Redo still reaches the newest state, with its own version.
+        Assert.True(session.Redo());
+        Assert.True(session.Redo());
+        Assert.True(session.Redo());
+        Assert.False(session.CanRedo);
+        Assert.Equal(versions[5], session.Version);
+    }
+
+    [Fact]
+    public void History_ByteBudget_DropsTheOldestStepsAndKeepsTheCurrentState()
+    {
+        // Each version is a distinct 100-byte buffer; the history may keep 250 bytes beyond the current document.
+        var session = new PdfDocumentSession(maxUndoSteps: 50, maxHistoryBytes: 250);
+        byte[] v0 = new byte[100], v1 = new byte[100], v2 = new byte[100], v3 = new byte[100];
+        var id = session.AddSource(v0, 1);
+        session.UpdateSource(id, v1);
+        var afterV1 = session.Version;
+        session.UpdateSource(id, v2);
+        session.UpdateSource(id, v3);
+        var afterV3 = session.Version;
+
+        // Keeping v0 too would hold 300 bytes: the steps back to v0 and to the empty session are dropped.
+        Assert.Same(v3, session.GetSource(id));
+        Assert.Equal(afterV3, session.Version);
+        Assert.True(session.Undo());
+        Assert.Same(v2, session.GetSource(id));
+        Assert.True(session.Undo());
+        Assert.Same(v1, session.GetSource(id));
+        Assert.Equal(afterV1, session.Version);
+        Assert.False(session.CanUndo);
+
+        Assert.True(session.Redo());
+        Assert.True(session.Redo());
+        Assert.Same(v3, session.GetSource(id));
+        Assert.Equal(afterV3, session.Version);
+        Assert.False(session.CanRedo);
+    }
+
+    [Fact]
+    public void History_ByteBudget_CountsASharedBufferOnceAndNotTheCurrentDocument()
+    {
+        // The document alone is bigger than the budget, yet structural steps that share its buffer cost nothing extra.
+        var session = new PdfDocumentSession(maxUndoSteps: 50, maxHistoryBytes: 150);
+        byte[] v0 = new byte[100], v1 = new byte[400];
+        var id = session.AddSource(v0, 1);
+        session.UpdateSource(id, v1);
+        for (var i = 0; i < 10; i++) session.Rotate(0, PageRotation.Clockwise90);
+
+        Assert.Equal(12, UndoAll(session));
+        Assert.Equal(0, session.SourceCount);
+    }
+
+    [Fact]
+    public void History_ByteBudget_TransactionIsOneStepAndKeepsNoIntermediateBuffers()
+    {
+        var session = new PdfDocumentSession(maxUndoSteps: 50, maxHistoryBytes: 100);
+        var v0 = new byte[100];
+        var id = session.AddSource(v0, 1);
+        using (session.BeginTransaction())
+        {
+            session.UpdateSource(id, new byte[100]);
+            session.UpdateSource(id, new byte[100]);
+            session.UpdateSource(id, new byte[100]);
+        }
+
+        // Only v0 is history-only (100 bytes, within budget): both steps stay.
+        Assert.True(session.Undo());
+        Assert.Same(v0, session.GetSource(id));
+        Assert.True(session.Undo());
+        Assert.False(session.CanUndo);
+    }
+
+    [Fact]
+    public void History_ByteBudget_AlwaysKeepsTheNewestStep()
+    {
+        // Each replaced buffer alone exceeds the budget: older steps go, but the edit just made stays undoable.
+        var session = new PdfDocumentSession(maxUndoSteps: 50, maxHistoryBytes: 50);
+        byte[] v0 = new byte[100], v1 = new byte[100], v2 = new byte[100];
+        var id = session.AddSource(v0, 1);
+        session.UpdateSource(id, v1);
+        var afterV1 = session.Version;
+
+        Assert.True(session.Undo());
+        Assert.Same(v0, session.GetSource(id));
+        Assert.False(session.CanUndo);
+        Assert.True(session.Redo());
+        Assert.Equal(afterV1, session.Version);
+
+        session.UpdateSource(id, v2);
+        Assert.True(session.Undo());
+        Assert.Same(v1, session.GetSource(id));
+        Assert.Equal(afterV1, session.Version);
+        Assert.False(session.CanUndo);
+    }
+
+    private static int UndoAll(PdfDocumentSession session)
+    {
+        var steps = 0;
+        while (session.Undo()) steps++;
+        return steps;
+    }
+
     [Fact]
     public void UnchangedSingleSource_OnlyWhilePagesAreTheFileAsIs()
     {
