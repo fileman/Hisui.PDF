@@ -68,6 +68,7 @@ public partial class MainViewModel
 
     partial void OnPendingChanged(AnnotationInputModel? value)
     {
+        if (value is null) ResumeDeferredRefit();
         if (value is not null || _editingPlacedId is null) return;
         // The box of an existing annotation closed without committing (Esc, tool/page/zoom change): show it again.
         _editingPlacedId = null;
@@ -158,14 +159,15 @@ public partial class MainViewModel
     {
         _settings.Settings.ContinuousScroll = value;
         _settings.Save();
+        OnViewModeChanged();
     }
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void SetContinuousView(bool continuous) => IsContinuousView = continuous;
 
-    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive;
+    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive && !IsPresenting;
     public bool ShowContinuousPages => IsDocumentLoaded && ShowContinuous;
-    public bool ShowSinglePage => IsDocumentLoaded && !ShowContinuous;
+    public bool ShowSinglePage => IsDocumentLoaded && !ShowContinuous && !ShowSpread;
 
     // Side panels: thumbnails open by default, tool panel closed so the page gets the room.
     [ObservableProperty] private bool _isThumbnailPanelOpen = true;
@@ -242,6 +244,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsDocumentLoaded));
         OnPropertyChanged(nameof(ShowContinuousPages));
         OnPropertyChanged(nameof(ShowSinglePage));
+        OnPropertyChanged(nameof(ShowSpreadPage));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(HasUnsavedChanges));
         _ = RefreshCommentsAsync(); // no-op unless the Comments panel shows and the document changed
@@ -260,6 +263,8 @@ public partial class MainViewModel
         SetZoomPercentCommand.NotifyCanExecuteChanged();
         FitWidthCommand.NotifyCanExecuteChanged();
         FitHeightCommand.NotifyCanExecuteChanged();
+        FitPageCommand.NotifyCanExecuteChanged();
+        StartPresentationCommand.NotifyCanExecuteChanged();
         SetContinuousViewCommand.NotifyCanExecuteChanged();
         SelectAllPageFieldsCommand.NotifyCanExecuteChanged();
     }
@@ -302,9 +307,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(CanvasTooltip));
         if (value != AnnotationTool.None) StatusMessage = CanvasTooltip;
         RaiseFormLayoutModeChanged();
-        OnPropertyChanged(nameof(ShowContinuous));
-        OnPropertyChanged(nameof(ShowContinuousPages));
-        OnPropertyChanged(nameof(ShowSinglePage));
+        OnViewModeChanged(); // a tool takes over from the continuous and two-page views
     }
 
     partial void OnPreviewRotationAngleChanged(double value)

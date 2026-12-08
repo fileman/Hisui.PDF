@@ -94,6 +94,10 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<Hisui.Pdf.Core.Model.TextWord> _words = [];
 
+    /// <summary>Search matches on this page (continuous and two-page views), normalized over the unturned render.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<SearchMark> _searchMarks = [];
+
     /// <summary>Updates <see cref="Fields"/> without notifying: the live editors already show these values.</summary>
 #pragma warning disable MVVMTK0034
     internal void SetFieldsSilently(IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> fields) => _fields = fields;

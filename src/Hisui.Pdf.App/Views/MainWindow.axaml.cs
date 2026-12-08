@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly IServiceProvider _services;
     private readonly HashSet<DocumentView> _claimed = [];
     private Control? _captionSpacer;
+    private Control? _tabStrip;
 
     // Split view: two tabs shown at once. Documents live in the panes (not in TabItem.Content), reachable via TabItem.Tag.
     private Grid? _splitHost;
@@ -52,6 +53,13 @@ public partial class MainWindow : Window
         Tabs.SelectionChanged += (_, e) =>
         {
             if (e.RemovedItems.OfType<TabItem>().FirstOrDefault() is { } prev && Tabs.Items.Contains(prev)) _previousTab = prev;
+            // Another tab came forward while presenting (a file forwarded by a second instance, an already open file
+            // activated): the presentation ends, or the window would stay full screen with no presenter in view.
+            if (_presenter is { } presenter && !ReferenceEquals(CurrentView, presenter))
+            {
+                SetPresenting(presenter, false);
+                if (presenter.DataContext is MainViewModel presenting) presenting.IsPresenting = false;
+            }
             if (_splitLeft is not null && Tabs.SelectedItem is TabItem sel && sel != _splitLeft && sel != _splitRight)
             {
                 // Picking a tab outside the split replaces the pane that was active.
@@ -66,6 +74,8 @@ public partial class MainWindow : Window
         {
             if (e.NameScope.Find<Control>("PART_NewTab") is Button add) add.Click += (_, _) => OpenInTab();
             _captionSpacer = e.NameScope.Find<Control>("PART_CaptionSpacer");
+            _tabStrip = e.NameScope.Find<Control>("PART_TabStrip");
+            ApplyScreenChrome();
             _splitHost = e.NameScope.Find<Grid>("PART_SplitHost");
             _paneA = e.NameScope.Find<Border>("PART_PaneA");
             _paneB = e.NameScope.Find<Border>("PART_PaneB");
@@ -87,6 +97,12 @@ public partial class MainWindow : Window
         };
         KeyDown += (_, e) =>
         {
+            // Presentation owns the keyboard (a key raised on the window when nothing has focus).
+            if (_presenter is not null)
+            {
+                _presenter.HandleShortcut(e);
+                return;
+            }
             if (e.Key == Key.W && e.KeyModifiers.HasFlag(KeyModifiers.Control) && Tabs.SelectedItem is TabItem t)
             {
                 if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) _ = CloseAllTabsAsync();
@@ -104,6 +120,7 @@ public partial class MainWindow : Window
         Open.Add(this);
         Closed += (_, _) =>
         {
+            _windowClosed = true;
             Open.Remove(this);
             foreach (var tab in Tabs.Items.OfType<TabItem>().ToList()) RetireTab(tab); // moved-out tabs are gone already
         };
@@ -124,6 +141,97 @@ public partial class MainWindow : Window
         if (Part("PART_FullScreenButton") is { } fullScreen) fullScreen.IsVisible = false;
         if (Part("PART_OverlayPanel") is { } buttons && _captionSpacer is { } spacer)
             buttons.GetObservable(BoundsProperty).Subscribe(new AnonymousObserver<Rect>(b => spacer.Width = b.Width));
+    }
+
+    // ── Full screen and presentation ─────────────────────────────────────────
+
+    // Full-screen reading (F11): this window only; the tab strip and every tab's ribbon and side panels hide.
+    private bool _fullScreen;
+    // The tab presenting (F5 / Ctrl+L): shown alone (a split pauses), full screen.
+    private DocumentView? _presenter;
+    // How the window was before full screen or presentation, put back exactly when both are over.
+    private (WindowState State, PixelPoint Position, double Width, double Height)? _restore;
+    private bool _changingState, _windowClosed;
+
+    private bool InScreenMode => _fullScreen || _presenter is not null;
+
+    /// <summary>F11: enters or leaves full-screen reading (not while presenting).</summary>
+    public void ToggleFullScreen()
+    {
+        if (_presenter is not null) return;
+        _fullScreen = !_fullScreen;
+        if (_fullScreen) EnterScreenMode();
+        else LeaveScreenMode();
+        ApplyScreenChrome();
+    }
+
+    /// <summary>A tab starts or stops presenting: full screen with that tab alone, then back to how the window was.</summary>
+    internal void SetPresenting(DocumentView view, bool presenting)
+    {
+        if (presenting)
+        {
+            if (_presenter is not null && !ReferenceEquals(_presenter, view) && _presenter.DataContext is MainViewModel other)
+                other.IsPresenting = false; // one presentation per window
+            _presenter = view;
+            if (Tabs.Items.OfType<TabItem>().FirstOrDefault(t => ReferenceEquals(ViewOf(t), view)) is { } tab) Tabs.SelectedItem = tab;
+            EnterScreenMode();
+        }
+        else
+        {
+            if (!ReferenceEquals(_presenter, view)) return;
+            _presenter = null;
+            if (!_fullScreen) LeaveScreenMode();
+        }
+        ApplyScreenChrome();
+        LayoutPanes();
+    }
+
+    private void EnterScreenMode()
+    {
+        _restore ??= (WindowState, Position, Width, Height);
+        _changingState = true;
+        try { WindowState = WindowState.FullScreen; }
+        finally { _changingState = false; }
+    }
+
+    private void LeaveScreenMode()
+    {
+        if (_restore is not { } r || _windowClosed) return;
+        _restore = null;
+        _changingState = true;
+        try
+        {
+            WindowState = r.State is WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+            if (r.State is not WindowState.Maximized)
+            {
+                Position = r.Position;
+                Width = r.Width;
+                Height = r.Height;
+            }
+        }
+        finally { _changingState = false; }
+    }
+
+    /// <summary>Hides the tab strip and tells every tab whether its chrome shows.</summary>
+    private void ApplyScreenChrome()
+    {
+        if (_tabStrip is not null) _tabStrip.IsVisible = !InScreenMode;
+        foreach (var tab in Tabs.Items.OfType<TabItem>())
+            if (ViewOf(tab)?.DataContext is MainViewModel vm) vm.IsFullScreen = InScreenMode;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        // Left full screen some other way (the system, a window manager key): leave the modes too, and don't move the
+        // window back over what the user just did.
+        if (change.Property != WindowStateProperty || _changingState || !InScreenMode || WindowState == WindowState.FullScreen) return;
+        _restore = null;
+        _fullScreen = false;
+        if (_presenter?.DataContext is MainViewModel presenting) presenting.IsPresenting = false; // calls SetPresenting(false)
+        _presenter = null;
+        ApplyScreenChrome();
+        LayoutPanes();
     }
 
     /// <summary>The document view of the selected tab.</summary>
@@ -295,6 +403,11 @@ public partial class MainWindow : Window
         _claimed.Remove(view);
         if (ReferenceEquals(_previousTab, item)) _previousTab = null; // would keep the view once closed over there
         if (_hooks.Remove(item, out var hook) && view.DataContext is MainViewModel vm) vm.PropertyChanged -= hook;
+        if (ReferenceEquals(_presenter, view) && view.DataContext is MainViewModel presenting)
+        {
+            SetPresenting(view, false); // the view may be detached already when its view model reports it
+            presenting.IsPresenting = false;
+        }
         Tabs.Items.Remove(item);
         LayoutPanes(); // release the view from its pane before another window hosts it
 
@@ -369,6 +482,7 @@ public partial class MainWindow : Window
         _hooks[item] = hook;
         Refresh();
 
+        vm.IsFullScreen = InScreenMode;
         Tabs.Items.Add(item);
         Tabs.SelectedItem = item;
         return item;
@@ -474,6 +588,11 @@ public partial class MainWindow : Window
         _claimed.Remove(view);
         if (view.DataContext is not MainViewModel vm) return;
         if (_hooks.Remove(item, out var hook)) vm.PropertyChanged -= hook;
+        if (ReferenceEquals(_presenter, view))
+        {
+            SetPresenting(view, false); // the window comes back from full screen (the view is detached already)
+            vm.IsPresenting = false;
+        }
         vm.Close();
     }
 
@@ -505,7 +624,7 @@ public partial class MainWindow : Window
         _paneA.Child = null; // detach first: a control can only have one visual parent
         _paneB.Child = null;
 
-        var split = _splitLeft is not null && _splitRight is not null;
+        var split = _splitLeft is not null && _splitRight is not null && _presenter is null; // a presentation shows its tab alone
         if (split && Tabs.Items.IndexOf(_splitLeft) > Tabs.Items.IndexOf(_splitRight))
             (_splitLeft, _splitRight) = (_splitRight, _splitLeft); // pane order follows tab order
         var first = split ? _splitLeft : Tabs.SelectedItem as TabItem;

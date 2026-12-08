@@ -222,6 +222,7 @@ public partial class MainViewModel
     internal void RecomputeHighlights()
     {
         Highlights.Clear();
+        UpdateSearchMarks();
         if (_results.Count == 0 || SelectedPage is null) return;
         if (_overlayW <= 0 || _overlayH <= 0) return;
 
@@ -257,7 +258,7 @@ public partial class MainViewModel
         PrevMatchCommand.NotifyCanExecuteChanged();
         SearchSummary = summary;
         if (marks.Count > 0) _ = NavigateToCurrentMatchAsync();
-        else Highlights.Clear();
+        else RecomputeHighlights();
     }
 
     internal void InvalidateSearch()
@@ -266,6 +267,7 @@ public partial class MainViewModel
         _currentMatch = -1;
         _lastSearchSignature = null;
         Highlights.Clear();
+        UpdateSearchMarks();
         SearchSummary = string.Empty;
         NextMatchCommand.NotifyCanExecuteChanged();
         PrevMatchCommand.NotifyCanExecuteChanged();

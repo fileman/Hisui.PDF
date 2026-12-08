@@ -34,9 +34,21 @@ public partial class MainViewModel
     private double NativeW => NativeSize.Width;
     private double NativeH => NativeSize.Height;
 
-    // Fit width / fit height stay in force (rotating the page, or another page in single-page view, re-fits) until the
-    // zoom is set another way.
+    // Fit width / height / page stay in force (rotating the page, resizing the window, or another page in single-page
+    // view re-fits) until the zoom is set another way. The last fit is kept in the settings for the next start.
     private PageFitMode _fitMode;
+
+    private PageFitMode FitMode
+    {
+        get => _fitMode;
+        set
+        {
+            if (_fitMode == value) return;
+            _fitMode = value;
+            _settings.Settings.FitMode = value.ToString();
+            _settings.Save();
+        }
+    }
 
     partial void OnZoomLevelChanged(double value)
     {
@@ -66,34 +78,47 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void FitWidth()
     {
-        _fitMode = PageFitMode.Width;
+        FitMode = PageFitMode.Width;
         RefitIfSticky();
     }
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void FitHeight()
     {
-        _fitMode = PageFitMode.Height;
+        FitMode = PageFitMode.Height;
         RefitIfSticky();
     }
 
-    /// <summary>Re-applies fit width / fit height to the page as shown now: a page turned sideways fits by its
-    /// height across (it used to be fitted by its unrotated width, so a rotated page overflowed or fell short).</summary>
+    /// <summary>The whole page (or spread) in view: the smaller of fit width and fit height.</summary>
+    [RelayCommand(CanExecute = nameof(HasDocument))]
+    private void FitPage()
+    {
+        FitMode = PageFitMode.Page;
+        RefitIfSticky();
+    }
+
+    /// <summary>Re-applies fit width / height / page to the page as shown now: a page turned sideways fits by its
+    /// height across (it used to be fitted by its unrotated width, so a rotated page overflowed or fell short). In the
+    /// two-page view the selected page's spread is fitted: both pages side by side, the gap between them unzoomed.</summary>
     private void RefitIfSticky()
     {
-        if (PageFit.Zoom(_fitMode, NativeW, NativeH, PreviewRotationAngle, _viewportW, _viewportH, ViewportPadding) is { } zoom)
-            ZoomLevel = Math.Clamp(zoom, MinZoom, MaxZoom);
+        if (_fitMode == PageFitMode.None) return;
+        var zoom = ShowSpread && SpreadPagesOf(SelectedPage) is { Count: > 0 } spread
+            ? PageFit.Zoom(_fitMode, SpreadGeometry(spread), PageGap, _viewportW, _viewportH, ViewportPadding)
+            : PageFit.Zoom(_fitMode, NativeW, NativeH, PreviewRotationAngle, _viewportW, _viewportH, ViewportPadding);
+        if (zoom is { } z) ZoomLevel = Math.Clamp(z, MinZoom, MaxZoom);
     }
 
     // ── Page navigation (view toolbar) ───────────────────────────────────────
 
+    // In the two-page view previous / next move by spread.
     private int SelectedIndex => SelectedPage is null ? -1 : Pages.IndexOf(SelectedPage);
-    private bool CanGoBack() => SelectedIndex > 0;
-    private bool CanGoForward() => SelectedIndex >= 0 && SelectedIndex < Pages.Count - 1;
+    private bool CanGoBack() => ShowSpread ? StepSpread(-1) >= 0 : SelectedIndex > 0;
+    private bool CanGoForward() => ShowSpread ? StepSpread(+1) >= 0 : SelectedIndex >= 0 && SelectedIndex < Pages.Count - 1;
 
     [RelayCommand(CanExecute = nameof(CanGoBack))] private void FirstPage() => GoToPage(0);
-    [RelayCommand(CanExecute = nameof(CanGoBack))] private void PreviousPage() => GoToPage(SelectedIndex - 1);
-    [RelayCommand(CanExecute = nameof(CanGoForward))] private void NextPage() => GoToPage(SelectedIndex + 1);
+    [RelayCommand(CanExecute = nameof(CanGoBack))] private void PreviousPage() => GoToPage(ShowSpread ? StepSpread(-1) : SelectedIndex - 1);
+    [RelayCommand(CanExecute = nameof(CanGoForward))] private void NextPage() => GoToPage(ShowSpread ? StepSpread(+1) : SelectedIndex + 1);
     [RelayCommand(CanExecute = nameof(CanGoForward))] private void LastPage() => GoToPage(Pages.Count - 1);
 
     private void GoToPage(int index)
@@ -141,15 +166,73 @@ public partial class MainViewModel
 
     private void SetZoom(double zoom)
     {
-        _fitMode = PageFitMode.None; // a zoom of the user's own
+        FitMode = PageFitMode.None; // a zoom of the user's own
         ZoomLevel = Math.Clamp(zoom, MinZoom, MaxZoom);
     }
 
-    /// <summary>Pushed from the view: the preview scroll viewport size, used by fit-width / fit-height.</summary>
+    /// <summary>Pushed from the view: the preview scroll viewport size, used by fit width / height / page. A size that
+    /// changed (window resized, full screen, a panel opened or closed) re-applies a fit in force, once the resize has
+    /// settled (<see cref="RefitDelay"/> after the last step, latest size wins).</summary>
     public void UpdateViewportSize(double width, double height)
     {
-        if (width <= 0 || height <= 0) return; // the hidden one of the two preview scrollers reports 0
+        if (width <= 0 || height <= 0) return; // the hidden ones of the preview scrollers report 0
+        var changed = Math.Abs(width - _viewportW) >= 1 || Math.Abs(height - _viewportH) >= 1;
         _viewportW = width;
         _viewportH = height;
+        if (changed && _fitMode != PageFitMode.None) ScheduleRefit();
+    }
+
+    private static readonly TimeSpan RefitDelay = TimeSpan.FromMilliseconds(120);
+    private Avalonia.Threading.DispatcherTimer? _refitTimer;
+    private bool _refitDeferred;
+
+    /// <summary>True while a zoom change comes from a re-fit that should keep the reading position (a resize, or a
+    /// re-fit deferred by a pending annotation): the continuous view then keeps what is at the top of the viewport
+    /// instead of jumping to the selected page. Read by the view from the <see cref="ZoomLevel"/> change.</summary>
+    public bool ZoomKeepsPosition { get; private set; }
+
+    private void ScheduleRefit()
+    {
+        _refitTimer ??= CreateRefitTimer();
+        _refitTimer.Stop(); // restart: coalesce the steps of a resize
+        _refitTimer.Start();
+    }
+
+    private Avalonia.Threading.DispatcherTimer CreateRefitTimer()
+    {
+        var timer = new Avalonia.Threading.DispatcherTimer { Interval = RefitDelay };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            RefitKeepingPosition();
+        };
+        return timer;
+    }
+
+    /// <summary>A re-fit from a viewport change. Never while an annotation is pending (the zoom change would drop the
+    /// box and its typed text): it waits until the box is committed or cancelled.</summary>
+    private void RefitKeepingPosition()
+    {
+        if (_fitMode == PageFitMode.None) { _refitDeferred = false; return; }
+        if (Pending is not null) { _refitDeferred = true; return; }
+        _refitDeferred = false;
+        ZoomKeepsPosition = true;
+        try { RefitIfSticky(); }
+        finally { ZoomKeepsPosition = false; }
+    }
+
+    /// <summary>A view-mode change (tool on / off, two-page, continuous, presentation) re-fits to what is shown now,
+    /// e.g. a single page after a fitted spread; deferred like a resize while an annotation is pending.</summary>
+    private void RefitForViewMode()
+    {
+        if (_fitMode == PageFitMode.None) return;
+        if (Pending is not null) { _refitDeferred = true; return; }
+        RefitIfSticky();
+    }
+
+    /// <summary>The pending annotation is gone (committed or cancelled): run the re-fit it held back.</summary>
+    private void ResumeDeferredRefit()
+    {
+        if (_refitDeferred) ScheduleRefit();
     }
 }

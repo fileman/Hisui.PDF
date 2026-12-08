@@ -25,6 +25,9 @@
         <KeyBinding Gesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
         <KeyBinding Gesture="Ctrl+Subtract" Command="{Binding ZoomOutCommand}" />
         <KeyBinding Gesture="Ctrl+D0" Command="{Binding ZoomActualCommand}" />
+        <!-- View modes. F11 / F5 / Ctrl+L and Esc are free elsewhere in the app. Ctrl+1..5, Ctrl+Shift+N, F5 and Ctrl+L
+             are handled in code-behind (OnWindowKeyDown) so they never fire while typing in a text box. -->
+        <KeyBinding Gesture="F11" Command="{Binding ToggleFullScreenCommand}" />
     </UserControl.KeyBindings>
 
     <UserControl.Resources>
@@ -93,9 +96,53 @@
         <StreamGeometry x:Key="IconReplaceOne">M2.5 4h6 M2.5 7h4 M9.5 9.5h4v4h-4z M5 9.5v2.5h3 M6.5 10.5L8 12l-1.5 1.5</StreamGeometry>
         <StreamGeometry x:Key="IconReplaceAll">M2.5 3h6 M2.5 5.5h6 M2.5 8h4 M9.5 9.5h4v4h-4z M5 10v2.5h3 M6.5 11L8 12.5 6.5 14</StreamGeometry>
         <StreamGeometry x:Key="IconFitWidth">M2 3v10 M14 3v10 M4.5 8h7 M6 6.5L4.5 8 6 9.5 M10 6.5l1.5 1.5L10 9.5</StreamGeometry>
-        <StreamGeometry x:Key="IconFitPage">M4 2h8v12H4z M6.5 5.5v5 M9.5 5.5v5</StreamGeometry>
+        <StreamGeometry x:Key="IconFitPage">M5 4h6v8H5z M1.5 4.5v-3h3 M11.5 1.5h3v3 M14.5 11.5v3h-3 M4.5 14.5h-3v-3</StreamGeometry>
+        <StreamGeometry x:Key="IconFitHeight">M3 2h10 M3 14h10 M8 4.5v7 M6.5 6L8 4.5 9.5 6 M6.5 10L8 11.5 9.5 10</StreamGeometry>
+        <StreamGeometry x:Key="IconSpread">M1.5 3h6v10h-6z M8.5 3h6v10h-6z</StreamGeometry>
+        <StreamGeometry x:Key="IconViewOptions">M1.5 8C3.5 4.5 12.5 4.5 14.5 8C12.5 11.5 3.5 11.5 1.5 8z M8 6.2a1.8 1.8 0 1 0 .01 0</StreamGeometry>
+        <StreamGeometry x:Key="IconExitFullScreen">M6 2v4H2 M10 2v4h4 M6 14v-4H2 M10 14v-4h4</StreamGeometry>
         <StreamGeometry x:Key="IconContinuous">M4 1.5h8v5H4z M4 9.5h8v5H4z</StreamGeometry>
         <StreamGeometry x:Key="IconSinglePage">M4 2h8v12H4z</StreamGeometry>
+
+        <!-- One page with its overlay layers, turned by its rotation: the continuous stack and the two-page views.
+             The colour layer lies right over the render, under the overlays (which keep their own colours). -->
+        <DataTemplate x:Key="PageTemplate" x:DataType="vm:PageItemViewModel">
+            <LayoutTransformControl HorizontalAlignment="Center">
+                <LayoutTransformControl.LayoutTransform>
+                    <RotateTransform Angle="{Binding RotationAngle}" />
+                </LayoutTransformControl.LayoutTransform>
+                <Border Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
+                        Background="{DynamicResource RibbonPageBrush}">
+                    <Panel>
+                        <!-- The thumbnail stands in (blurry) until the full render arrives and covers it. -->
+                        <Image Source="{Binding Thumbnail}" Stretch="Fill" />
+                        <Image Source="{Binding Preview}" Stretch="Fill" />
+                        <views:PageColorLayer Source="{Binding Preview}" />
+                        <views:CropShade Crop="{Binding CropFraction}" />
+                        <views:SearchMarkLayer Marks="{Binding SearchMarks}" />
+                        <views:TextSelectionLayer Page="{Binding}" />
+                        <views:LinkLayer Page="{Binding}" />
+                        <views:FieldLayer Page="{Binding}" />
+                        <views:CommentLayer Page="{Binding}" />
+                        <views:AnnotationLayer Page="{Binding}" />
+                    </Panel>
+                </Border>
+            </LayoutTransformControl>
+        </DataTemplate>
+
+        <!-- A row of the continuous two-page view: its one or two pages side by side, centred on their middles. -->
+        <DataTemplate x:Key="SpreadRowTemplate" x:DataType="vm:SpreadRow">
+            <ItemsControl ItemsSource="{Binding Pages}" ItemTemplate="{StaticResource PageTemplate}" HorizontalAlignment="Center">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <views:SpreadPanel Gap="{x:Static vm:MainViewModel.PageGap}" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </DataTemplate>
+
+        <views:StackItemTemplate x:Key="StackTemplate" Page="{StaticResource PageTemplate}" Row="{StaticResource SpreadRowTemplate}"
+                                 Gap="{x:Static vm:MainViewModel.PageGap}" />
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -573,7 +620,7 @@
         <DockPanel>
 
             <!-- ── Command bar ── -->
-            <Border DockPanel.Dock="Top" Height="40"
+            <Border DockPanel.Dock="Top" Height="40" IsVisible="{Binding ShowChrome}"
                     Background="{DynamicResource RibbonTabStripBrush}"
                     BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,0,1">
                 <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto">
@@ -638,7 +685,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Left rail: panel toggles -->
-                <Border Grid.Column="0" Background="{DynamicResource RibbonTabStripBrush}"
+                <Border Grid.Column="0" Background="{DynamicResource RibbonTabStripBrush}" IsVisible="{Binding ShowChrome}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
                     <StackPanel Spacing="4" Margin="0,8" HorizontalAlignment="Center">
                         <ToggleButton Classes="rail" IsChecked="{Binding IsThumbnailPanelOpen}"
@@ -736,9 +783,15 @@
                 </Border>
 
                 <!-- Tool panel: the tool set picked on the rail -->
-                <Border Grid.Column="1" IsVisible="{Binding IsToolPanelOpen}"
+                <Border Grid.Column="1"
                         Background="{DynamicResource RibbonBarBrush}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
+                    <Border.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsToolPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </Border.IsVisible>
                     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                         <Panel Margin="10,6,10,12">
 
@@ -1441,9 +1494,15 @@
                 </Border>
 
                 <!-- Thumbnail panel -->
-                <Border Grid.Column="2" IsVisible="{Binding IsThumbnailPanelOpen}"
+                <Border Grid.Column="2"
                         Background="{DynamicResource RibbonThumbPanelBrush}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
+                    <Border.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsThumbnailPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </Border.IsVisible>
                     <DockPanel Margin="14,14" IsVisible="{Binding IsDocumentLoaded}">
                         <TextBlock DockPanel.Dock="Top" Text="{Binding PageCountLabel}"
                                    FontSize="11" FontWeight="SemiBold" LetterSpacing="1"
@@ -1531,8 +1590,15 @@
                     </DockPanel>
                 </Border>
 
-                <GridSplitter Grid.Column="3" Width="5" IsVisible="{Binding IsThumbnailPanelOpen}"
-                              Background="{DynamicResource RibbonDividerBrush}" />
+                <GridSplitter Grid.Column="3" Width="5"
+                              Background="{DynamicResource RibbonDividerBrush}">
+                    <GridSplitter.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsThumbnailPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </GridSplitter.IsVisible>
+                </GridSplitter>
 
                 <!-- Page preview + annotation overlay -->
                 <Border Grid.Column="4" Background="{DynamicResource RibbonPreviewBrush}">
@@ -1559,36 +1625,14 @@
                     <!-- Continuous view: every page stacked; previews load lazily as pages near the viewport (code-behind) -->
                     <ScrollViewer x:Name="ContinuousScroll" IsVisible="{Binding ShowContinuousPages}"
                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                        <ItemsControl x:Name="ContinuousItems" ItemsSource="{Binding Pages}" Margin="16" HorizontalAlignment="Center">
-                            <!-- Virtualized: only pages on screen get a container (and their overlay layers). -->
+                        <ItemsControl x:Name="ContinuousItems" ItemsSource="{Binding StackItems}" Margin="16" HorizontalAlignment="Center"
+                                      ItemTemplate="{StaticResource StackTemplate}">
+                            <!-- Virtualized: only pages (or two-page rows) on screen get a container and their overlay layers. -->
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <VirtualizingStackPanel />
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:PageItemViewModel">
-                                    <LayoutTransformControl Margin="0,0,0,12" HorizontalAlignment="Center">
-                                        <LayoutTransformControl.LayoutTransform>
-                                            <RotateTransform Angle="{Binding RotationAngle}" />
-                                        </LayoutTransformControl.LayoutTransform>
-                                        <Border Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
-                                                Background="{DynamicResource RibbonPageBrush}">
-                                            <Panel>
-                                                <!-- The thumbnail stands in (blurry) until the full render arrives and covers it. -->
-                                                <Image Source="{Binding Thumbnail}" Stretch="Fill" />
-                                                <Image Source="{Binding Preview}" Stretch="Fill" />
-                                                <views:CropShade Crop="{Binding CropFraction}" />
-                                                <views:TextSelectionLayer Page="{Binding}" />
-                                                <views:LinkLayer Page="{Binding}" />
-                                                <views:FieldLayer Page="{Binding}" />
-                                                <views:CommentLayer Page="{Binding}" />
-                                                <views:AnnotationLayer Page="{Binding}" />
-                                            </Panel>
-                                        </Border>
-                                    </LayoutTransformControl>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
 
@@ -1607,6 +1651,10 @@
                                    Height="{Binding PreviewDisplayHeight}"
                                    HorizontalAlignment="Left" VerticalAlignment="Top">
                             </Image>
+                            <views:PageColorLayer Source="{Binding PreviewImage}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
                             <views:CropShade Crop="{Binding SelectedPage.CropFraction}"
                                     HorizontalAlignment="Left" VerticalAlignment="Top"
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
@@ -1690,6 +1738,20 @@
 
                         </Grid>
                         </LayoutTransformControl>
+                    </ScrollViewer>
+
+                    <!-- Two-page view, one spread at a time: the selected page's spread; previous / next move by spread. -->
+                    <ScrollViewer x:Name="SpreadScroll" IsVisible="{Binding ShowSpreadPage}"
+                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="SpreadItems" ItemsSource="{Binding CurrentSpreadPages}" Margin="16"
+                                      HorizontalAlignment="Center" VerticalAlignment="Top"
+                                      ItemTemplate="{StaticResource PageTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <views:SpreadPanel Gap="{x:Static vm:MainViewModel.PageGap}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
                     </ScrollViewer>
 
                     <!-- ── Find widget: floats top-right over the page (Ctrl+F, Ctrl+H for replace, Esc closes) ── -->
@@ -1777,7 +1839,7 @@
                     </Border>
 
                     <!-- ── View toolbar: floats bottom-centre over the page — pages · zoom · fit · layout ── -->
-                    <Border Classes="floating" Padding="4" Margin="0,0,0,18"
+                    <Border x:Name="ViewBar" Classes="floating" Padding="4" Margin="0,0,0,18"
                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
                             IsVisible="{Binding IsDocumentLoaded}" AutomationProperties.Name="{loc:Tr ViewBar.Title}">
                         <StackPanel Orientation="Horizontal" Spacing="1">
@@ -1827,8 +1889,9 @@
                                         <MenuItem Header="200%" Command="{Binding SetZoomPercentCommand}" CommandParameter="200" />
                                         <MenuItem Header="400%" Command="{Binding SetZoomPercentCommand}" CommandParameter="400" />
                                         <Separator />
-                                        <MenuItem Header="{loc:Tr Zoom.FitWidth}"  Command="{Binding FitWidthCommand}" />
-                                        <MenuItem Header="{loc:Tr Zoom.FitHeight}" Command="{Binding FitHeightCommand}" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitPage}"   Command="{Binding FitPageCommand}" InputGesture="Ctrl+D1" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitWidth}"  Command="{Binding FitWidthCommand}" InputGesture="Ctrl+D2" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitHeight}" Command="{Binding FitHeightCommand}" InputGesture="Ctrl+D3" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
@@ -1845,12 +1908,28 @@
                             </Button>
                             <Button Classes="fw" Command="{Binding FitHeightCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.FitHeight}" AutomationProperties.Name="{loc:Tr Zoom.FitHeight}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitHeight}" />
+                            </Button>
+                            <Button Classes="fw" Command="{Binding FitPageCommand}"
+                                    ToolTip.Tip="{loc:Tr Zoom.FitPage.Tooltip}" AutomationProperties.Name="{loc:Tr Zoom.FitPage}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitPage}" />
                             </Button>
                             <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsContinuousView}"
                                           ToolTip.Tip="{loc:Tr View.Continuous}" AutomationProperties.Name="{loc:Tr View.Continuous}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconContinuous}" />
                             </ToggleButton>
+                            <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsSpreadView}"
+                                          ToolTip.Tip="{loc:Tr View.TwoPage.Tooltip}" AutomationProperties.Name="{loc:Tr View.TwoPage}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconSpread}" />
+                            </ToggleButton>
+                            <Button Classes="fw" Click="OnViewOptionsClick"
+                                    ToolTip.Tip="{loc:Tr View.Options}" AutomationProperties.Name="{loc:Tr View.Options}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconViewOptions}" />
+                            </Button>
+                            <Button Classes="fw" Command="{Binding ToggleFullScreenCommand}" IsVisible="{Binding IsFullScreen}"
+                                    ToolTip.Tip="{loc:Tr View.ExitFullScreen}" AutomationProperties.Name="{loc:Tr View.ExitFullScreen}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconExitFullScreen}" />
+                            </Button>
                         </StackPanel>
                     </Border>
 
@@ -1997,6 +2076,23 @@
                         HorizontalAlignment="Center"
                         IsVisible="{Binding CanCancel}" />
             </StackPanel>
+        </Border>
+
+        <!-- Presentation: the selected page fit to a black full screen, read-only (no overlays, keys and pointer in
+             code-behind). Shows the single-page render, in the page display colours. -->
+        <Border x:Name="PresentationLayer" ZIndex="200" Background="Black" Focusable="True"
+                IsVisible="{Binding IsPresenting}" AutomationProperties.Name="{loc:Tr View.Presentation}">
+            <Viewbox Stretch="Uniform" StretchDirection="Both">
+                <LayoutTransformControl>
+                    <LayoutTransformControl.LayoutTransform>
+                        <RotateTransform Angle="{Binding PreviewRotationAngle}" />
+                    </LayoutTransformControl.LayoutTransform>
+                    <Panel Width="{Binding PreviewDisplayWidth}" Height="{Binding PreviewDisplayHeight}">
+                        <Image Source="{Binding PreviewImage}" Stretch="Fill" />
+                        <views:PageColorLayer Source="{Binding PreviewImage}" />
+                    </Panel>
+                </LayoutTransformControl>
+            </Viewbox>
         </Border>
     </Grid>
 </UserControl>

@@ -104,6 +104,9 @@ public partial class MainViewModel : ObservableObject
         _dialogs = dialogs;
         _settings = settings;
         _isContinuousView = settings.Settings.ContinuousScroll;
+        _isSpreadView = settings.Settings.TwoPageSpread;
+        _isCoverAlone = settings.Settings.SpreadCoverAlone;
+        _fitMode = Enum.TryParse<PageFitMode>(settings.Settings.FitMode, ignoreCase: true, out var fit) && Enum.IsDefined(fit) ? fit : PageFitMode.None;
         _alignToLast = settings.Settings.AlignToLastSelected;
         _annotations = annotations;
         _forms = forms;
@@ -130,6 +133,7 @@ public partial class MainViewModel : ObservableObject
         _log = log;
 
         StatusMessage = _loc["Status.Ready"];
+        LoadPageColors();
 
         // When the language changes, refresh the labels the view model computes itself. StatusMessage
         // holds a resolved snapshot, so re-resolve the idle text too (transient operation messages are
@@ -146,7 +150,7 @@ public partial class MainViewModel : ObservableObject
         Live.RemoveAll(r => !r.TryGetTarget(out _));
         Live.Add(new WeakReference<MainViewModel>(this));
 
-        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); };
+        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); OnPagesChangedForSpreads(); };
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
     }
@@ -167,6 +171,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (_closed) return;
         _closed = true;
+        _refitTimer?.Stop();
         Live.RemoveAll(r => !r.TryGetTarget(out var vm) || ReferenceEquals(vm, this));
         _loc.PropertyChanged -= _onLanguageChanged;
         // A save/export/OCR running when the tab closes finishes and writes its output; only an open in progress (nothing
@@ -242,6 +247,7 @@ public partial class MainViewModel : ObservableObject
         Pending = null; // a box placed on the previous page must not land on this one
         RaisePageInfoChanged();
         RaisePageToolsCanExecute();
+        UpdateCurrentSpread(); // the single-spread view follows the selection by spread
         _ = UpdatePreviewAsync(value);
         RecomputeHighlights(); // refreshed again by the preview-size push once the new page lays out
     }
@@ -354,6 +360,7 @@ public partial class MainViewModel : ObservableObject
         _thumbCache.Clear();
         _previewCache.Clear();
         _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
+        _refitOnShow = true; // a saved fit applies to the new document's first page, in continuous view too
         _pageSizes.Clear();
         ClearPageDataCaches();
         ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
@@ -987,7 +994,7 @@ public partial class MainViewModel : ObservableObject
             {
                 if (_previewCache.TryGetValue(key, out var done)) return done; // rendered by an earlier turn
                 if (_closed || _session is not { } session) return null;
-                if (!ReferenceEquals(item, SelectedPage) && !(ShowContinuousPages && _nearPages.Contains(item))) return null;
+                if (!ReferenceEquals(item, SelectedPage) && !(UsesPageStack && _nearPages.Contains(item))) return null;
                 RenderedPage page;
                 byte[] source;
                 do // edited while rendering: that render is out of date, so render the new bytes instead of caching it
@@ -1020,7 +1027,7 @@ public partial class MainViewModel : ObservableObject
     /// never the selected page's or the one on screen. Continuous view trims around its viewport instead.</summary>
     private void TrimSinglePagePreviews()
     {
-        if (ShowContinuousPages || _previewCache.Count <= MaxSinglePagePreviews) return;
+        if (UsesPageStack || _previewCache.Count <= MaxSinglePagePreviews) return;
         var selected = SelectedPage is { } s ? (s.SourceDocumentId, s.SourcePageIndex) : ((int, int)?)null;
         var dropped = _previewCache.TrimTo(MaxSinglePagePreviews, (key, image) => key == selected || ReferenceEquals(image, PreviewImage));
         if (dropped.Count == 0) return;
@@ -1088,8 +1095,8 @@ public partial class MainViewModel : ObservableObject
                 _shownKey = key;
                 ShowPreview(item.Thumbnail, item.BaseSize);
             }
-            // Continuous view shares its renders with the stack, which skips pages scrolled away on its own.
-            var cts = ShowContinuousPages ? null : _selectionCts = new CancellationTokenSource();
+            // Continuous and two-page views share their renders with the page items, which skip pages gone from view.
+            var cts = UsesPageStack ? null : _selectionCts = new CancellationTokenSource();
             try { preview = await GetPreviewAsync(item, onlyIfNear: false, cts?.Token ?? CancellationToken.None); }
             catch (Exception ex)
             {
@@ -1107,6 +1114,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>A stand-in image (a thumbnail, or none) and the size the page is laid out at meanwhile: its full
     /// render's, so the view doesn't jump when the render replaces it.</summary>
     private (IImage? Image, Avalonia.Size Size)? _placeholder;
+    private bool _refitOnShow;
 
     private void ShowPreview(IImage? image, Avalonia.Size? placeholderSize)
     {
@@ -1120,9 +1128,13 @@ public partial class MainViewModel : ObservableObject
         {
             PreviewImage = image;
         }
-        // Single-page view: a page of another size or orientation keeps fit width/height. Continuous view selects
-        // pages as it scrolls, where re-zooming the whole stack would jump.
-        if (!ShowContinuousPages) RefitIfSticky();
+        // Single-page view: a page of another size or orientation keeps fit width/height/page. Continuous view selects
+        // pages as it scrolls, where re-zooming the whole stack would jump; it fits only the first page shown.
+        if (!ShowContinuousPages || _refitOnShow)
+        {
+            if (NativeW > 0) _refitOnShow = false;
+            RefitIfSticky();
+        }
     }
 
     private void Renumber()

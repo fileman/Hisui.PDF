@@ -69,7 +69,7 @@
         <TabControl.Template>
             <ControlTemplate>
                 <DockPanel>
-                    <Grid DockPanel.Dock="Top" Height="40" ColumnDefinitions="Auto,*,Auto"
+                    <Grid Name="PART_TabStrip" DockPanel.Dock="Top" Height="40" ColumnDefinitions="Auto,*,Auto"
                           Background="{DynamicResource RibbonWindowBrush}">
                         <Border Width="16" Height="16" Margin="14,0,10,0" CornerRadius="4"
                                 VerticalAlignment="Center" Background="{DynamicResource RibbonAccentBrush}" />
