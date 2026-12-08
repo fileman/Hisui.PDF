@@ -116,12 +116,14 @@ public partial class MainViewModel
 
         var path = await _dialogs.SavePdfAsync("documento.pdf");
         if (path is null) return;
+        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         await RunBusyAsync(_loc["Status.SavingMetadata"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var updated = await _metadata.WriteAsync(current, metadata, ct);
             await Task.Run(() => File.WriteAllBytes(path, updated), ct);
+            NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
         });
     }
@@ -169,6 +171,7 @@ public partial class MainViewModel
 
         var path = await _dialogs.SavePdfAsync("documento-protetto.pdf");
         if (path is null) return;
+        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         await RunBusyAsync(_loc["Status.Protecting"], async ct =>
         {
@@ -176,6 +179,7 @@ public partial class MainViewModel
             var options = new PdfEncryptionOptions { UserPassword = password, OwnerPassword = password };
             var encrypted = await _security.EncryptAsync(current, options, ct);
             await Task.Run(() => File.WriteAllBytes(path, encrypted), ct);
+            NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Protected", Path.GetFileName(path));
         });
     }

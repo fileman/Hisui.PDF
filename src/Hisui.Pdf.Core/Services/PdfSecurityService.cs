@@ -27,6 +27,12 @@ internal sealed class PdfSecurityService : IPdfSecurityService
         }
     }
 
+    public Task<bool> IsEncryptedAsync(byte[] pdf, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        return Task.Run(() => IsEncrypted(pdf), ct);
+    }
+
     public Task<byte[]> EncryptAsync(byte[] pdf, PdfEncryptionOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);

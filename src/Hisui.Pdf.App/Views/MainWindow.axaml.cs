@@ -8,7 +8,9 @@ using Avalonia.Reactive;
 using Avalonia.VisualTree;
 using Hisui.Pdf.App.Services;
 using Hisui.Pdf.App.ViewModels;
+using Hisui.Pdf.Core.IO;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Hisui.Pdf.App.Views;
 
@@ -100,7 +102,11 @@ public partial class MainWindow : Window
         };
         AddTab();
         Open.Add(this);
-        Closed += (_, _) => Open.Remove(this);
+        Closed += (_, _) =>
+        {
+            Open.Remove(this);
+            foreach (var tab in Tabs.Items.OfType<TabItem>().ToList()) RetireTab(tab); // moved-out tabs are gone already
+        };
         Closing += OnClosing;
         Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(FitCaptionButtons, Avalonia.Threading.DispatcherPriority.Loaded);
     }
@@ -136,7 +142,35 @@ public partial class MainWindow : Window
         for (var i = 0; i < args.Count; i++)
         {
             if (args[i] == "--convert" && i + 1 < args.Count && args[i + 1] is "docx" or "txt" or "png") convert = args[++i];
-            else if (File.Exists(args[i])) OpenInTab(args[i], convert);
+            else OpenInTabWhenFound(args[i], convert, emptyTabIfMissing: false);
+        }
+    }
+
+    // Opens waiting for their existence check, chained so tabs keep the order they were asked in. No link faults (each
+    // logs its own failure), so one bad file neither stops the ones after it nor goes unreported.
+    private Task _pendingOpens = Task.CompletedTask;
+
+    /// <summary>Like <see cref="OpenInTab"/>, once a check off the UI thread (a dead network share takes the SMB
+    /// timeout to answer) finds <paramref name="path"/>. A missing file opens nothing, or an empty tab with
+    /// <paramref name="emptyTabIfMissing"/>. Files are checked at once but open in call order.</summary>
+    public void OpenInTabWhenFound(string path, string? convert = null, bool emptyTabIfMissing = false)
+    {
+        var found = FileProbe.Shared.ExistsAsync(path);
+        var previous = _pendingOpens;
+        _pendingOpens = OpenInOrderAsync();
+
+        async Task OpenInOrderAsync()
+        {
+            await previous;
+            try
+            {
+                if (await found) OpenInTab(path, convert);
+                else if (emptyTabIfMissing) OpenInTab();
+            }
+            catch (Exception ex)
+            {
+                _services.GetService<ILogger<MainWindow>>()?.LogError(ex, "Opening {Path} in a tab failed", path);
+            }
         }
     }
 
@@ -184,7 +218,7 @@ public partial class MainWindow : Window
     private static MainWindow CreateDetached(IServiceProvider services, DocumentView view, MainWindow from)
     {
         var w = new MainWindow(services);
-        foreach (var t in w.Tabs.Items.OfType<TabItem>().ToList()) w.Tabs.Items.Remove(t); // drop its initial empty tab
+        foreach (var t in w.Tabs.Items.OfType<TabItem>().ToList()) { w.Tabs.Items.Remove(t); w.RetireTab(t); } // drop its initial empty tab
         w.AttachView(view);
         w.Width = from.Width;
         w.Height = from.Height;
@@ -200,6 +234,7 @@ public partial class MainWindow : Window
         if (target is null && Tabs.ItemCount < 2) return; // moving the only tab out would just rename the window
         if (item == _splitLeft || item == _splitRight) CloseSplit();
         _claimed.Remove(view);
+        if (ReferenceEquals(_previousTab, item)) _previousTab = null; // would keep the view once closed over there
         if (_hooks.Remove(item, out var hook) && view.DataContext is MainViewModel vm) vm.PropertyChanged -= hook;
         Tabs.Items.Remove(item);
         LayoutPanes(); // release the view from its pane before another window hosts it
@@ -306,7 +341,7 @@ public partial class MainWindow : Window
         if (!await ConfirmDiscardAsync(item)) return false;
         if (item == _splitLeft || item == _splitRight) CloseSplit(); // one of the two panes goes away
         Tabs.Items.Remove(item);
-        if (ViewOf(item) is { } v) _claimed.Remove(v);
+        RetireTab(item);
         if (Tabs.ItemCount == 0)
         {
             if (keepWindow) AddTab();
@@ -361,9 +396,24 @@ public partial class MainWindow : Window
             if (!await ConfirmDiscardAsync(tab)) return;
             if (tab == _splitLeft || tab == _splitRight) CloseSplit();
             Tabs.Items.Remove(tab);
-            if (ViewOf(tab) is { } v) _claimed.Remove(v);
+            RetireTab(tab);
         }
         AddTab();
+    }
+
+    /// <summary>
+    /// A tab gone for good (closed, or its window closed): drops this window's references to it and lets its view model
+    /// release its document. Without it a closed tab stayed reachable (hook, previous-tab slot, the localizer's event)
+    /// with its pages, renders and undo history. Not for a tab moved to another window: its document lives on there.
+    /// </summary>
+    private void RetireTab(TabItem item)
+    {
+        if (ReferenceEquals(_previousTab, item)) _previousTab = null;
+        if (ViewOf(item) is not { } view) return;
+        _claimed.Remove(view);
+        if (view.DataContext is not MainViewModel vm) return;
+        if (_hooks.Remove(item, out var hook)) vm.PropertyChanged -= hook;
+        vm.Close();
     }
 
     /// <summary>Shows <paramref name="other"/> next to the current tab (or replaces the inactive pane when already split).</summary>

@@ -11,6 +11,12 @@ public interface IPdfSecurityService
     /// <summary>Returns <see langword="true"/> if the PDF byte stream is encrypted.</summary>
     bool IsEncrypted(byte[] pdf);
 
+    /// <summary>
+    /// <see cref="IsEncrypted"/> on the thread pool: the check parses the whole file, which takes seconds on a large
+    /// one, so the UI must not run it on its own thread.
+    /// </summary>
+    Task<bool> IsEncryptedAsync(byte[] pdf, CancellationToken ct = default);
+
     /// <summary>Encrypts <paramref name="pdf"/> with AES-256 using the supplied options.</summary>
     Task<byte[]> EncryptAsync(byte[] pdf, PdfEncryptionOptions options, CancellationToken ct = default);
 

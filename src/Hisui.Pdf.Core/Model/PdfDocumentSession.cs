@@ -6,19 +6,40 @@ namespace Hisui.Pdf.Core.Model;
 /// <see cref="Pages"/> list. Structural operations (move/remove/rotate/reorder/merge) edit the page
 /// list; content operations (annotation/text-edit burn-in) replace a source's bytes via
 /// <see cref="UpdateSource"/>. Both kinds are individually undoable: each snapshot captures the page
-/// list and the source map together. Turning the session back into bytes is the page-service's job
+/// list and the source map together. The history is bounded by step count and by the source bytes it keeps alive; the
+/// oldest steps go first. Turning the session back into bytes is the page-service's job
 /// (BuildFromSession), which imports each referenced page in order and applies its rotation.
 /// </summary>
 public sealed class PdfDocumentSession
 {
+    /// <summary>Most undo steps kept; older ones are dropped first.</summary>
+    internal const int DefaultMaxUndoSteps = 50;
+
+    /// <summary>Most source bytes the history may keep alive beyond the current document (each distinct buffer counted
+    /// once); older undo steps are dropped first.</summary>
+    internal const long DefaultMaxHistoryBytes = 512L * 1024 * 1024;
+
     private readonly Dictionary<int, byte[]> _sources = new();
     private readonly Dictionary<int, int> _sourcePageCounts = new();
     private readonly List<PdfPageRef> _pages = new();
-    private readonly Stack<HistoryState> _undo = new();
+    private readonly List<HistoryState> _undo = new(); // oldest first, newest last
     private readonly Stack<HistoryState> _redo = new();
+    private readonly int _maxUndoSteps;
+    private readonly long _maxHistoryBytes;
     private int _nextSourceId;
     private int _transactionDepth;
     private bool _transactionSnapshotted;
+
+    public PdfDocumentSession() : this(DefaultMaxUndoSteps, DefaultMaxHistoryBytes) { }
+
+    /// <summary>Test seam: a session with its own history limits.</summary>
+    internal PdfDocumentSession(int maxUndoSteps, long maxHistoryBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxUndoSteps);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxHistoryBytes);
+        _maxUndoSteps = maxUndoSteps;
+        _maxHistoryBytes = maxHistoryBytes;
+    }
 
     /// <summary>The ordered, visible pages of the working document.</summary>
     public IReadOnlyList<PdfPageRef> Pages => _pages;
@@ -76,6 +97,8 @@ public sealed class PdfDocumentSession
         Snapshot();
         Touch();
         _sources[sourceDocumentId] = newBytes;
+        // The replaced buffer is now held only by the history: re-check the byte budget.
+        TrimHistory();
     }
 
     /// <summary>
@@ -127,14 +150,16 @@ public sealed class PdfDocumentSession
     {
         if (_undo.Count == 0) return false;
         _redo.Push(Capture());
-        Restore(_undo.Pop());
+        var state = _undo[^1];
+        _undo.RemoveAt(_undo.Count - 1);
+        Restore(state);
         return true;
     }
 
     public bool Redo()
     {
         if (_redo.Count == 0) return false;
-        _undo.Push(Capture());
+        _undo.Add(Capture());
         Restore(_redo.Pop());
         return true;
     }
@@ -147,8 +172,46 @@ public sealed class PdfDocumentSession
             if (_transactionSnapshotted) return;
             _transactionSnapshotted = true;
         }
-        _undo.Push(Capture());
+        _undo.Add(Capture());
         _redo.Clear();
+        TrimHistory();
+    }
+
+    /// <summary>
+    /// Drops the oldest undo steps until at most <see cref="_maxUndoSteps"/> remain and the source buffers the history
+    /// keeps alive beyond the current document fit in <see cref="_maxHistoryBytes"/>. Each buffer is counted once (by
+    /// reference): steps that share a buffer with each other or with the current document cost nothing extra. The
+    /// current state is never touched, and the newest step always stays (the edit just made remains undoable even when
+    /// its own buffers exceed the budget, so the history may briefly hold up to one extra document). Called when
+    /// history grows (new step, or a buffer replaced by UpdateSource).
+    /// </summary>
+    private void TrimHistory()
+    {
+        if (_undo.Count > _maxUndoSteps)
+            _undo.RemoveRange(0, _undo.Count - _maxUndoSteps);
+
+        var current = new HashSet<byte[]>(_sources.Values, ReferenceEqualityComparer.Instance);
+        var counted = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        long bytes = 0;
+        foreach (var state in _redo) bytes += Retained(state);
+
+        // Newest first: the steps kept are the newest ones whose buffers together still fit, and at least the newest.
+        for (var i = _undo.Count - 1; i >= 0; i--)
+        {
+            bytes += Retained(_undo[i]);
+            if (bytes <= _maxHistoryBytes) continue;
+            _undo.RemoveRange(0, Math.Min(i + 1, _undo.Count - 1));
+            return;
+        }
+
+        long Retained(HistoryState state)
+        {
+            long added = 0;
+            foreach (var buffer in state.Sources.Values)
+                if (!current.Contains(buffer) && counted.Add(buffer))
+                    added += buffer.Length;
+            return added;
+        }
     }
 
     // Every mutation (including the coalesced ones inside a transaction) gets a fresh version.

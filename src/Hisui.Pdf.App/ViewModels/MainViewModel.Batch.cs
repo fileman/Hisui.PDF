@@ -65,7 +65,7 @@ public partial class MainViewModel
                 try
                 {
                     var bytes = await File.ReadAllBytesAsync(file, ct);
-                    if (_security.IsEncrypted(bytes)) { report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]); continue; }
+                    if (await _security.IsEncryptedAsync(bytes, ct)) { report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]); continue; }
                     var (output, ext, note) = await RunBatchActionAsync(request.Action, bytes, ct);
                     var target = UniquePath(Path.Combine(request.OutputFolder, name + ext));
                     await File.WriteAllBytesAsync(target, output, ct);

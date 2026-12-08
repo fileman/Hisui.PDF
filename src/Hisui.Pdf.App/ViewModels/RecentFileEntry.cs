@@ -1,14 +1,16 @@
 using System.IO;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Hisui.Pdf.Core.IO;
 
 namespace Hisui.Pdf.App.ViewModels;
 
-/// <summary>A row of the recent-files list: name, folder, when it was last opened, size and a first-page thumbnail.</summary>
+/// <summary>A row of the recent-files list: name, folder, when it was last opened, size and a first-page thumbnail.
+/// Nothing here touches the disk: existence, size and write time arrive from <see cref="ProbeAsync"/>.</summary>
 public sealed partial class RecentFileEntry(string fullPath, bool isPinned = false, DateTime? opened = null, string openedText = "", string missingText = "")
     : ObservableObject
 {
-    private readonly FileInfo _info = new(fullPath);
+    private long? _length;
 
     public string FullPath { get; } = fullPath;
     public bool IsPinned { get; } = isPinned;
@@ -17,13 +19,37 @@ public sealed partial class RecentFileEntry(string fullPath, bool isPinned = fal
     public string OpenedText { get; } = openedText;
     public string DisplayName => Path.GetFileName(FullPath);
     public string Folder => Path.GetDirectoryName(FullPath) ?? "";
-    public bool Exists => _info.Exists;
-    public DateTime LastWriteTime => _info.LastWriteTime;
-    /// <summary>Size, or <c>missingText</c> ("Not found") when the file is gone.</summary>
-    public string SizeText => Exists ? FormatSize(_info.Length) : missingText;
+
+    /// <summary>False once a check found the file gone; true until checked, so a slow share is not shown as missing.</summary>
+    [ObservableProperty] private bool _exists = true;
+
+    /// <summary>Last write time found by the check (default until then).</summary>
+    public DateTime LastWriteTime { get; private set; }
+
+    /// <summary>Size, <c>missingText</c> ("Not found") when the file is gone, empty until checked.</summary>
+    public string SizeText => !Exists ? missingText : _length is { } bytes ? FormatSize(bytes) : "";
 
     /// <summary>First page, small; null until rendered (or when the file cannot be rendered): the view shows an icon.</summary>
     [ObservableProperty] private Bitmap? _thumbnail;
+
+    /// <summary>Checks the file off the UI thread (or takes a recent result) and shows what it found; while an expired
+    /// result is being re-checked, shows the old one. Call it on the UI thread: results are applied there.</summary>
+    public async Task<RecentFileEntry> ProbeAsync()
+    {
+        var pending = FileProbe.Shared.StatusAsync(FullPath);
+        if (!pending.IsCompleted && FileProbe.Shared.LastKnown(FullPath) is { } last) Show(last);
+        Show(await pending);
+        return this;
+    }
+
+    private void Show(FileProbe.FileStatus status)
+    {
+        LastWriteTime = status.LastWriteTime;
+        _length = status.Exists ? status.Length : null;
+        Exists = status.Exists;
+        OnPropertyChanged(nameof(LastWriteTime));
+        OnPropertyChanged(nameof(SizeText));
+    }
 
     public static string FormatSize(long bytes) => bytes switch
     {

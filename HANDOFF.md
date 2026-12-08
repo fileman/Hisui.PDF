@@ -62,7 +62,6 @@ Imported bundle in [design/desktop-app-ui-redesign](design/desktop-app-ui-redesi
 - **Floating zoom control deferred** — would require an actual preview-zoom feature (re-render at scaled DPI).
 - **`Hisui PDF - Redesign.dc.html`** (the non-ribbon alternative in the bundle) is not implemented.
 - **Redact+retype** limitations: substitute font (Arial) may differ from embedded; no reflow; no CJK/RTL.
-- **Annotation is blocked while a page is visually rotated** (canvas gated to 0°; a hint banner explains).
 - **2× `AVLN3001`** build warnings (MainWindow, AnnotationInputDialog) are cosmetic — those windows take constructor
   parameters, so the runtime XAML loader path isn't used; the compiled path works.
 - **No GUI smoke test was possible in this environment** — visual verification (light & dark, ribbon, annotation

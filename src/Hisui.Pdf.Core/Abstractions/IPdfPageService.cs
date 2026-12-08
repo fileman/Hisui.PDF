@@ -19,6 +19,8 @@ public interface IPdfPageService
     /// <summary>Splits a document into chunks of at most <paramref name="pagesPerChunk"/> pages each.</summary>
     Task<IReadOnlyList<byte[]>> SplitEveryAsync(byte[] pdf, int pagesPerChunk, CancellationToken cancellationToken = default);
 
-    /// <summary>Materialises a <see cref="PdfDocumentSession"/> back into a single PDF.</summary>
+    /// <summary>Materialises a <see cref="PdfDocumentSession"/> back into a single PDF. When the session is one source as
+    /// is (<see cref="PdfDocumentSession.UnchangedSingleSource"/>), returns that source's bytes unchanged (same array),
+    /// so the digital signatures in it stay valid.</summary>
     Task<byte[]> BuildFromSessionAsync(PdfDocumentSession session, CancellationToken cancellationToken = default);
 }

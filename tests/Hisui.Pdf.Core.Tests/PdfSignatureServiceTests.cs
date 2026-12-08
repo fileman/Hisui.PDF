@@ -14,10 +14,10 @@ public class PdfSignatureServiceTests
 {
     private readonly PdfSignatureService _sut = new(new HttpClient());
 
-    private static X509Certificate2 SelfSigned()
+    private static X509Certificate2 SelfSigned(string name = "Ada Lovelace")
     {
         using var rsa = RSA.Create(2048);
-        var req = new CertificateRequest("CN=Ada Lovelace, O=Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var req = new CertificateRequest($"CN={name}, O=Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.NonRepudiation, true));
         using var cert = req.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddYears(1));
         return X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pkcs12, "x"), "x", X509KeyStorageFlags.Exportable);
@@ -112,6 +112,137 @@ public class PdfSignatureServiceTests
         Assert.True(info.IntegrityOk, info.Problem);
         Assert.True(info.CoversWholeDocument);
         Assert.Empty(await _sut.ListEmptySignatureFieldsAsync(signed));
+    }
+
+    [Fact]
+    public async Task Summary_UnsignedDocument_IsNull()
+    {
+        Assert.Null(await _sut.SummarizeAsync(PdfFixtureBuilder.CreateWithText("Contratto", 2)));
+        // An empty signature field is not a signature.
+        var forms = new PdfFormService(new PdfiumRenderer());
+        var withField = await forms.AddFieldAsync(PdfFixtureBuilder.Create(1), 0, new PdfRect(0.5, 0.3, 0.9, 0.4), PdfFormFieldType.Signature, "Approvatore");
+        Assert.Null(await _sut.SummarizeAsync(withField));
+    }
+
+    [Fact]
+    public async Task Summary_SignedDocument_IntactButSelfSignedCertificate()
+    {
+        var signed = await _sut.SignAsync(PdfFixtureBuilder.CreateWithText("Contratto", 2), new SignRequest { Certificate = SelfSigned() });
+
+        var summary = await _sut.SummarizeAsync(signed);
+
+        Assert.NotNull(summary);
+        Assert.Equal(1, summary.Count);
+        Assert.Equal("Ada Lovelace", summary.FirstSignerName);
+        // Integrity and coverage hold, but a self-signed certificate does not chain to a trusted root.
+        Assert.Equal(SignatureState.CertificateNotTrusted, summary.State);
+    }
+
+    [Fact]
+    public async Task Summary_SignedThenModified_IsModified()
+    {
+        var signed = await _sut.SignAsync(PdfFixtureBuilder.CreateWithText("Contratto", 2), new SignRequest { Certificate = SelfSigned() });
+        // A later incremental update that is not a signature: the signed bytes stay intact, the file grew after them.
+        var update = new PdfIncrementalUpdate(signed);
+        update.WriteObject(update.Allocate(), 0, "<< /Producer (altered later) >>");
+        var modified = update.Finish();
+
+        var summary = await _sut.SummarizeAsync(modified);
+
+        Assert.NotNull(summary);
+        Assert.Equal(SignatureState.Modified, summary.State);
+        Assert.True(Assert.Single(await _sut.VerifyAsync(modified)).IntegrityOk);
+    }
+
+    [Fact]
+    public async Task Summary_TamperedSignedBytes_IsInvalid()
+    {
+        var signed = await _sut.SignAsync(PdfFixtureBuilder.Create(1), new SignRequest { Certificate = SelfSigned() });
+        var tampered = (byte[])signed.Clone();
+        var at = Encoding.Latin1.GetString(tampered).IndexOf("/HisuiPDF", StringComparison.Ordinal) + 1; // inside the signed range
+        tampered[at] = (byte)'h';
+
+        Assert.Equal(SignatureState.Invalid, (await _sut.SummarizeAsync(tampered))!.State);
+    }
+
+    [Fact]
+    public async Task Summary_FileRewrittenAfterSigning_NeverReportsIntact()
+    {
+        // What every in-app edit does to the bytes: PDFsharp opens and saves the whole file again.
+        var signed = await _sut.SignAsync(PdfFixtureBuilder.CreateWithText("Contratto", 2), new SignRequest { Certificate = SelfSigned() });
+        using var input = new MemoryStream(signed);
+        using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
+        doc.Pages[0].Rotate = 90;
+        using var output = new MemoryStream();
+        doc.Save(output);
+
+        var summary = await _sut.SummarizeAsync(output.ToArray());
+
+        Assert.NotNull(summary);
+        Assert.Contains(summary.State, new[] { SignatureState.Invalid, SignatureState.Unknown });
+    }
+
+    [Theory]
+    [InlineData(true, true, true, true, SignatureState.Valid)]
+    [InlineData(true, true, true, false, SignatureState.CertificateNotTrusted)]
+    [InlineData(true, true, false, true, SignatureState.Modified)]
+    [InlineData(true, false, true, true, SignatureState.Invalid)]
+    [InlineData(false, false, false, false, SignatureState.Unknown)]
+    public void Summary_StateOfOneSignature(bool checkedOk, bool integrity, bool covers, bool trusted, SignatureState expected)
+    {
+        var info = new SignatureInfo { FieldName = "F", SignerName = "Ada", IntegrityChecked = checkedOk, IntegrityOk = integrity, CoversWholeDocument = covers, CertificateTrusted = trusted };
+        Assert.Equal(expected, SignatureSummary.From([info])!.State);
+    }
+
+    [Fact]
+    public void Summary_WorstSignatureWins_AndFirstSignerIsNamed()
+    {
+        SignatureInfo Sig(string name, bool integrity = true, bool covers = true, bool trusted = true, bool checkedOk = true) => new()
+        {
+            FieldName = name, SignerName = name, IntegrityChecked = checkedOk, IntegrityOk = integrity, CoversWholeDocument = covers, CertificateTrusted = trusted,
+        };
+
+        Assert.Null(SignatureSummary.From([]));
+        var two = SignatureSummary.From([Sig("Ada", covers: false), Sig("Bob")])!;
+        Assert.Equal((2, "Ada", SignatureState.Modified), (two.Count, two.FirstSignerName, two.State));
+        Assert.Equal(SignatureState.Invalid, SignatureSummary.From([Sig("A", checkedOk: false, integrity: false), Sig("B", integrity: false)])!.State);
+        Assert.Equal(SignatureState.Unknown, SignatureSummary.From([Sig("A", covers: false), Sig("B", checkedOk: false, integrity: false)])!.State);
+        Assert.Equal(SignatureState.Modified, SignatureSummary.From([Sig("A", trusted: false), Sig("B", covers: false)])!.State);
+    }
+
+    [Fact]
+    public async Task Summary_FirstSigner_IsTheEarliestSignature_NotTheFirstField()
+    {
+        var forms = new PdfFormService(new PdfiumRenderer());
+        var pdf = await forms.AddFieldAsync(PdfFixtureBuilder.Create(1), 0, new PdfRect(0.1, 0.1, 0.4, 0.2), PdfFormFieldType.Signature, "A");
+        pdf = await forms.AddFieldAsync(pdf, 0, new PdfRect(0.5, 0.1, 0.9, 0.2), PdfFormFieldType.Signature, "B");
+        // Field B is signed first, field A (first in the form's field list) countersigns.
+        var once = await _sut.SignAsync(pdf, new SignRequest { Certificate = SelfSigned("Bea Bianchi"), FieldName = "B" });
+        var twice = await _sut.SignAsync(once, new SignRequest { Certificate = SelfSigned("Ada Lovelace"), FieldName = "A" });
+
+        Assert.Equal(["A", "B"], (await _sut.VerifyAsync(twice)).Select(i => i.FieldName));
+        var summary = await _sut.SummarizeAsync(twice);
+        Assert.Equal((2, "Bea Bianchi"), (summary!.Count, summary.FirstSignerName));
+    }
+
+    [Fact]
+    public async Task UnchangedSession_BuildsTheSignedBytesVerbatim_SignaturesStayValid()
+    {
+        var signed = await _sut.SignAsync(PdfFixtureBuilder.CreateWithText("Contratto", 2), new SignRequest { Certificate = SelfSigned() });
+        var session = new PdfDocumentSession();
+        session.AddSource(signed, 2);
+
+        var saved = await new PdfPageService().BuildFromSessionAsync(session);
+
+        Assert.Equal(signed, saved);
+        var info = Assert.Single(await _sut.VerifyAsync(saved));
+        Assert.True(info.IntegrityOk && info.CoversWholeDocument, info.Problem);
+
+        // Rotated and back is the file as is again; rotated is not (a real edit is rebuilt).
+        session.Rotate(0, PageRotation.Clockwise90);
+        Assert.NotEqual(signed, await new PdfPageService().BuildFromSessionAsync(session));
+        session.Rotate(0, PageRotation.CounterClockwise90);
+        Assert.Equal(signed, await new PdfPageService().BuildFromSessionAsync(session));
     }
 
     /// <summary>A 2-page file with a cross-reference stream and a nested page tree (pages inherit /MediaBox).</summary>

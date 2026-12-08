@@ -1,4 +1,3 @@
-using System.IO;
 using Hisui.Pdf.App.ViewModels;
 using Hisui.Pdf.App.Views;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,8 +12,12 @@ internal sealed class WindowService : IWindowService
 
     public WindowService(IServiceProvider services) => _services = services;
 
-    public void OpenWindow(string? filePath = null) =>
-        (MainWindow.Active ?? _services.GetRequiredService<MainWindow>()).OpenInTab(filePath is not null && File.Exists(filePath) ? filePath : null);
+    public void OpenWindow(string? filePath = null)
+    {
+        var window = MainWindow.Active ?? _services.GetRequiredService<MainWindow>();
+        if (filePath is null) window.OpenInTab();
+        else window.OpenInTabWhenFound(filePath, emptyTabIfMissing: true);
+    }
 
     public bool ActivateExisting(string filePath) => MainWindow.ActivateExisting(filePath);
 }
