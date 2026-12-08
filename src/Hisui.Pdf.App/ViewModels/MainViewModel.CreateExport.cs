@@ -173,6 +173,8 @@ public partial class MainViewModel
                 return;
         }
 
+        // Taken here, on the UI thread: the page callback below runs on a pool thread.
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.ExportingImages"], async ct =>
         {
             var pdf = await _pageService.BuildFromSessionAsync(session, ct);
@@ -181,7 +183,7 @@ public partial class MainViewModel
                 if (tiff)
                 {
                     var progress = new Progress<int>(done => { if (IsBusy) StatusMessage = _loc.Format("Status.ExportingPage", done, choice.Pages.Count); });
-                    await WriteReplacingAsync(target, stream => _pageImageExporter.WriteTiffAsync(pdf, choice.Pages, choice.Dpi, stream, progress, ct), ct);
+                    await WriteOutputAsync(target, zone, stream => _pageImageExporter.WriteTiffAsync(pdf, choice.Pages, choice.Dpi, stream, progress, ct), ct);
                 }
                 else
                 {
@@ -189,7 +191,7 @@ public partial class MainViewModel
                     var progress = new Progress<int>(done => { if (IsBusy) StatusMessage = _loc.Format("Status.ExportingPage", done, choice.Pages.Count); });
                     await _pageImageExporter.WritePagesAsync(pdf, choice.Pages, choice.Format, choice.Dpi, choice.JpegQuality, async (k, image) =>
                     {
-                        await WriteReplacingAsync(files[k], stream => stream.WriteAsync(image, ct).AsTask(), ct);
+                        await WriteOutputAsync(files[k], zone, image, ct);
                         ((IProgress<int>)progress).Report(k + 1);
                     }, ct);
                 }
@@ -203,25 +205,12 @@ public partial class MainViewModel
         });
     }
 
-    /// <summary>Writes <paramref name="path"/> through a temporary file beside it, off the UI thread: a failure or a
-    /// cancel leaves neither a partial file nor a damaged earlier one. <paramref name="beforeMove"/> sees the complete
-    /// temporary file before it takes the final name.</summary>
-    private static Task WriteReplacingAsync(string path, Func<Stream, Task> write, CancellationToken ct, Action<string>? beforeMove = null) => Task.Run(async () =>
-    {
-        var temp = path + ".tmp";
-        try
-        {
-            await using (var stream = new FileStream(temp, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16))
-                await write(stream);
-            ct.ThrowIfCancellationRequested();
-            beforeMove?.Invoke(temp);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
-        }
-    }, ct);
+    /// <summary>Writes <paramref name="path"/> through a temporary file beside it (<see cref="ReplacingFile"/>), off the UI
+    /// thread: a failure or a cancel leaves neither a partial file nor a damaged earlier one, and an error names
+    /// <paramref name="path"/>. <paramref name="beforeMove"/> sees the complete temporary file before it takes the final
+    /// name (on a pool thread: it must not touch the view model's state).</summary>
+    private static Task WriteReplacingAsync(string path, Func<Stream, Task> write, CancellationToken ct, Action<string>? beforeMove = null) =>
+        Task.Run(() => ReplacingFile.WriteAsync(path, write, beforeMove, ct), ct);
 
     // ── Attachments ──────────────────────────────────────────────────────────
 
@@ -309,7 +298,7 @@ public partial class MainViewModel
 
         await RunBusyAsync(_loc.Format("Status.AttachmentAdding", name), async ct =>
         {
-            var (content, modified, length, zone) = await Task.Run<(byte[]? Content, DateTimeOffset? Modified, long Length, string? Zone)>(() =>
+            var (content, modified, length, zone) = await Task.Run<(byte[]? Content, DateTimeOffset? Modified, long Length, int? Zone)>(() =>
             {
                 var info = new FileInfo(path);
                 if (info.Length > IPdfAttachmentService.MaxFileBytes) return (null, null, info.Length, null);
@@ -356,9 +345,9 @@ public partial class MainViewModel
     /// <summary>
     /// Saves the selected attachment's content to a file the user names (suggested: the attachment's name reduced to a
     /// safe file name, never a path). Executable types ask for an explicit confirmation first; the file is never opened
-    /// or run. The content goes to the chosen file only (through a temporary file beside it), which gets the Mark of the
-    /// Web (Windows zone stream) of the file its source was read from (see <see cref="ZoneOfSource"/>), so a file out of a
-    /// downloaded PDF counts as downloaded, also after that PDF was saved or merged into another.
+    /// or run. The content goes to the chosen file only (through a temporary file beside it), which gets the document's
+    /// Mark of the Web (see <see cref="WriteOutputAsync(string, int?, Func{Stream, Task}, CancellationToken)"/>), so a file out of
+    /// a downloaded PDF counts as downloaded, also after that PDF was saved or merged into another.
     /// </summary>
     [RelayCommand(CanExecute = nameof(HasSelectedAttachment))]
     private async Task ExtractAttachmentAsync()
@@ -378,36 +367,53 @@ public partial class MainViewModel
         try { source = session.GetSource(row.SourceId); }
         catch (Exception ex) { StatusMessage = _loc.Format("Status.Error", ex.Message); return; }
 
-        var zone = ZoneOfSource(row.SourceId);
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc.Format("Status.AttachmentExtracting", safeName), async ct =>
         {
             long written = 0;
-            await WriteReplacingAsync(path, async stream => written = await _attachments.ExtractAsync(source, row.Attachment, stream, ct), ct,
-                temp => MarkFile(temp, zone));
+            await WriteOutputAsync(path, zone, async stream => written = await _attachments.ExtractAsync(source, row.Attachment, stream, ct), ct);
             StatusMessage = _loc.Format("Status.AttachmentExtracted", Path.GetFileName(path), AttachmentRow.SizeText(written));
         });
     }
 
     // ── Mark of the Web ──────────────────────────────────────────────────────
 
-    /// <summary>The Mark of the Web read with a file, or null for none (a value of its own: "no zone" is known, not
-    /// unknown).</summary>
-    private readonly record struct SourceZone(string? Zone);
+    /// <summary>The Mark of the Web (zone number) read with a file, or null for none (a value of its own: "no zone" is
+    /// known, not unknown).</summary>
+    private readonly record struct SourceZone(int? Zone);
 
-    /// <summary>Zone stream of the file each source was read from (null: it had none), read once when it was opened or
-    /// inserted; sources not read from a file (made in the app, recovered) are not in it: unknown.</summary>
-    private readonly Dictionary<int, string?> _sourceZones = [];
+    /// <summary>Zone of the file each source was read from (null: it had none), read once when it was opened, inserted or
+    /// (for a recovered document) found again; sources not read from a file (made in the app) are not in it: unknown.</summary>
+    private readonly Dictionary<int, int?> _sourceZones = [];
+
+    /// <summary>The source a new document (opened, restored, made in the app) starts with.</summary>
+    private int _firstSourceId;
 
     /// <summary>The zone of source <paramref name="sourceId"/>'s file; when unknown, the most restrictive of the
     /// document's sources (a copy of pages carries what they came with).</summary>
-    private string? ZoneOfSource(int sourceId) =>
+    private int? ZoneOfSource(int sourceId) =>
         _sourceZones.TryGetValue(sourceId, out var zone) ? zone : MostRestrictiveSourceZone();
 
-    private string? MostRestrictiveSourceZone() => ZoneIdentifier.MostRestrictive(_sourceZones.Values);
+    /// <summary>The zone every file made from the document gets: the most restrictive of its sources'. UI thread only
+    /// (the table changes there): a command takes it before its work starts and hands the value on.</summary>
+    private int? MostRestrictiveSourceZone() => ZoneIdentifier.MostRestrictive(_sourceZones.Values);
 
-    /// <summary>The zone stream of <paramref name="path"/> (Windows only; blocking I/O). A failure is logged and taken as
-    /// none: reading it never fails an open.</summary>
-    private string? ReadZone(string path)
+    /// <summary>
+    /// Writes a file made from the document's content (a PDF, an export, a rendering, an extracted attachment) through
+    /// <see cref="WriteReplacingAsync"/>: the temporary file gets the Mark of the Web <paramref name="zone"/> (the
+    /// document's <see cref="MostRestrictiveSourceZone"/>, taken by the command on the UI thread before its work started;
+    /// rebuilt: no source URL travels) before it takes the final name, off the UI thread, best-effort. Reads no view-model
+    /// state: callable from a callback on any thread.
+    /// </summary>
+    private Task WriteOutputAsync(string path, int? zone, Func<Stream, Task> write, CancellationToken ct) =>
+        WriteReplacingAsync(path, write, ct, temp => MarkFile(temp, zone));
+
+    private Task WriteOutputAsync(string path, int? zone, byte[] data, CancellationToken ct) =>
+        WriteOutputAsync(path, zone, stream => stream.WriteAsync(data, ct).AsTask(), ct);
+
+    /// <summary>The zone of <paramref name="path"/> (Windows only; blocking I/O). A failure is logged and taken as none:
+    /// reading it never fails an open.</summary>
+    private int? ReadZone(string path)
     {
         if (!OperatingSystem.IsWindows()) return null;
         try { return ZoneIdentifier.Read(path); }
@@ -418,12 +424,12 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>Gives <paramref name="file"/> the zone stream <paramref name="zone"/> (Windows only; nothing when null). A
-    /// failure is logged, never fatal: the file is complete either way.</summary>
-    private void MarkFile(string file, string? zone)
+    /// <summary>Gives <paramref name="file"/> the zone stream for <paramref name="zone"/> (Windows only; nothing when null).
+    /// A failure is logged, never fatal: the file is complete either way.</summary>
+    private void MarkFile(string file, int? zone)
     {
         if (zone is null || !OperatingSystem.IsWindows()) return;
-        try { ZoneIdentifier.Write(file, zone); }
+        try { ZoneIdentifier.Write(file, zone.Value); }
         catch (Exception ex) { _log.LogWarning(ex, "Marking {File} with a zone failed", file); }
     }
 
@@ -432,6 +438,7 @@ public partial class MainViewModel
     {
         AttachmentError.UnsupportedEncoding => _loc.Format("Attachments.Error.Unsupported", ex.FileName),
         AttachmentError.TooLarge => _loc.Format("Attachments.Error.TooLarge", ex.FileName, ex.LimitMegabytes),
+        AttachmentError.NoContent => _loc.Format("Attachments.Error.NoContent", ex.FileName),
         _ => _loc.Format("Attachments.Error.TotalTooLarge", ex.LimitMegabytes),
     };
 

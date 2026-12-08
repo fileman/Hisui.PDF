@@ -57,10 +57,11 @@ public partial class MainViewModel
         if (path is null) return;
 
         var ok = false;
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Sign.Signing"], async ct =>
         {
             var signed = await _signatures.SignAsync(current, request, ct);
-            await File.WriteAllBytesAsync(path, signed, ct);
+            await WriteOutputAsync(path, zone, signed, ct); // marked: the signed file is reopened below with this zone
             ok = true;
         });
         if (!ok) return;

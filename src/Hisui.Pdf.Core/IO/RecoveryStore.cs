@@ -8,9 +8,11 @@ namespace Hisui.Pdf.Core.IO;
 /// for it, the process that wrote it (an entry is offered only once that process is gone), and
 /// <paramref name="OriginalStamp"/>: the original file as the tab found it when it last read or wrote it (null:
 /// unknown). The stamp is carried unchanged through every later copy, so a file written by anyone else since then
-/// never matches it, however recent the copy.</summary>
+/// never matches it, however recent the copy. <paramref name="Zone"/>: the Mark of the Web of the content (the most
+/// restrictive zone of the files it came from; see <see cref="ZoneIdentifier"/>), so a restored document is marked from
+/// the start; null: none known (also every copy written before copies carried it).</summary>
 public sealed record RecoveryInfo(string? OriginalPath, string Title, int ProcessId, DateTime? ProcessStartUtc, string? AppVersion,
-    FileStamp? OriginalStamp = null);
+    FileStamp? OriginalStamp = null, int? Zone = null);
 
 /// <summary>A recovery copy on disk: <see cref="Info"/> plus when it was written (UTC).</summary>
 public sealed record RecoveryEntry(string Id, RecoveryInfo Info, DateTime SavedAtUtc);
@@ -117,6 +119,7 @@ public sealed class RecoveryStore
                 AppVersion = info.AppVersion,
                 OriginalWriteUtc = info.OriginalStamp?.LastWriteUtc,
                 OriginalLength = info.OriginalStamp?.Length,
+                Zone = info.Zone is { } zone ? ZoneIdentifier.Normalize(zone) : null,
             };
             WriteAtomic(PdfPath(id), pdf);
             WriteAtomic(JsonPath(id), JsonSerializer.SerializeToUtf8Bytes(meta, Json));
@@ -311,7 +314,8 @@ public sealed class RecoveryStore
         new RecoveryInfo(meta.OriginalPath, meta.Title!, meta.ProcessId, meta.ProcessStartUtc, meta.AppVersion,
             // Both halves or none (an older copy has neither): half a stamp is no stamp.
             meta is { OriginalWriteUtc: { } written, OriginalLength: { } length }
-                ? new FileStamp(DateTime.SpecifyKind(written, DateTimeKind.Utc), length) : null),
+                ? new FileStamp(DateTime.SpecifyKind(written, DateTimeKind.Utc), length) : null,
+            meta.Zone is { } zone ? ZoneIdentifier.Normalize(zone) : null),
         DateTime.SpecifyKind(meta.SavedAtUtc, DateTimeKind.Utc));
 
     private static DateTime WriteTimeUtc(string path)
@@ -345,5 +349,6 @@ public sealed class RecoveryStore
         public string? AppVersion { get; set; }
         public DateTime? OriginalWriteUtc { get; set; }
         public long? OriginalLength { get; set; }
+        public int? Zone { get; set; }
     }
 }

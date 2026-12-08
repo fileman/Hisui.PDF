@@ -396,11 +396,12 @@ public partial class MainViewModel
         var path = await _dialogs.SaveFileAsync(baseName + ext, ext, _loc["FormData.FileType"]);
         if (path is null) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session, ct);
             var data = await _forms.ExportDataAsync(current, format, ct);
-            await File.WriteAllBytesAsync(path, data, ct);
+            await WriteOutputAsync(path, zone, data, ct);
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
         });
     }

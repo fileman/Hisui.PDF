@@ -536,8 +536,14 @@ public partial class MainViewModel
             {
                 var path = await _dialogs.SaveFileAsync($"{baseName}-p{pageIndex + 1}.png", ".png", _loc["Picker.PngType"]);
                 if (path is null) return;
-                await using var stream = File.Create(path);
-                bitmap.Save(stream, new PngBitmapEncoderOptions());
+                using var png = new MemoryStream();
+                bitmap.Save(png, new PngBitmapEncoderOptions()); // the bitmap stays on the UI thread
+                try { await WriteOutputAsync(path, MostRestrictiveSourceZone(), png.ToArray(), CancellationToken.None); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    StatusMessage = _loc.Format("Status.Error", ex.Message);
+                    return;
+                }
                 StatusMessage = _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h);
             }
         }

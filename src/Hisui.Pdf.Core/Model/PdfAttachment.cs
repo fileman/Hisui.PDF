@@ -28,6 +28,8 @@ public enum AttachmentError
     /// <summary>The attached files of the document's sources together are more than
     /// <see cref="AttachmentException.LimitMegabytes"/>: the document can't be built with them.</summary>
     TotalTooLarge,
+    /// <summary>The listed entry's file specification has no embedded file (/EF) to extract.</summary>
+    NoContent,
 }
 
 /// <summary>An embedded file that can't be decoded or copied. <see cref="FileName"/> is already safe to show (see

@@ -154,7 +154,7 @@ public partial class MainViewModel
         var generation = _recoveryGeneration;
         var id = _recoveryId ??= RecoveryStore.NewId();
         var info = new RecoveryInfo(_currentPath ?? _restoredFrom, DocumentName, Environment.ProcessId, ProcessStartUtc, AppVersion,
-            _originalStamp);
+            _originalStamp, MostRestrictiveSourceZone()); // the zone the copy's content had: a restore is marked at once
         _recoveryCts?.Cancel();
         var cts = _recoveryCts = new CancellationTokenSource();
         try
@@ -273,7 +273,7 @@ public partial class MainViewModel
                     DiscardRecovered(entry.Id); // copies are off: keep none
                 }
                 VerifyOriginal(original, entry.Info.OriginalStamp);
-            }, ct);
+            }, ct, entry.Info.Zone is { } zone ? new SourceZone(zone) : null); // the copy's zone; none recorded: unknown
             OnPropertyChanged(nameof(HasUnsavedChanges));
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
@@ -289,17 +289,25 @@ public partial class MainViewModel
     /// a changed original is never overwritten silently and an encrypted one never replaced by an unencrypted copy; and
     /// the tab stops naming the file in its later copies, so a restore of those can't take it for unchanged either. Its
     /// signatures are checked too, so saving over it (or choosing it in Save As) asks before losing them; a save waits
-    /// for this (bounded), as for a file just opened.
+    /// for this (bounded), as for a file just opened. The original's Mark of the Web, read in the same trip while the
+    /// file is there, joins the zone the copy recorded (the restored content's first source; the most restrictive of the
+    /// two counts), so its attachments and the files made from it stay marked; when the file is gone or can't be read,
+    /// its zone is not read (no second wait on an unreachable share) and the copy's zone stays as it is.
     /// </summary>
     private void VerifyOriginal(string? path, FileStamp? baseline)
     {
         if (path is null || _closed) return;
         var session = _session;
+        var sourceId = _firstSourceId;
         _signatureCheckTask = VerifyAsync();
 
         async Task VerifyAsync()
         {
-            var check = await Task.Factory.StartNew(() => RecoveryStore.CheckOriginal(path, baseline),
+            var (check, zone) = await Task.Factory.StartNew(() =>
+                {
+                    var found = RecoveryStore.CheckOriginal(path, baseline);
+                    return (found, found.State is OriginalState.Missing or OriginalState.Unreadable ? null : ReadZone(path));
+                },
                 CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             var encrypted = false;
             if (check.Bytes is { } read)
@@ -318,6 +326,8 @@ public partial class MainViewModel
                 _ => "Recovery.OriginalUnreadable",
             };
             if (_closed || !ReferenceEquals(_session, session)) return; // another document meanwhile
+            if (check.State is not (OriginalState.Missing or OriginalState.Unreadable)) // merged, never lowered
+                _sourceZones[sourceId] = _sourceZones.TryGetValue(sourceId, out var recorded) ? ZoneIdentifier.MostRestrictive([recorded, zone]) : zone;
 
             // Neither branch if the user already saved it somewhere (Save As) meanwhile: that file is the document's now.
             if (problem is null)

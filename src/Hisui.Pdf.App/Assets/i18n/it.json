@@ -1011,7 +1011,8 @@
   "Picker.ExtensionType": "File {0}",
   "Images.Error.TooManyPages": "Le immagini insieme fanno più di {1} pagine: convertile in gruppi più piccoli (interrotto a {0}).",
   "Images.Error.JobTooManyPixels": "Le immagini insieme hanno troppi pixel per convertirle in una volta: convertile in gruppi più piccoli (interrotto a {0}).",
-  "Attachments.Error.Unsupported": "{0} non può essere salvato: è memorizzato in un modo che non si può decodificare in sicurezza.",
-  "Attachments.Error.TooLarge": "{0} non può essere salvato: decodificato supera {1} MB.",
-  "Attachments.Error.TotalTooLarge": "I file allegati superano insieme {0} MB: il documento non può essere composto con essi. Rimuovi alcuni allegati e riprova."
+  "Attachments.Error.Unsupported": "{0} non può essere estratto: è memorizzato in un modo che non si può decodificare in sicurezza.",
+  "Attachments.Error.TooLarge": "{0} non può essere estratto: una volta decodificato supera {1} MB.",
+  "Attachments.Error.TotalTooLarge": "I file allegati superano insieme {0} MB: il documento non può essere composto con essi. Rimuovi alcuni allegati e riprova.",
+  "Attachments.Error.NoContent": "{0} non può essere estratto: il documento lo elenca ma non ne contiene il contenuto."
 }

@@ -24,6 +24,7 @@ public partial class MainViewModel
         var folder = await _dialogs.PickFolderAsync();
         if (folder is null) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.ExtractingImages"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -35,7 +36,7 @@ public partial class MainViewModel
                 ct.ThrowIfCancellationRequested();
                 var ext = image.Format.ToLowerInvariant() switch { "jpeg" => "jpg", "png" => "png", _ => "bin" };
                 var file = Path.Combine(folder, $"immagine-p{image.PageIndex + 1:D3}-{++count:D3}.{ext}");
-                await Task.Run(() => File.WriteAllBytes(file, image.Bytes), ct);
+                await WriteOutputAsync(file, zone, image.Bytes, ct);
             }
 
             StatusMessage = count > 0
@@ -67,6 +68,7 @@ public partial class MainViewModel
         };
         if (target is null) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Converting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -74,7 +76,7 @@ public partial class MainViewModel
             {
                 case "docx":
                     var word = await _wordExporter.ExportAsync(current, new WordExportOptions { Ocr = CurrentOcrOptions() }, ct);
-                    await File.WriteAllBytesAsync(target, word.Docx, ct);
+                    await WriteOutputAsync(target, zone, word.Docx, ct);
                     if (word.OcrUnavailableReason is { } reason)
                     {
                         StatusMessage = _loc.Format("Status.OcrUnavailable", reason);
@@ -82,26 +84,26 @@ public partial class MainViewModel
                     }
                     break;
                 case "xlsx":
-                    await File.WriteAllBytesAsync(target, await _office.ExportXlsxAsync(current, ct), ct);
+                    await WriteOutputAsync(target, zone, await _office.ExportXlsxAsync(current, ct), ct);
                     break;
                 case "pptx":
-                    await File.WriteAllBytesAsync(target, await _office.ExportPptxAsync(current, 150, ct), ct);
+                    await WriteOutputAsync(target, zone, await _office.ExportPptxAsync(current, 150, ct), ct);
                     break;
                 case "txt":
                     var text = await _textExtractor.ExtractTextAsync(current, null, ct);
-                    await File.WriteAllTextAsync(target, text.Replace("\f", "\r\n\r\n"), ct);
+                    await WriteOutputAsync(target, zone, new System.Text.UTF8Encoding(false).GetBytes(text.Replace("\f", "\r\n\r\n")), ct);
                     break;
                 case "html":
                     var html = await _textExporter.ExportHtmlAsync(current,
                         new HtmlExportOptions(baseName, CurrentLanguage, _loc["Export.Html.PageHeading"]), ct);
-                    await File.WriteAllTextAsync(target, html, new System.Text.UTF8Encoding(false), ct);
+                    await WriteOutputAsync(target, zone, new System.Text.UTF8Encoding(false).GetBytes(html), ct);
                     break;
                 case "png":
                     var count = await _renderer.GetPageCountAsync(current, ct);
                     for (var i = 0; i < count; i++)
                     {
                         var png = await _renderer.RenderPageToPngAsync(current, i, 150, ct);
-                        await File.WriteAllBytesAsync(Path.Combine(target, $"{baseName}-p{i + 1:D3}.png"), png, ct);
+                        await WriteOutputAsync(Path.Combine(target, $"{baseName}-p{i + 1:D3}.png"), zone, png, ct);
                     }
                     break;
             }
@@ -126,11 +128,12 @@ public partial class MainViewModel
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.SavingMetadata"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var updated = await _metadata.WriteAsync(current, metadata, ct);
-            await Task.Run(() => File.WriteAllBytes(path, updated), ct);
+            await WriteOutputAsync(path, zone, updated, ct);
             NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
         });
@@ -165,10 +168,11 @@ public partial class MainViewModel
         // Onto the open (encrypted, possibly signed) file itself: the rebuilt copy drops its signatures.
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Unlocking"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            await Task.Run(() => File.WriteAllBytes(path, current), ct);
+            await WriteOutputAsync(path, zone, current, ct);
             NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Unlocked", Path.GetFileName(path));
         });
@@ -184,12 +188,13 @@ public partial class MainViewModel
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Protecting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var options = new PdfEncryptionOptions { UserPassword = password, OwnerPassword = password };
             var encrypted = await _security.EncryptAsync(current, options, ct);
-            await Task.Run(() => File.WriteAllBytes(path, encrypted), ct);
+            await WriteOutputAsync(path, zone, encrypted, ct);
             NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Protected", Path.GetFileName(path));
         });

@@ -114,7 +114,7 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
             var target = Find(EmbeddedFileTree.Entries(doc, ct), attachment);
             var name = attachment.DisplayName; // messages reach the status line: never the raw name
             var file = EmbeddedFileTree.FileStream(target.Spec)
-                ?? throw new InvalidDataException($"\"{name}\" has no embedded content.");
+                ?? throw new AttachmentException(AttachmentError.NoContent, name, 0, $"\"{name}\" has no embedded content.");
             using var source = EmbeddedFileTree.OpenDecoded(file, name, IPdfAttachmentService.MaxFileBytes, ct);
             var buffer = new byte[81920];
             long total = 0;

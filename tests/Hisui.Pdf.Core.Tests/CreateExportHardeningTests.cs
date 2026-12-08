@@ -473,7 +473,10 @@ public class ZoneIdentifierTests
             }
 
             Assert.True(ZoneIdentifier.Copy(source, target));
-            Assert.Equal(zone, ZoneIdentifier.Read(target));
+            Assert.Equal(3, ZoneIdentifier.Read(target));
+            // Rebuilt: the zone only, never the source's URL.
+            Assert.Equal(ZoneIdentifier.Format(3), File.ReadAllText(target + ":Zone.Identifier"));
+            Assert.DoesNotContain("HostUrl", File.ReadAllText(target + ":Zone.Identifier"), StringComparison.Ordinal);
             Assert.Equal([2], File.ReadAllBytes(target)); // the content is untouched
 
             var plain = Path.Combine(folder.FullName, "local.pdf");

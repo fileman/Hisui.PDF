@@ -1011,7 +1011,8 @@
   "Picker.ExtensionType": "{0} file",
   "Images.Error.TooManyPages": "The images make more than {1} pages together: convert them in smaller groups (stopped at {0}).",
   "Images.Error.JobTooManyPixels": "The images have too many pixels together to convert at once: convert them in smaller groups (stopped at {0}).",
-  "Attachments.Error.Unsupported": "{0} can't be saved: it is stored in a way that can't be decoded safely.",
-  "Attachments.Error.TooLarge": "{0} can't be saved: it decodes to more than {1} MB.",
-  "Attachments.Error.TotalTooLarge": "The attached files take more than {0} MB together: the document can't be built with them. Remove some attachments and try again."
+  "Attachments.Error.Unsupported": "{0} can't be extracted: it is stored in a way that can't be decoded safely.",
+  "Attachments.Error.TooLarge": "{0} can't be extracted: it decodes to more than {1} MB.",
+  "Attachments.Error.TotalTooLarge": "The attached files take more than {0} MB together: the document can't be built with them. Remove some attachments and try again.",
+  "Attachments.Error.NoContent": "{0} can't be extracted: the document lists it but holds no content for it."
 }

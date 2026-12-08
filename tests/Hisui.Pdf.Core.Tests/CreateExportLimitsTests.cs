@@ -296,6 +296,23 @@ public class AttachmentMessageTests
         Assert.Equal(item.DisplayName, refused.FileName);
         Assert.False(refused.Message.Contains('\u202E') || refused.FileName.Contains('\u202E'));
     }
+
+    [Fact]
+    public async Task ListedEntryWithoutContent_IsATypedError()
+    {
+        var pdf = H.RawPdf(
+        [
+            H.Obj("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(empty.txt) 4 0 R] >> >> >>"),
+            H.Obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            H.Obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+            H.Obj("<< /Type /Filespec /F (empty.txt) >>"),
+        ]);
+        var item = Assert.Single(await _sut.ListAsync(pdf));
+        using var sink = new MemoryStream();
+        var ex = await Assert.ThrowsAsync<AttachmentException>(() => _sut.ExtractAsync(pdf, item, sink));
+        Assert.Equal(AttachmentError.NoContent, ex.Reason);
+        Assert.Equal("empty.txt", ex.FileName);
+    }
 }
 
 public class ImageJobLimitsTests
@@ -376,23 +393,43 @@ public class ZoneMarkTests
     [Theory]
     [InlineData("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/\r\n", 3)]
     [InlineData("[ZoneTransfer]\nzoneid=4\n", 4)]
-    [InlineData("[ZoneTransfer]\r\nZoneId=x\r\n", null)]
+    [InlineData("  [ zonetransfer ]  \r\n  ZoneId = 3  \r\n", 3)] // spaces and case, as Windows allows
+    [InlineData("[ZoneTransfer]\r\nZoneId=x\r\n", 3)] // in the section but not a number: internet
+    [InlineData("[ZoneTransfer]\r\nZoneId=9\r\n", 4)] // above restricted: restricted
+    [InlineData("ZoneId=4\r\n[Other]\r\nZoneId=4\r\n", null)] // outside [ZoneTransfer]: no zone, as for Windows
+    [InlineData("[Other]\r\nZoneId=4\r\n[ZoneTransfer]\r\nZoneId=3\r\n", 3)]
+    [InlineData("[ZoneTransfer]\r\nReferrerUrl=x\r\n", null)]
     [InlineData(null, null)]
-    public void ZoneId_IsRead(string? zone, int? expected) => Assert.Equal(expected, ZoneIdentifier.ZoneId(zone));
+    public void ZoneId_IsReadFromTheZoneTransferSectionOnly(string? zone, int? expected) => Assert.Equal(expected, ZoneIdentifier.ZoneId(zone));
 
     [Fact]
-    public void MostRestrictive_IsTheHighestZone_AndAnUnreadableOneCountsAsInternet()
+    public void CraftedStream_CantOutrankARealZone()
     {
-        const string local = "[ZoneTransfer]\r\nZoneId=0\r\n", intranet = "[ZoneTransfer]\r\nZoneId=1\r\n",
-            internet = "[ZoneTransfer]\r\nZoneId=3\r\n", odd = "[ZoneTransfer]\r\nZoneId=?\r\n";
-        Assert.Null(ZoneIdentifier.MostRestrictive([null, null]));
-        Assert.Equal(internet, ZoneIdentifier.MostRestrictive([local, null, internet, intranet]));
-        Assert.Equal(odd, ZoneIdentifier.MostRestrictive([intranet, odd]));
-        Assert.Equal(internet, ZoneIdentifier.MostRestrictive([internet, odd])); // the first of equals
+        // "ZoneId=4" outside the section, which Windows ignores, must not win over a real internet zone: the zone written
+        // would then be one Windows sees as none.
+        var crafted = ZoneIdentifier.ZoneId("ZoneId=4\r\n[ZoneTransfer]\r\nHostUrl=x\r\n");
+        var real = ZoneIdentifier.ZoneId("[ZoneTransfer]\r\nZoneId=3\r\n");
+        Assert.Equal(3, ZoneIdentifier.MostRestrictive([crafted, real]));
     }
 
     [Fact]
-    public void Write_SetsTheStream_WithoutTouchingTheContent()
+    public void MostRestrictive_IsTheHighestZone()
+    {
+        Assert.Null(ZoneIdentifier.MostRestrictive([null, null]));
+        Assert.Equal(3, ZoneIdentifier.MostRestrictive([0, null, 3, 1]));
+        Assert.Equal(0, ZoneIdentifier.MostRestrictive([null, 0]));
+    }
+
+    [Fact]
+    public void Format_IsTheZoneOnly()
+    {
+        Assert.Equal("[ZoneTransfer]\r\nZoneId=3\r\n", ZoneIdentifier.Format(3));
+        Assert.Equal("[ZoneTransfer]\r\nZoneId=4\r\n", ZoneIdentifier.Format(12));
+        Assert.Equal(3, ZoneIdentifier.ZoneId(ZoneIdentifier.Format(3)));
+    }
+
+    [Fact]
+    public void Write_SetsARebuiltStream_ThatAReplacingMoveKeeps()
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -402,21 +439,26 @@ public class ZoneMarkTests
         var folder = Directory.CreateTempSubdirectory("hisui-zone-");
         try
         {
-            var file = Path.Combine(folder.FullName, "saved.pdf");
-            File.WriteAllBytes(file, [1, 2]);
-            const string zone = "[ZoneTransfer]\r\nZoneId=3\r\n";
-            try { ZoneIdentifier.Write(file, zone); }
+            var temp = Path.Combine(folder.FullName, "saved.pdf.tmp");
+            File.WriteAllBytes(temp, [1, 2]);
+            try { File.WriteAllText(temp + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=1\r\nHostUrl=https://example.invalid/?token=secret\r\n"); }
             catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
             {
                 Assert.Skip($"The temp volume has no alternate data streams: {ex.Message}");
             }
-            Assert.Equal(zone, ZoneIdentifier.Read(file));
-            Assert.Equal([1, 2], File.ReadAllBytes(file));
+            ZoneIdentifier.Write(temp, 3); // replaces the stream: nothing of the old one stays
+            var written = File.ReadAllText(temp + ":Zone.Identifier");
+            Assert.Equal(ZoneIdentifier.Format(3), written);
+            Assert.DoesNotContain("token", written, StringComparison.Ordinal);
+            Assert.Equal([1, 2], File.ReadAllBytes(temp));
 
-            // A rename (the save's temp file taking the final name) keeps it.
-            var moved = Path.Combine(folder.FullName, "final.pdf");
-            File.Move(file, moved);
-            Assert.Equal(zone, ZoneIdentifier.Read(moved));
+            // As the app saves: the temp file replaces an existing file (with a stream of its own) and keeps its mark.
+            var final = Path.Combine(folder.FullName, "saved.pdf");
+            File.WriteAllBytes(final, [9]);
+            File.WriteAllText(final + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=0\r\n");
+            File.Move(temp, final, overwrite: true);
+            Assert.Equal(3, ZoneIdentifier.Read(final));
+            Assert.Equal([1, 2], File.ReadAllBytes(final));
         }
         finally
         {

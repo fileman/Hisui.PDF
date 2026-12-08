@@ -34,10 +34,11 @@ public partial class MainViewModel
         if (path is null) return;
 
         ConformanceReport? remaining = null;
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc.Format("Conf.Converting", profile.DisplayName()), async ct =>
         {
             var (pdf, report) = await _conformance.ConvertAsync(current, profile, options, ct);
-            await File.WriteAllBytesAsync(path, pdf, ct);
+            await WriteOutputAsync(path, zone, pdf, ct);
             remaining = report;
             StatusMessage = _loc.Format(report.Passes ? "Conf.SavedPasses" : "Conf.SavedWithIssues", Path.GetFileName(path), profile.DisplayName());
         });

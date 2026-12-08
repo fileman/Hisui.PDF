@@ -68,7 +68,9 @@ public partial class MainViewModel
                     if (await _security.IsEncryptedAsync(bytes, ct)) { report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]); continue; }
                     var (output, ext, note) = await RunBatchActionAsync(request.Action, bytes, ct);
                     var target = UniquePath(Path.Combine(request.OutputFolder, name + ext));
-                    await File.WriteAllBytesAsync(target, output, ct);
+                    // Not the open document's: each result carries its own input file's Mark of the Web (rebuilt).
+                    var zone = await Task.Run(() => ReadZone(file), ct);
+                    await WriteReplacingAsync(target, stream => stream.WriteAsync(output, ct).AsTask(), ct, temp => MarkFile(temp, zone));
                     report.AppendLine("✔ " + Path.GetFileName(file) + " → " + Path.GetFileName(target) + (note is null ? "" : "  (" + note + ")"));
                     done++;
                 }

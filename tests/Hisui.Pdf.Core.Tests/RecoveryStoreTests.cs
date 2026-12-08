@@ -272,6 +272,40 @@ public sealed class RecoveryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Zone_RoundTrips_AndOlderEntriesHaveNone()
+    {
+        var store = Store();
+        var internet = RecoveryStore.NewId();
+        store.Write(internet, [1], Info() with { Zone = 3 });
+        var local = RecoveryStore.NewId();
+        store.Write(local, [1], Info() with { Zone = 0 });
+        var none = RecoveryStore.NewId();
+        store.Write(none, [1], Info());
+        var old = RecoveryStore.NewId(); // written before copies carried a zone
+        File.WriteAllText(Path.Combine(_folder, old + ".json"),
+            """{ "OriginalPath": "C:\\docs\\a.pdf", "Title": "a.pdf", "SavedAtUtc": "2026-12-01T10:00:00Z", "OriginalWriteUtc": "2026-11-30T08:00:00Z", "OriginalLength": 5 }""");
+        File.WriteAllBytes(Path.Combine(_folder, old + ".pdf"), [1]);
+        var odd = RecoveryStore.NewId(); // numbers no standard zone has: never read as a weaker one
+        File.WriteAllText(Path.Combine(_folder, odd + ".json"),
+            """{ "Title": "a.pdf", "SavedAtUtc": "2026-12-01T10:00:00Z", "Zone": -1 }""");
+        File.WriteAllBytes(Path.Combine(_folder, odd + ".pdf"), [1]);
+        var high = RecoveryStore.NewId();
+        File.WriteAllText(Path.Combine(_folder, high + ".json"),
+            """{ "Title": "a.pdf", "SavedAtUtc": "2026-12-01T10:00:00Z", "Zone": 9 }""");
+        File.WriteAllBytes(Path.Combine(_folder, high + ".pdf"), [1]);
+
+        var entries = store.List().ToDictionary(e => e.Id);
+
+        Assert.Equal(3, entries[internet].Info.Zone);
+        Assert.Equal(0, entries[local].Info.Zone); // "this computer" is a zone, not none
+        Assert.Null(entries[none].Info.Zone);
+        Assert.Null(entries[old].Info.Zone);
+        Assert.NotNull(entries[old].Info.OriginalStamp); // the rest of an older entry still reads
+        Assert.Equal(ZoneIdentifier.Internet, entries[odd].Info.Zone);
+        Assert.Equal(ZoneIdentifier.Restricted, entries[high].Info.Zone);
+    }
+
+    [Fact]
     public void FileStamp_Read_DescribesTheBytesRead_AndSurvivesAMoveIntoPlace()
     {
         var path = Original([1, 2, 3], new DateTime(2026, 11, 30, 8, 0, 0, DateTimeKind.Utc));

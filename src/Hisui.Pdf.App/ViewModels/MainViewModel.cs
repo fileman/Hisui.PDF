@@ -370,6 +370,7 @@ public partial class MainViewModel : ObservableObject
         var sourceId = _session.AddSource(bytes, count);
         _session.SetInitialPageLabels(sourceId, labels); // the file's own: no edit, and a save keeps its /PageLabels
         _sourceZones.Clear(); // the previous document's sources
+        _firstSourceId = sourceId;
         if (zone is { } z) _sourceZones[sourceId] = z.Zone;
         _savedVersion = _session.Version;
         _pageGeometry.Clear();
@@ -457,31 +458,25 @@ public partial class MainViewModel : ObservableObject
         if (IsBusy) return; // RunBusyAsync would skip it anyway; don't ask about signatures for a save that won't run
         await FlushFieldEditAsync(); // part of what is saved, so part of "was the signed document changed?"
         if (await ConfirmSignatureLossAsync() is not { } lossAccepted) return;
+        // The Mark of the Web the file gets: the most restrictive of its sources' (taken here, on the UI thread) and, over
+        // the same file, of its own (the move below would drop that).
+        var sourcesZone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
-            // The Mark of the Web the file gets: the most restrictive of its sources' and, over the same file, of its own
-            // (the move below would drop that).
             var sameFile = SamePath(_currentPath, path);
-            var sourcesZone = MostRestrictiveSourceZone();
-            // Write beside the target and swap, so a failure mid-write never leaves a truncated original.
+            // Write beside the target (a temporary file of its own) and swap, so a failure mid-write never leaves a
+            // truncated original; an error names the target.
             var stamp = await Task.Run(() =>
             {
-                var temp = path + ".tmp";
-                try
+                FileStamp? written = null;
+                ReplacingFile.Write(path, bytes, temp =>
                 {
-                    var zone = sameFile ? ZoneIdentifier.MostRestrictive([ReadZone(path), sourcesZone]) : sourcesZone;
-                    File.WriteAllBytes(temp, bytes);
-                    MarkFile(temp, zone); // before the stamp: writing the stream may touch the file's times
-                    var written = FileStamp.TryOf(temp);
-                    File.Move(temp, path, overwrite: true);
-                    // The move keeps the stamp; a file that no longer has it (written again already) gets none: unknown.
-                    return written is { } w && FileStamp.TryOf(path) == w ? w : (FileStamp?)null;
-                }
-                finally
-                {
-                    if (File.Exists(temp)) File.Delete(temp);
-                }
+                    MarkFile(temp, sameFile ? ZoneIdentifier.MostRestrictive([ReadZone(path), sourcesZone]) : sourcesZone);
+                    written = FileStamp.TryOf(temp); // after the mark: writing the stream may touch the file's times
+                });
+                // The move keeps the stamp; a file that no longer has it (written again already) gets none: unknown.
+                return written is { } w && FileStamp.TryOf(path) == w ? w : (FileStamp?)null;
             }, ct);
             FileProbe.Shared.Forget(path); // size and write time changed
 
@@ -599,11 +594,12 @@ public partial class MainViewModel : ObservableObject
         var path = await _dialogs.SavePdfAsync(indices.Count == 1 ? $"pagina-{indices[0] + 1}.pdf" : $"pagine-{indices[0] + 1}-{indices[^1] + 1}.pdf");
         if (path is null) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Extracting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var extracted = await _pageService.ExtractPagesAsync(current, indices, ct);
-            await Task.Run(() => File.WriteAllBytes(path, extracted), ct);
+            await WriteOutputAsync(path, zone, extracted, ct);
             StatusMessage = _loc.Format("Status.PageExtracted", Path.GetFileName(path));
         });
     }
@@ -616,6 +612,7 @@ public partial class MainViewModel : ObservableObject
         var folder = await _dialogs.PickFolderAsync();
         if (folder is null) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Splitting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -625,7 +622,7 @@ public partial class MainViewModel : ObservableObject
                 ct.ThrowIfCancellationRequested();
                 var file = Path.Combine(folder, $"pagina-{i + 1:D3}.pdf");
                 var bytes = chunks[i];
-                await Task.Run(() => File.WriteAllBytes(file, bytes), ct);
+                await WriteOutputAsync(file, zone, bytes, ct);
             }
             StatusMessage = _loc.Format("Status.Split", chunks.Count, folder);
         });
@@ -640,6 +637,7 @@ public partial class MainViewModel : ObservableObject
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Ocr"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -655,7 +653,7 @@ public partial class MainViewModel : ObservableObject
             try
             {
                 var searchable = await _ocr.MakeSearchableAsync(current, CurrentOcrOptions(), ct);
-                await Task.Run(() => File.WriteAllBytes(path, searchable), ct);
+                await WriteOutputAsync(path, zone, searchable, ct);
                 NoteSignatureLoss(lossAccepted);
                 StatusMessage = _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path));
             }
@@ -724,6 +722,7 @@ public partial class MainViewModel : ObservableObject
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Compressing"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -733,7 +732,7 @@ public partial class MainViewModel : ObservableObject
             // save the original bytes and say so plainly instead of writing an identical-or-larger copy.
             var gained = compressed.Length < current.Length;
             var output = gained ? compressed : current;
-            await Task.Run(() => File.WriteAllBytes(path, output), ct);
+            await WriteOutputAsync(path, zone, output, ct);
             NoteSignatureLoss(lossAccepted);
 
             if (gained)
@@ -821,7 +820,7 @@ public partial class MainViewModel : ObservableObject
     /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
     /// same trip off the UI thread.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, string? Zone)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
         var (bytes, stamp, zone) = await Task.Run(() =>
         {
