@@ -33,6 +33,7 @@ public sealed class PendingAnnotationBox : Border
     private readonly AnnotationInputModel _model;
     private readonly double _scale; // preview pixels per PDF point
     private readonly double _canvasW, _canvasH;
+    private readonly PdfRect _shown; // the box as first placed (normalised), the frame the markup geometry moves with
     private readonly Border _toolbar;
     private TextBox? _editor;
     private NumericUpDown? _size, _pitch;
@@ -53,11 +54,14 @@ public sealed class PendingAnnotationBox : Border
         _scale = vm.PixelsPerPoint;
         (_canvasW, _canvasH) = (canvas.Bounds.Width, canvas.Bounds.Height);
 
-        var r = model.Rect;
+        // Markup geometry can be thinner than the box (a straight line, a dot): the box grows about it and keeps on the
+        // page, and the geometry is carried from this first box (_shown), never stretched to fill it.
+        var r = model.Tool.IsMarkupAnnotation() ? model.Rect.GrownTo(MinSize / _canvasW, MinSize / _canvasH) : model.Rect;
         Width = Math.Max(MinSize, r.Width * _canvasW);
         Height = Math.Max(MinSize, r.Height * _canvasH);
         Canvas.SetLeft(this, r.Left * _canvasW);
         Canvas.SetTop(this, r.Top * _canvasH);
+        _shown = BoxRect();
         Background = Brushes.Transparent;
         Focusable = true;
         Cursor = new Cursor(StandardCursorType.SizeAll);
@@ -131,12 +135,19 @@ public sealed class PendingAnnotationBox : Border
 
     // ── Model ─────────────────────────────────────────────────────────────────
 
-    private AnnotationInputModel Snapshot()
+    /// <summary>The box's place on the page, normalised.</summary>
+    private PdfRect BoxRect()
     {
         static double C(double v) => Math.Clamp(v, 0.0, 1.0);
         var (l, t) = (Canvas.GetLeft(this), Canvas.GetTop(this));
-        var rect = new PdfRect(C(l / _canvasW), C(t / _canvasH), C((l + Width) / _canvasW), C((t + Height) / _canvasH));
-        var m = _model with { Rect = rect };
+        return new PdfRect(C(l / _canvasW), C(t / _canvasH), C((l + Width) / _canvasW), C((t + Height) / _canvasH));
+    }
+
+    private AnnotationInputModel Snapshot()
+    {
+        var rect = BoxRect();
+        // Markup geometry follows the box from where it was first shown (see the constructor).
+        var m = _model.Tool.IsMarkupAnnotation() ? _model.MovedTo(rect, _shown) : _model.MovedTo(rect);
         if (_editor is null) return m;
         return m with
         {
@@ -188,6 +199,7 @@ public sealed class PendingAnnotationBox : Border
         AnnotationTool.ImageOverlay or AnnotationTool.Signature when m.ImageBytes is not null =>
             new Image { Source = new Bitmap(new MemoryStream(m.ImageBytes)), Stretch = Stretch.Fill },
         AnnotationTool.FreeText => BuildEditor(m),
+        _ when m.Tool.IsMarkupAnnotation() => new MarkupShape { Model = m, Frame = _shown, CanvasSize = new Size(_canvasW, _canvasH), PointScale = _scale },
         _ => new Panel(),
     };
 
@@ -506,5 +518,148 @@ public sealed class PendingAnnotationBox : Border
                 if (y > Bounds.Height) break;
             }
         }
+    }
+}
+
+/// <summary>
+/// Draws a review-markup model the way the PDF will show it: inside the pending box (<see cref="Frame"/> = the box as
+/// first placed, stretched with the box), or, as a thin accent-coloured sketch, over the whole page while it is being drawn
+/// (<see cref="Frame"/> null = the whole page). Coordinates are normalised page coordinates mapped from <see cref="Frame"/>
+/// onto the bounds; along an axis where the frame has no extent (a straight line) they map at the page's scale.
+/// </summary>
+public sealed class MarkupShape : Control
+{
+    public static readonly StyledProperty<AnnotationInputModel?> ModelProperty =
+        AvaloniaProperty.Register<MarkupShape, AnnotationInputModel?>(nameof(Model));
+
+    public AnnotationInputModel? Model
+    {
+        get => GetValue(ModelProperty);
+        set => SetValue(ModelProperty, value);
+    }
+
+    /// <summary>The normalised page rect shown by the bounds; null = the whole page.</summary>
+    public PdfRect? Frame { get; init; }
+    /// <summary>The page's size on screen, for a frame with no width or height.</summary>
+    public Size CanvasSize { get; init; }
+    /// <summary>Screen pixels per PDF point (line widths); 0 = a sketch, drawn thin in the accent colour.</summary>
+    public double PointScale { get; init; }
+
+    static MarkupShape() => AffectsRender<MarkupShape>(ModelProperty, BoundsProperty);
+
+    private bool IsSketch => PointScale <= 0;
+
+    public override void Render(DrawingContext context)
+    {
+        if (Model is not { } m || Bounds.Width <= 0 || Bounds.Height <= 0) return;
+        var frame = Frame ?? new PdfRect(0, 0, 1, 1);
+        var canvas = Frame is null ? Bounds.Size : CanvasSize;
+        double Axis(double v, double start, double size, double bounds, double page) => size > 1e-9 ? (v - start) / size * bounds : (v - start) * page;
+        Point Map(PdfPoint p) => new(Axis(p.X, frame.Left, frame.Width, Bounds.Width, canvas.Width), Axis(p.Y, frame.Top, frame.Height, Bounds.Height, canvas.Height));
+        Rect MapRect(PdfRect r) => new(Map(new PdfPoint(r.Left, r.Top)), Map(new PdfPoint(r.Right, r.Bottom)));
+
+        var accent = Application.Current is { } app && app.TryGetResource("RibbonAccentBrush", app.ActualThemeVariant, out var res) && res is ISolidColorBrush b
+            ? b.Color : Colors.DodgerBlue;
+        var color = IsSketch ? accent : Color.TryParse(m.ColorHex, out var c) ? c : Colors.Red;
+        var brush = new SolidColorBrush(color, IsSketch ? 1 : Math.Clamp(m.Opacity, 0.05, 1));
+        var width = IsSketch ? 1.5 : Math.Max(1, m.LineWidth * PointScale);
+        var pen = new Pen(brush, width, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        IBrush? fill = !IsSketch && m.FillHex is { } fh && Color.TryParse(fh, out var fc) ? new SolidColorBrush(fc, Math.Clamp(m.Opacity, 0.05, 1)) : null;
+        var strokes = m.Strokes?.Strokes ?? [];
+
+        switch (m.Tool)
+        {
+            case var t when t.IsTextMarkup():
+                foreach (var q in strokes.Where(q => q.Count == 4))
+                {
+                    var box = new Rect(Map(q[0]), Map(q[3])).Normalize();
+                    if (IsSketch) { context.FillRectangle(new SolidColorBrush(accent, 0.25), box); continue; }
+                    var lw = Math.Max(1, box.Height / 14);
+                    var linePen = new Pen(brush, lw);
+                    if (t == AnnotationTool.StrikeOut) context.DrawLine(linePen, new Point(box.Left, box.Center.Y), new Point(box.Right, box.Center.Y));
+                    else if (t == AnnotationTool.Underline) context.DrawLine(linePen, new Point(box.Left, box.Bottom - lw / 2), new Point(box.Right, box.Bottom - lw / 2));
+                    else
+                    {
+                        var amp = Math.Max(1, box.Height / 10);
+                        var zig = new StreamGeometry();
+                        using (var g = zig.Open())
+                        {
+                            g.BeginFigure(new Point(box.Left, box.Bottom - lw / 2), false);
+                            var up = true;
+                            for (var x = box.Left + amp * 1.5; x < box.Right + amp * 0.75; x += amp * 1.5, up = !up)
+                                g.LineTo(new Point(Math.Min(x, box.Right), box.Bottom - lw / 2 - (up ? amp : 0)));
+                            g.EndFigure(false);
+                        }
+                        context.DrawGeometry(null, linePen, zig);
+                    }
+                }
+                break;
+            case AnnotationTool.Line or AnnotationTool.Arrow when strokes.Count > 0 && strokes[0].Count >= 2:
+            {
+                var (from, to) = (Map(strokes[0][0]), Map(strokes[0][^1]));
+                context.DrawLine(pen, from, to);
+                if (m.Tool == AnnotationTool.Arrow)
+                {
+                    var len = IsSketch ? 10 : Math.Max(8, m.LineWidth * 4) * PointScale;
+                    var angle = Math.Atan2(to.Y - from.Y, to.X - from.X);
+                    foreach (var side in new[] { -1, 1 })
+                        context.DrawLine(pen, to, new Point(to.X - len * Math.Cos(angle + side * Math.PI / 6), to.Y - len * Math.Sin(angle + side * Math.PI / 6)));
+                }
+                break;
+            }
+            case AnnotationTool.Polygon or AnnotationTool.Polyline or AnnotationTool.Ink:
+                foreach (var stroke in strokes)
+                {
+                    var path = new StreamGeometry();
+                    using (var g = path.Open())
+                    {
+                        var closed = m.Tool == AnnotationTool.Polygon && stroke.Count > 2;
+                        g.BeginFigure(Map(stroke[0]), closed && fill is not null);
+                        foreach (var p in stroke.Skip(1)) g.LineTo(Map(p));
+                        if (stroke.Count == 1) g.LineTo(Map(stroke[0])); // a dot
+                        g.EndFigure(closed);
+                    }
+                    context.DrawGeometry(fill, pen, path);
+                }
+                break;
+            case AnnotationTool.Ellipse:
+            {
+                var box = MapRect(m.Rect).Normalize().Deflate(IsSketch ? 0 : width / 2);
+                context.DrawEllipse(fill, pen, box.Center, Math.Max(0, box.Width / 2), Math.Max(0, box.Height / 2));
+                break;
+            }
+            case AnnotationTool.Stamp:
+                DrawStamp(context, MapRect(m.Rect).Normalize(), m, brush);
+                break;
+        }
+    }
+
+    private static readonly FontFamily StampFamily = new("Arial, Liberation Sans, Helvetica, sans-serif");
+
+    /// <summary>Rounded frame, label and optional second line, laid out like the PDF appearance.</summary>
+    private static void DrawStamp(DrawingContext context, Rect box, AnnotationInputModel m, IBrush brush)
+    {
+        if (box.Width <= 2 || box.Height <= 2) return;
+        var border = Math.Clamp(Math.Min(box.Width, box.Height) * 0.06, 1, 4);
+        var radius = Math.Min(box.Width, box.Height) * 0.18;
+        context.DrawRectangle(null, new Pen(brush, border), box.Deflate(border / 2), radius, radius);
+        var face = new Typeface(StampFamily, FontStyle.Normal, FontWeight.Bold);
+        FormattedText Text(string s, double size) => new(s, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, face, Math.Max(1, size), brush);
+        double innerW = Math.Max(1, box.Width - 2 * (border + box.Height * 0.2)), innerH = Math.Max(1, box.Height - 2 * (border + box.Height * 0.08));
+        var main = Text(m.Text, 100);
+        var hasSub = !string.IsNullOrWhiteSpace(m.Subtitle);
+        var s1 = Math.Min(innerH * (hasSub ? 0.55 : 0.9) / 0.72, innerW / Math.Max(0.01, main.WidthIncludingTrailingWhitespace / 100));
+        var first = Text(m.Text, s1);
+        if (!hasSub)
+        {
+            context.DrawText(first, new Point(box.Center.X - first.WidthIncludingTrailingWhitespace / 2, box.Center.Y - first.Height / 2));
+            return;
+        }
+        var sub = Text(m.Subtitle!, 100);
+        var s2 = Math.Min(Math.Min(innerH * 0.30 / 0.72, innerW / Math.Max(0.01, sub.WidthIncludingTrailingWhitespace / 100)), s1 * 0.6);
+        var second = Text(m.Subtitle!, s2);
+        var top = box.Center.Y - (first.Height + second.Height) / 2;
+        context.DrawText(first, new Point(box.Center.X - first.WidthIncludingTrailingWhitespace / 2, top));
+        context.DrawText(second, new Point(box.Center.X - second.WidthIncludingTrailingWhitespace / 2, top + first.Height));
     }
 }

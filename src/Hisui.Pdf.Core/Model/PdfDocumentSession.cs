@@ -81,6 +81,23 @@ public sealed class PdfDocumentSession
         return bytes;
     }
 
+    /// <summary>
+    /// A new session holding this one's current document (pages, rotations, sources) and <see cref="Version"/>, with no
+    /// undo history. Cheap (source bytes are shared, never edited in place), so it can be taken on the thread that edits
+    /// this session and then built elsewhere while this one keeps changing.
+    /// </summary>
+    public PdfDocumentSession CopyCurrent()
+    {
+        var copy = new PdfDocumentSession(_maxUndoSteps, _maxHistoryBytes);
+        foreach (var (id, bytes) in _sources) copy._sources[id] = bytes;
+        foreach (var (id, count) in _sourcePageCounts) copy._sourcePageCounts[id] = count;
+        copy._pages.AddRange(Clone(_pages));
+        copy._nextSourceId = _nextSourceId;
+        copy.Version = Version;
+        copy._lastVersion = _lastVersion;
+        return copy;
+    }
+
     /// <summary>Bytes of a source document previously registered with <see cref="AddSource"/>.</summary>
     public byte[] GetSource(int sourceDocumentId) => _sources[sourceDocumentId];
 

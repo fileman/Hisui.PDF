@@ -927,6 +927,27 @@
                                         <TextBlock Text="{loc:Tr Tool.Highlight}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Underline.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Underline, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Underline}" />
+                                        <TextBlock Text="{loc:Tr Tool.Underline}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.StrikeOut.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=StrikeOut, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.StrikeOut}" />
+                                        <TextBlock Text="{loc:Tr Tool.StrikeOut}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Squiggly.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Squiggly, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Squiggly}" />
+                                        <TextBlock Text="{loc:Tr Tool.Squiggly}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.OcrSelection.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=OcrSelection, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -948,6 +969,48 @@
                                         <TextBlock Text="{loc:Tr Tool.Rectangle}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Ellipse.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Ellipse, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Ellipse}" />
+                                        <TextBlock Text="{loc:Tr Tool.Ellipse}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Line.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Line, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Line}" />
+                                        <TextBlock Text="{loc:Tr Tool.Line}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Arrow.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Arrow, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Arrow}" />
+                                        <TextBlock Text="{loc:Tr Tool.Arrow}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Polygon.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Polygon, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Polygon}" />
+                                        <TextBlock Text="{loc:Tr Tool.Polygon}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Polyline.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Polyline, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Polyline}" />
+                                        <TextBlock Text="{loc:Tr Tool.Polyline}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Ink.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Ink, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Ink}" />
+                                        <TextBlock Text="{loc:Tr Tool.Ink}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.FreeText.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=FreeText, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -960,6 +1023,13 @@
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconStickyNote}" />
                                         <TextBlock Text="{loc:Tr Tool.StickyNote}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Stamp.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Stamp, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Stamp}" />
+                                        <TextBlock Text="{loc:Tr Tool.Stamp}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.TextEdit.Tooltip}"
@@ -1000,6 +1070,7 @@
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconHighlight}" IsVisible="{Binding IsHighlight}" />
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconRectangle}" IsVisible="{Binding IsRectangle}" />
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconImage}" IsVisible="{Binding IsImage}" />
+                                                    <Path Classes="glyph-tool" Width="15" Height="15" Data="{Binding MarkupGlyph}" IsVisible="{Binding IsMarkup}" />
                                                 </Panel>
                                                 <StackPanel VerticalAlignment="Center" Spacing="1">
                                                     <TextBlock Text="{Binding Kind}" FontSize="10.5" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
@@ -1509,7 +1580,11 @@
                                     IsVisible="{Binding CanAnnotate}"
                                     IsEnabled="{Binding CanAnnotate}"
                                     Cursor="{Binding CanvasCursor}">
-                                <Rectangle IsVisible="{Binding IsDragging}"
+                                <!-- A review-markup drawing in progress (line, polygon, ink, words under a text-markup drag) -->
+                                <views:MarkupShape Model="{Binding Sketch}" IsHitTestVisible="False"
+                                                   Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                                   Height="{Binding #PreviewImageControl.Bounds.Height}" />
+                                <Rectangle IsVisible="{Binding ShowDragRect}"
                                            Canvas.Left="{Binding DragRect.X}"
                                            Canvas.Top="{Binding DragRect.Y}"
                                            Width="{Binding DragRect.Width}"

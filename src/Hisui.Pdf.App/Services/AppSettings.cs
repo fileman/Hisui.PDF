@@ -35,6 +35,9 @@ public sealed class AppSettings
     /// <summary>Form field alignment follows the last selected field instead of the first.</summary>
     public bool AlignToLastSelected { get; set; }
 
+    /// <summary>Minutes between crash-recovery copies of documents with unsaved changes; 0 = off.</summary>
+    public int AutoSaveMinutes { get; set; } = 2;
+
     /// <summary>OCR languages joined with '+', e.g. "ita+eng" (Tesseract syntax).</summary>
     public string? OcrLanguages { get; set; } = "ita+eng";
 }

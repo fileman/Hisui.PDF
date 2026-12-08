@@ -418,4 +418,60 @@ public class PdfDocumentSessionTests
         session.AddSource([4], 1);
         Assert.Null(session.UnchangedSingleSource());
     }
+
+    // ── CopyCurrent (crash-recovery snapshots build a copy off the UI thread) ──
+
+    [Fact]
+    public void CopyCurrent_HoldsTheCurrentDocument_AndIsNotChangedByLaterEdits()
+    {
+        var a = new byte[] { 1 };
+        var b = new byte[] { 2 };
+        var session = new PdfDocumentSession();
+        session.AddSource(a, 3);
+        session.AddSource(b, 1);
+        session.Rotate(0, PageRotation.Clockwise90);
+        session.Move(3, 0);
+
+        var copy = session.CopyCurrent();
+
+        Assert.Equal(session.Version, copy.Version);
+        Assert.False(copy.CanUndo);
+        Assert.Equal(
+            session.Pages.Select(p => (p.SourceDocumentId, p.SourcePageIndex, p.Rotation)),
+            copy.Pages.Select(p => (p.SourceDocumentId, p.SourcePageIndex, p.Rotation)));
+        Assert.Same(a, copy.GetSource(0));
+        Assert.Same(b, copy.GetSource(1));
+
+        // The original keeps changing (on the UI thread) while the copy is being built.
+        var pagesBefore = copy.Pages.Select(p => (p.SourceDocumentId, p.SourcePageIndex, p.Rotation)).ToList();
+        session.Rotate(1, PageRotation.Clockwise90);
+        session.RemoveAt(0);
+        session.UpdateSource(0, [9]);
+        Assert.Equal(pagesBefore, copy.Pages.Select(p => (p.SourceDocumentId, p.SourcePageIndex, p.Rotation)));
+        Assert.Same(a, copy.GetSource(0));
+    }
+
+    [Fact]
+    public void CopyCurrent_OfAnUnchangedFile_IsStillThatFileAsIs()
+    {
+        var bytes = new byte[] { 1, 2, 3 };
+        var session = new PdfDocumentSession();
+        session.AddSource(bytes, 2);
+
+        Assert.Same(bytes, session.CopyCurrent().UnchangedSingleSource());
+    }
+
+    [Fact]
+    public async Task CopyCurrent_BuildsTheSameDocument()
+    {
+        var session = new PdfDocumentSession();
+        session.AddSource(PdfFixtureBuilder.Create(3), 3);
+        session.Rotate(2, PageRotation.Clockwise90);
+        session.RemoveAt(0);
+
+        var service = new Hisui.Pdf.Core.Services.PdfPageService();
+        var built = await service.BuildFromSessionAsync(session.CopyCurrent());
+
+        Assert.Equal(2, await service.GetPageCountAsync(built));
+    }
 }

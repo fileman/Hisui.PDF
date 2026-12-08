@@ -154,11 +154,14 @@ public partial class MainViewModel
 
         var path = await _dialogs.SavePdfAsync("documento-sbloccato.pdf");
         if (path is null) return;
+        // Onto the open (encrypted, possibly signed) file itself: the rebuilt copy drops its signatures.
+        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         await RunBusyAsync(_loc["Status.Unlocking"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             await Task.Run(() => File.WriteAllBytes(path, current), ct);
+            NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Unlocked", Path.GetFileName(path));
         });
     }

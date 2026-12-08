@@ -82,6 +82,14 @@ public partial class App : Application
             desktop.MainWindow = window;
             desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnLastWindowClose; // windows are peers; exit with the last one
 
+            // Crash recovery: periodic copies of unsaved documents; the copies a crashed run left behind are offered
+            // once the first frame is up (listing them touches the disk, so it never delays startup).
+            var recoveryLog = _host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Recovery");
+            MainViewModel.StartRecovery(new Hisui.Pdf.Core.IO.RecoveryStore(AppDataPaths.RecoveryDir, recoveryLog),
+                settings.Settings.AutoSaveMinutes, recoveryLog);
+            window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = window.OfferRecoveryAsync(),
+                Avalonia.Threading.DispatcherPriority.Background);
+
             // Silent startup check (first window only); only prompts if a newer, non-skipped release exists.
             if (settings.Settings.CheckForUpdates)
                 window.Opened += (_, _) => _ = window.CurrentView?.CheckForUpdatesAsync(manual: false);
@@ -100,6 +108,7 @@ public partial class App : Application
             desktop.Exit += async (_, _) =>
             {
                 (settings as SettingsService)?.Flush(); // settings are written in the background: finish before exiting
+                MainViewModel.FlushRecovery(TimeSpan.FromSeconds(5)); // the closed tabs' copies are deleted in the background too
                 await _host.StopAsync();
                 _host.Dispose();
             };

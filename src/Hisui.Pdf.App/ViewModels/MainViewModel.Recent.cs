@@ -124,6 +124,6 @@ public partial class MainViewModel
             StatusMessage = _loc["Status.FileNotFound"];
             return;
         }
-        if (!_windows.ActivateExisting(path)) await OpenPathAsync(path);
+        await OpenHereOrInNewTabAsync(path);
     }
 }

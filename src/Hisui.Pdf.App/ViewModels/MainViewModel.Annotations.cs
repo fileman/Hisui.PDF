@@ -16,7 +16,9 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(IsAnnotationActive))]
     private AnnotationTool _activeTool = AnnotationTool.None;
 
-    [ObservableProperty] private bool _isDragging;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDragRect))]
+    private bool _isDragging;
     [ObservableProperty] private Rect _dragRect;
 
     private Point _dragStart;
@@ -125,11 +127,18 @@ public partial class MainViewModel
         return ResizePlacedAsync(page, placed, PdfRect.FromLTWH(left, top, r.Width, r.Height));
     }
 
-    /// <summary>Redraws an existing annotation in <paramref name="rect"/> with its own settings (one undo step).</summary>
-    public Task ResizePlacedAsync(PageItemViewModel page, PlacedAnnotation placed, PdfRect rect) =>
-        EditSourceAsync(page.SourceDocumentId, page, async src =>
-            await DrawAsync(await _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id),
-                page.SourcePageIndex, placed.ToInputModel() with { Rect = rect }, placed.Id));
+    /// <summary>Redraws an existing annotation in <paramref name="rect"/> with its own settings (one undo step). A markup
+    /// annotation is rewritten in place (its replies stay attached); the burned-in ones are removed and drawn again.
+    /// <paramref name="shown"/>: the on-screen box the resize started from, when it was larger than the markup's own
+    /// rect (a thin line): the geometry then keeps its place inside the box instead of being stretched to it.</summary>
+    public Task ResizePlacedAsync(PageItemViewModel page, PlacedAnnotation placed, PdfRect rect, PdfRect? shown = null)
+    {
+        var model = placed.ToInputModel();
+        model = placed.Tool.IsMarkupAnnotation() && shown is { } s ? model.MovedTo(rect, s) : model.MovedTo(rect);
+        return EditSourceAsync(page.SourceDocumentId, page, async src =>
+            await DrawAsync(placed.Tool.IsMarkupAnnotation() ? src : await _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id),
+                page.SourcePageIndex, model, placed.Id));
+    }
 
     public Task DeletePlacedAsync(PageItemViewModel page, PlacedAnnotation placed) =>
         EditSourceAsync(page.SourceDocumentId, page, src => _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id));
@@ -274,14 +283,20 @@ public partial class MainViewModel
     {
         AnnotationTool.CaptureArea => _loc["Annotate.CaptureTooltip"],
         AnnotationTool.FreeText => _loc["Annotate.FreeTextTooltip"],
+        AnnotationTool.Underline or AnnotationTool.StrikeOut or AnnotationTool.Squiggly => _loc["Annotate.Markup.TextTooltip"],
+        AnnotationTool.Line or AnnotationTool.Arrow => _loc["Annotate.Markup.LineTooltip"],
+        AnnotationTool.Polygon or AnnotationTool.Polyline => _loc["Annotate.Markup.PolygonTooltip"],
+        AnnotationTool.Ink => _loc["Annotate.Markup.InkTooltip"],
+        AnnotationTool.Stamp => _loc["Annotate.Markup.StampTooltip"],
         _ => _loc["Annotate.CanvasTooltip"],
     };
 
     partial void OnActiveToolChanged(AnnotationTool value)
     {
-        IsDragging = false;
-        DragRect = default;
+        ClearSketch(); // a polygon or ink in progress is dropped, like a pending box
         Pending = null;
+        OnPropertyChanged(nameof(IsMarkupToolActive));
+        OnPropertyChanged(nameof(ShowDragRect));
         OnPropertyChanged(nameof(IsAnnotationActive));
         OnPropertyChanged(nameof(CanAnnotate));
         OnPropertyChanged(nameof(CanvasTooltip));
@@ -595,7 +610,7 @@ public partial class MainViewModel
         await RunBusyAsync(_loc["Status.ApplyingAnnotation"], async ct =>
         {
             var source = _session.GetSource(srcId);
-            if (replaceId is not null)
+            if (replaceId is not null && !model.Tool.IsMarkupAnnotation()) // markup is rewritten in place by its id
                 source = await _annotations.RemovePlacedAsync(source, srcIdx, replaceId, ct);
 
             _session.UpdateSource(srcId, await DrawAsync(source, srcIdx, model, replaceId, ct));
@@ -657,6 +672,10 @@ public partial class MainViewModel
 
             AnnotationTool.FormSignature =>
                 await _forms.AddFieldAsync(source, srcIdx, model.Rect, PdfFormFieldType.Signature, model.FieldName, null, ct),
+
+            // Review markup: a real annotation; with an id it rewrites that one.
+            _ when model.Tool.IsMarkupAnnotation() =>
+                await _annotations.AddMarkupAsync(source, srcIdx, model, MarkupAuthor, id, ct),
 
             _ => source, // Watermark is handled by AddWatermarkAsync (document-wide); emptied free text = deleted.
         };

@@ -181,19 +181,78 @@ public partial class MainWindow : Window
         // A file that is already open (or loading) is brought forward instead of loaded into a second tab. A --convert
         // request still loads its own copy: the export must not pick up the open tab's unsaved edits.
         if (path is not null && convert is null && ActivateExisting(path)) return;
-        // Reuse an empty tab (the current one first) rather than leaving it in front of the documents. Loading is async,
-        // so IsDocumentLoaded alone can't tell that a tab was just claimed by a previous file or is opening one itself.
-        var empty = path is null
-            ? null
-            : Tabs.Items.OfType<TabItem>().OrderBy(t => ReferenceEquals(t, Tabs.SelectedItem) ? 0 : 1)
-                .FirstOrDefault(t => ViewOf(t) is { } v && !_claimed.Contains(v)
-                                     && v.DataContext is MainViewModel { IsDocumentLoaded: false, IsBusy: false });
+        var view = path is null ? AddTab() : ClaimEmptyTab();
+        if (path is not null && view.DataContext is MainViewModel vm)
+            _ = OpenAndConvertAsync(vm, path, convert);
+    }
+
+    /// <summary>An empty tab to load a document into (the current one first), else a new one; marked as claimed. Reusing
+    /// an empty tab keeps it from sitting in front of the documents. Loading is async, so IsDocumentLoaded alone can't
+    /// tell that a tab was just claimed by a previous file or is opening one itself.</summary>
+    private DocumentView ClaimEmptyTab()
+    {
+        var empty = Tabs.Items.OfType<TabItem>().OrderBy(t => ReferenceEquals(t, Tabs.SelectedItem) ? 0 : 1)
+            .FirstOrDefault(t => ViewOf(t) is { } v && !_claimed.Contains(v)
+                                 && v.DataContext is MainViewModel { IsDocumentLoaded: false, IsBusy: false });
         if (empty is not null) Tabs.SelectedItem = empty;
         var view = ViewOf(empty) ?? AddTab();
-        if (path is not null && view.DataContext is MainViewModel vm)
+        _claimed.Add(view);
+        return view;
+    }
+
+    /// <summary>
+    /// After a crash, kill or power loss: offers the recovery copies whose writing process is gone, in one dialog. Checked
+    /// ones open as unsaved tabs, unchecked ones are deleted, Cancel keeps them all for the next start. Copies older than
+    /// the store's limit are deleted first. Never throws.
+    /// </summary>
+    public async Task OfferRecoveryAsync()
+    {
+        if (MainViewModel.Recovery is not { } store) return;
+        try
         {
-            _claimed.Add(view);
-            _ = OpenAndConvertAsync(vm, path, convert);
+            var (found, entries) = await Task.Run(() =>
+            {
+                store.RemoveStale();
+                var all = store.List();
+                return (all.Count, all.Where(e => !store.IsOwnerRunning(e)).ToList()); // a live process still owns its copies
+            });
+            if (found > 0)
+                _services.GetService<ILogger<MainWindow>>()?.LogInformation("Recovery: {Found} copies found, {Offered} offered", found, entries.Count);
+            if (entries.Count == 0) return;
+
+            var loc = Localization.Localizer.Instance;
+            var dialog = new FormDialog(loc["Recovery.Title"], 520);
+            dialog.AddText(loc["Recovery.Message"]);
+            var boxes = entries.Select(entry =>
+            {
+                var details = loc.Format("Recovery.Details", entry.Info.OriginalPath ?? loc["Recovery.NoFile"],
+                    entry.SavedAtUtc.ToLocalTime().ToString("g", loc.Culture));
+                var box = new CheckBox
+                {
+                    IsChecked = true,
+                    Content = new StackPanel
+                    {
+                        Children =
+                        {
+                            new TextBlock { Text = entry.Info.Title, Classes = { "body" }, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis },
+                            new TextBlock { Text = details, Classes = { "dialog-hint" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                        },
+                    },
+                };
+                return dialog.Add(null, box);
+            }).ToList();
+            dialog.AddText(loc["Recovery.Hint"], hint: true);
+            if (!await dialog.ShowAsync(this, loc["Recovery.Restore"])) return;
+
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (boxes[i].IsChecked != true) MainViewModel.DiscardRecovered(entries[i].Id);
+                else if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.RestoreRecoveredAsync(entries[i]);
+            }
+        }
+        catch (Exception ex)
+        {
+            _services.GetService<ILogger<MainWindow>>()?.LogError(ex, "Offering the recovered documents failed");
         }
     }
 
@@ -360,8 +419,10 @@ public partial class MainWindow : Window
         Tabs.SelectedItem = item;
         var loc = Localization.Localizer.Instance;
         var name = vm.CurrentPath is { } p ? Path.GetFileName(p) : loc["Tab.New"];
-        return await FormDialog.ChooseAsync(this, "Hisui PDF", loc.Format("Unsaved.Message", name),
-                   loc["Dialog.Cancel"], loc["Unsaved.Discard"], loc["Unsaved.Save"]) switch
+        var choice = await FormDialog.ChooseAsync(this, "Hisui PDF", loc.Format("Unsaved.Message", name),
+            loc["Dialog.Cancel"], loc["Unsaved.Discard"], loc["Unsaved.Save"]);
+        if (choice == 1) vm.MarkChangesDiscarded(); // its recovery copy goes with the tab
+        return choice switch
         {
             2 => await vm.SaveBeforeCloseAsync(),
             1 => true,

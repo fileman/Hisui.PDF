@@ -181,6 +181,8 @@ public partial class DocumentView : UserControl
         _annotCanvas.AddHandler(PointerPressedEvent,  OnAnnotationPressed,  RoutingStrategies.Tunnel);
         _annotCanvas.AddHandler(PointerMovedEvent,    OnAnnotationMoved,    RoutingStrategies.Tunnel);
         _annotCanvas.AddHandler(PointerReleasedEvent, OnAnnotationReleased, RoutingStrategies.Tunnel);
+        // Enter / Esc for a polygon or ink in progress, before a focused tool button takes Enter as a click.
+        AddHandler(KeyDownEvent, (_, e) => HandleSketchKey(e), RoutingStrategies.Tunnel);
 
         // A placed-but-not-yet-applied annotation shows as a movable box over the page.
         if (DataContext is not MainViewModel viewModel) return;
@@ -314,6 +316,32 @@ public partial class DocumentView : UserControl
             _settings.Save();
         };
         preferences.Items.Add(confirmClose);
+
+        // Crash-recovery copies: how often, or off; the note says which documents are never copied.
+        var autoSave = new MenuItem { Header = loc["Menu.AutoSave"] };
+        foreach (var minutes in new[] { 0, 1, 2, 5, 10 })
+        {
+            var item = new MenuItem
+            {
+                Header = minutes == 0 ? loc["Menu.AutoSaveOff"] : loc.Format("Menu.AutoSaveEvery", minutes),
+                Icon = _settings.Settings.AutoSaveMinutes == minutes ? new TextBlock { Text = "✓" } : null,
+            };
+            item.Click += (_, _) =>
+            {
+                _settings.Settings.AutoSaveMinutes = minutes;
+                _settings.Save();
+                MainViewModel.SetRecoveryInterval(minutes);
+            };
+            autoSave.Items.Add(item);
+        }
+        autoSave.Items.Add(new Separator());
+        autoSave.Items.Add(new MenuItem
+        {
+            Header = new TextBlock { Text = loc["Menu.AutoSaveHelp"], TextWrapping = TextWrapping.Wrap, MaxWidth = 320 },
+            IsEnabled = false,
+        });
+        ToolTip.SetTip(autoSave, loc["Menu.AutoSaveHelp"]);
+        preferences.Items.Add(autoSave);
         flyout.Items.Add(preferences);
 
         var help = new MenuItem { Header = loc["Menu.Help"] };
@@ -368,6 +396,7 @@ public partial class DocumentView : UserControl
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
         if (DataContext is not MainViewModel vm) return;
+        if (HandleSketchKey(e)) return;
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
 
         switch (e.Key)
@@ -615,9 +644,9 @@ public partial class DocumentView : UserControl
 
     // ── Annotation pointer handlers ───────────────────────────────────────────
 
-    private void OnAnnotationPressed(object? sender, PointerPressedEventArgs e)
+    private async void OnAnnotationPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm) return;
+        if (DataContext is not MainViewModel vm || _annotCanvas is null) return;
         if (!vm.IsAnnotationActive) return;
         if (_pendingBox is { } box)
         {
@@ -625,6 +654,15 @@ public partial class DocumentView : UserControl
             if (box.Owns(e.Source)) return;
             e.Handled = true;
             _ = box.CommitAsync();
+            return;
+        }
+        if (vm.IsMarkupToolActive)
+        {
+            e.Handled = true;
+            if (!e.GetCurrentPoint(_annotCanvas).Properties.IsLeftButtonPressed) return;
+            var pos = e.GetPosition(_annotCanvas);
+            if (vm.SketchPressed(pos, _annotCanvas.Bounds.Size, e.ClickCount)) await FinishSketchAsync(vm, pos); // double-click
+            else e.Pointer.Capture(_annotCanvas);
             return;
         }
         e.Pointer.Capture(_annotCanvas);
@@ -635,14 +673,55 @@ public partial class DocumentView : UserControl
     private void OnAnnotationMoved(object? sender, PointerEventArgs e)
     {
         if (DataContext is not MainViewModel vm) return;
+        if (vm.IsMarkupToolActive && _pendingBox is null)
+        {
+            vm.SketchMoved(e.GetPosition(_annotCanvas)); // a polygon follows the pointer without a button down
+            return;
+        }
         if (!vm.IsDragging) return;
         vm.OnPointerMoved(e.GetPosition(_annotCanvas));
         e.Handled = true;
     }
 
+    /// <summary>Enter finishes a polygon, polyline or ink in progress; Esc drops it (the tool stays armed). True when handled.</summary>
+    private bool HandleSketchKey(KeyEventArgs e)
+    {
+        if (e.Handled || DataContext is not MainViewModel { HasOpenSketch: true } vm) return false;
+        switch (e.Key)
+        {
+            case Key.Escape:
+                vm.CancelSketch();
+                break;
+            case Key.Enter or Key.Return:
+                _ = FinishSketchAsync(vm, default);
+                break;
+            default:
+                return false;
+        }
+        e.Handled = true;
+        return true;
+    }
+
+    private async Task FinishSketchAsync(MainViewModel vm, Point pos)
+    {
+        try { await vm.FinishSketchAsync(pos, GetAnnotationInputAsync); }
+        catch (Exception ex) { vm.StatusMessage = Localizer.Instance.Format("Status.Error", ex.Message); }
+    }
+
     private async void OnAnnotationReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || _annotCanvas is null) return;
+        if (vm.IsMarkupToolActive && _pendingBox is null)
+        {
+            e.Pointer.Capture(null);
+            var at = e.GetPosition(_annotCanvas);
+            if (vm.SketchReleased(at))
+            {
+                e.Handled = true;
+                await FinishSketchAsync(vm, at);
+            }
+            return;
+        }
         if (!vm.IsAnnotationActive || !vm.IsDragging) return; // no drag of ours in progress (e.g. the pending box's own)
 
         e.Pointer.Capture(null);
@@ -663,30 +742,33 @@ public partial class DocumentView : UserControl
                 return;
             }
 
-            await vm.OnPointerReleasedAsync(pos, canvasSize, async tool =>
-            {
-                // The Signature tool picks a reusable PNG from the library instead of the param dialog.
-                if (tool == AnnotationTool.Signature)
-                {
-                    var picker = new SignatureManagerDialog(_signatures);
-                    var picked = await picker.ShowDialog<bool>(Owner);
-                    if (!picked || picker.SelectedImage is null) return null;
-                    return new AnnotationInputModel
-                    {
-                        Tool = AnnotationTool.Signature,
-                        ImageBytes = picker.SelectedImage,
-                    };
-                }
-
-                var dialog = new AnnotationInputDialog(tool);
-                var ok = await dialog.ShowDialog<bool>(Owner);
-                return ok ? dialog.Result : null;
-            });
+            await vm.OnPointerReleasedAsync(pos, canvasSize, GetAnnotationInputAsync);
         }
         catch (Exception ex)
         {
             vm.StatusMessage = Localizer.Instance.Format("Status.Error", ex.Message);
         }
+    }
+
+    /// <summary>The options of a tool after its drag: the annotation dialog, or the signature library for the signature.</summary>
+    private async Task<AnnotationInputModel?> GetAnnotationInputAsync(AnnotationTool tool)
+    {
+        // The Signature tool picks a reusable PNG from the library instead of the param dialog.
+        if (tool == AnnotationTool.Signature)
+        {
+            var picker = new SignatureManagerDialog(_signatures);
+            var picked = await picker.ShowDialog<bool>(Owner);
+            if (!picked || picker.SelectedImage is null) return null;
+            return new AnnotationInputModel
+            {
+                Tool = AnnotationTool.Signature,
+                ImageBytes = picker.SelectedImage,
+            };
+        }
+
+        var dialog = new AnnotationInputDialog(tool);
+        var ok = await dialog.ShowDialog<bool>(Owner);
+        return ok ? dialog.Result : null;
     }
 
     // ── Print ─────────────────────────────────────────────────────────────────

@@ -64,6 +64,20 @@
                          TextWrapping="Wrap" />
             </StackPanel>
 
+            <!-- Stamp: a standard one or a custom text, optionally with the date and the user's name -->
+            <StackPanel Name="StampSection" IsVisible="False" Spacing="8">
+                <StackPanel>
+                    <TextBlock Classes="caption" Text="{loc:Tr MarkupStamp.Choose}" />
+                    <ComboBox Name="StampCombo" HorizontalAlignment="Stretch" />
+                </StackPanel>
+                <StackPanel Name="StampCustomSection" IsVisible="False">
+                    <TextBlock Classes="caption" Text="{loc:Tr MarkupStamp.CustomText}" />
+                    <TextBox Name="StampTextBox" />
+                </StackPanel>
+                <CheckBox Name="StampDateCheck" Content="{loc:Tr MarkupStamp.AddDate}" />
+                <CheckBox Name="StampUserCheck" Content="{loc:Tr MarkupStamp.AddUser}" />
+            </StackPanel>
+
             <!-- Color input + live swatch — Highlight, Rectangle, FreeText -->
             <StackPanel Name="ColorSection" IsVisible="False">
                 <TextBlock Classes="caption" Text="{loc:Tr Field.Color}" />

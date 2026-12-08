@@ -176,6 +176,7 @@ public partial class MainViewModel : ObservableObject
         _thumbCts?.Cancel();
         _signatureCts?.Cancel();
         _selectionCts?.Cancel();
+        CloseRecovery();
         var buffers = OpenBuffers().ToList();
         _previewCache.Clear();
         _thumbCache.Clear();
@@ -250,8 +251,18 @@ public partial class MainViewModel : ObservableObject
     {
         var paths = await _dialogs.OpenPdfsAsync();
         if (paths.Count == 0) return;
-        if (!_windows.ActivateExisting(paths[0])) await OpenPathAsync(paths[0]);
+        await OpenHereOrInNewTabAsync(paths[0]);
         foreach (var extra in paths.Skip(1)) _windows.OpenWindow(extra); // one window per additional file
+    }
+
+    /// <summary>Opens <paramref name="path"/> (or selects the tab that has it) in this tab, unless this tab holds unsaved
+    /// changes: replacing the document would silently lose them (and its recovery copy), so it opens in a new tab.</summary>
+    private async Task OpenHereOrInNewTabAsync(string path)
+    {
+        if (_windows.ActivateExisting(path)) return;
+        await FlushFieldEditAsync(); // field text still being typed counts as unsaved
+        if (HasUnsavedChanges) _windows.OpenWindow(path);
+        else await OpenPathAsync(path);
     }
 
     /// <summary>Opens a new, empty document window (multi-window).</summary>
@@ -296,30 +307,18 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted) = loaded.Value;
+            var (bytes, wasEncrypted, stamp) = loaded.Value;
 
-            var count = await _pageService.GetPageCountAsync(bytes, ct);
-
-            _thumbCts?.Cancel();
-            var superseded = OpenBuffers().ToList(); // the document this tab showed until now
-            _session = new PdfDocumentSession();
-            _session.AddSource(bytes, count);
-            _savedVersion = _session.Version;
-            _thumbCache.Clear();
-            _previewCache.Clear();
-            _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
-            _pageSizes.Clear();
-            ClearPageDataCaches();
-            ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
-            // In the background, started now so an open cancelled from here on still leaves the session checked (a
-            // save must know about its signatures). A decrypted copy is not the bytes that were signed.
-            CheckSignatures(bytes, decrypted: wasEncrypted);
-            ReleaseBuffers(superseded);
-            await LoadPageSizesAsync(ct);
-
-            SyncPagesFromSession();
-            SetOpenedFromEncrypted(wasEncrypted); // enables "remove password" only for once-encrypted files
+            await ShowNewDocumentAsync(bytes, () =>
+            {
+                CheckSignatures(bytes, decrypted: wasEncrypted); // a decrypted copy is not the bytes that were signed
+                // With the swap, not after the awaits below: an open cancelled or failing from here on must not leave
+                // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
+                // password" only for once-encrypted files.
+                SetOpenedFromEncrypted(wasEncrypted);
+            }, ct);
             _currentPath = path; // before Title: the tab tooltip reads it when Title changes
+            _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
@@ -328,6 +327,37 @@ public partial class MainViewModel : ObservableObject
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
         });
+    }
+
+    /// <summary>
+    /// Replaces this tab's document with <paramref name="bytes"/> (a new session, no unsaved changes) and lays its pages
+    /// out. <paramref name="afterSwap"/> runs synchronously right after the new session replaces the old one (and the
+    /// previous document's signature check is dropped): what must hold for the new session even when the open is
+    /// cancelled from there on, such as its signature check (a save must know about its signatures) and its encrypted
+    /// flag.
+    /// </summary>
+    private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct)
+    {
+        var count = await _pageService.GetPageCountAsync(bytes, ct);
+
+        _thumbCts?.Cancel();
+        var superseded = OpenBuffers().ToList(); // the document this tab showed until now
+        _session = new PdfDocumentSession();
+        _session.AddSource(bytes, count);
+        _savedVersion = _session.Version;
+        _thumbCache.Clear();
+        _previewCache.Clear();
+        _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
+        _pageSizes.Clear();
+        ClearPageDataCaches();
+        ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
+        ForgetRecoveryEntry(); // its recovery copy was of the document this tab showed until now; before afterSwap,
+                               // which may set the new document's (a restore)
+        afterSwap();
+        ReleaseBuffers(superseded);
+        await LoadPageSizesAsync(ct);
+
+        SyncPagesFromSession();
     }
 
     /// <summary>Handles files dropped onto the main window. Opens first file; merges the rest.</summary>
@@ -388,7 +418,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!HasDocument) return;
 
-        var path = await _dialogs.SavePdfAsync(_currentPath is null ? "documento.pdf" : Path.GetFileName(_currentPath));
+        var path = await _dialogs.SavePdfAsync(SaveAsName);
         if (path is null) return;
         await SaveToAsync(path);
     }
@@ -402,13 +432,16 @@ public partial class MainViewModel : ObservableObject
         {
             var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
             // Write beside the target and swap, so a failure mid-write never leaves a truncated original.
-            await Task.Run(() =>
+            var stamp = await Task.Run(() =>
             {
                 var temp = path + ".tmp";
                 try
                 {
                     File.WriteAllBytes(temp, bytes);
+                    var written = FileStamp.TryOf(temp);
                     File.Move(temp, path, overwrite: true);
+                    // The move keeps the stamp; a file that no longer has it (written again already) gets none: unknown.
+                    return written is { } w && FileStamp.TryOf(path) == w ? w : (FileStamp?)null;
                 }
                 finally
                 {
@@ -418,8 +451,10 @@ public partial class MainViewModel : ObservableObject
             FileProbe.Shared.Forget(path); // size and write time changed
 
             _currentPath = path;
+            _originalStamp = stamp; // the file as written: what a restore of this tab's later copies compares with
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _savedVersion = _session!.Version;
+            DeleteRecoveryEntry(); // saved: nothing left to recover
             _signatureBarDismissed = false; // a new file on disk: its signatures are worth showing again
             NoteSignatureLoss(lossAccepted); // written: don't ask again for this document
             CheckSignatures(bytes, decrypted: false); // describe the signatures of the file as written
@@ -731,7 +766,7 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted) = loaded.Value;
+            var (bytes, wasEncrypted, _) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             _session.AddSource(bytes, count);
@@ -744,12 +779,12 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// Reads a PDF and, if it is encrypted, prompts (via the view) for a password and decrypts it so any
-    /// library can read it. Returns the readable bytes plus whether the file was encrypted, or null if the
-    /// user cancelled the password prompt.
+    /// library can read it. Returns the readable bytes plus whether the file was encrypted and the file's stamp as read,
+    /// or null if the user cancelled the password prompt.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
-        var bytes = await Task.Run(() => File.ReadAllBytes(path), ct);
+        var (bytes, stamp) = await Task.Run(() => FileStamp.Read(path), ct);
 
         var wasEncrypted = await _security.IsEncryptedAsync(bytes, ct); // a full parse: never on the UI thread
         if (wasEncrypted)
@@ -758,7 +793,7 @@ public partial class MainViewModel : ObservableObject
             if (password is null) return null;
             bytes = await _security.DecryptAsync(bytes, password, ct);
         }
-        return (bytes, wasEncrypted);
+        return (bytes, wasEncrypted, stamp);
     }
 
     private void SyncPagesFromSession()
