@@ -77,7 +77,8 @@ internal sealed partial class PdfFormService
         for (var i = annots.Elements.Count - 1; i >= 0; i--)
             if (ReferenceEquals(Resolve(annots.Elements[i]), widget)) annots.Elements.RemoveAt(i);
         var fields = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields");
-        for (PdfDictionary? node = widget; node is not null;)
+        var climbed = PdfTreeWalk.NewVisited(); // a /Parent loop: stop where it closes
+        for (PdfDictionary? node = widget; node is not null && climbed.Count < PdfTreeWalk.MaxDepth && climbed.Add(node);)
         {
             var parent = Parent(node);
             var container = parent?.Elements.GetArray("/Kids") ?? fields;

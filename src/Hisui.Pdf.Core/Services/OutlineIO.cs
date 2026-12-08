@@ -11,18 +11,20 @@ internal static class OutlineIO
     {
         var pages = PageIndexMap(doc);
         var root = doc.Internals.Catalog.Elements.GetDictionary("/Outlines");
-        return root is null ? [] : ReadSiblings(doc, Resolve(root.Elements["/First"]) as PdfDictionary, pages, 0);
+        return root is null ? [] : ReadSiblings(doc, Resolve(root.Elements["/First"]) as PdfDictionary, pages, 0, PdfTreeWalk.NewVisited());
     }
 
-    private static List<PdfBookmark> ReadSiblings(PdfDocument doc, PdfDictionary? item, Dictionary<PdfDictionary, int> pages, int depth)
+    /// <summary>Each outline item is read once in the whole outline (<paramref name="seen"/>): an item shared between
+    /// branches or a /First or /Next loop can't multiply the walk.</summary>
+    private static List<PdfBookmark> ReadSiblings(PdfDocument doc, PdfDictionary? item, Dictionary<PdfDictionary, int> pages, int depth,
+        HashSet<PdfDictionary> seen)
     {
         var result = new List<PdfBookmark>();
-        var seen = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
         for (; item is not null && depth < 32 && seen.Add(item); item = Resolve(item.Elements["/Next"]) as PdfDictionary)
         {
             var dest = item.Elements["/Dest"] ?? GoToDest(Resolve(item.Elements["/A"]) as PdfDictionary);
             result.Add(new PdfBookmark(item.Elements.GetString("/Title"), DestPage(doc, dest, pages),
-                ReadSiblings(doc, Resolve(item.Elements["/First"]) as PdfDictionary, pages, depth + 1)));
+                ReadSiblings(doc, Resolve(item.Elements["/First"]) as PdfDictionary, pages, depth + 1, seen)));
         }
         return result;
     }
@@ -94,18 +96,22 @@ internal static class OutlineIO
     {
         var catalog = doc.Internals.Catalog;
         if (catalog.Elements.GetDictionary("/Dests") is { } dests && dests.Elements.ContainsKey("/" + name)) return dests.Elements["/" + name];
-        return catalog.Elements.GetDictionary("/Names")?.Elements.GetDictionary("/Dests") is { } tree ? FindInTree(tree, name, 0) : null;
+        return catalog.Elements.GetDictionary("/Names")?.Elements.GetDictionary("/Dests") is { } tree
+            ? FindInTree(tree, name, 0, PdfTreeWalk.NewVisited())
+            : null;
     }
 
-    private static PdfItem? FindInTree(PdfDictionary node, string name, int depth)
+    /// <summary>Each name tree node is searched once (<paramref name="seen"/>): a kid shared between branches or a
+    /// /Kids loop can't multiply the walk.</summary>
+    private static PdfItem? FindInTree(PdfDictionary node, string name, int depth, HashSet<PdfDictionary> seen)
     {
-        if (depth > 32) return null;
+        if (depth > 32 || !seen.Add(node)) return null;
         if (node.Elements.GetArray("/Names") is { } names)
             for (var i = 0; i + 1 < names.Elements.Count; i += 2)
                 if ((Resolve(names.Elements[i]) as PdfString)?.Value == name) return names.Elements[i + 1];
         if (node.Elements.GetArray("/Kids") is { } kids)
             foreach (var kid in kids.Elements.Select(Resolve).OfType<PdfDictionary>())
-                if (FindInTree(kid, name, depth + 1) is { } hit) return hit;
+                if (FindInTree(kid, name, depth + 1, seen) is { } hit) return hit;
         return null;
     }
 

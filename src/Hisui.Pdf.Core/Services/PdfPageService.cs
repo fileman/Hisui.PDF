@@ -509,9 +509,20 @@ internal sealed class PdfPageService : IPdfPageService
         foreach (var node in kept)
             if (OutlineIO.Resolve(node.Elements["/Kids"]) is PdfArray kids)
             {
+                // A check box or radio field's /Opt holds one export value per kid (ISO 32000-1 12.7.4.2.4): it loses
+                // the same entries, so each kept widget keeps its own value.
+                var opt = OutlineIO.Resolve(node.Elements["/Opt"]) is PdfArray o && o.Elements.Count == kids.Elements.Count &&
+                          PdfTreeWalk.SelfAndAncestors(node).Select(f => NameOf(f.Elements["/FT"])).FirstOrDefault(ft => ft is not null) == "/Btn"
+                    ? o
+                    : null;
                 for (var i = kids.Elements.Count - 1; i >= 0; i--)
-                    if (OutlineIO.Resolve(kids.Elements[i]) is not PdfDictionary kid || !kept.Contains(kid)) kids.Elements.RemoveAt(i);
+                    if (OutlineIO.Resolve(kids.Elements[i]) is not PdfDictionary kid || !kept.Contains(kid))
+                    {
+                        kids.Elements.RemoveAt(i);
+                        opt?.Elements.RemoveAt(i);
+                    }
                 if (kids.Elements.Count == 0) node.Elements.Remove("/Kids");
+                if (opt is { Elements.Count: 0 }) node.Elements.Remove("/Opt");
             }
 
         var taken = takenNames();

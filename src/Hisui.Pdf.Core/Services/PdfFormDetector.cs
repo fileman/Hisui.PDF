@@ -620,8 +620,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
                     if (!rects.TryGetValue(p, out var list)) rects[p] = list = [];
                     list.Add(new PigRect(Math.Min(rc.X1, rc.X2), Math.Min(rc.Y1, rc.Y2), Math.Max(rc.X1, rc.X2), Math.Max(rc.Y1, rc.Y2)));
 
-                    for (PdfDictionary? f = widget; f is not null;
-                         f = f.Elements["/Parent"] is PdfReference { Value: PdfDictionary parent } ? parent : null)
+                    foreach (var f in PdfTreeWalk.SelfAndAncestors(widget)) // a /Parent loop ends where it closes
                         if (f.Elements.GetString("/T") is { Length: > 0 } t) names.Add(t);
                 }
             }

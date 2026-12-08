@@ -32,8 +32,9 @@ public interface IPdfPageService
     Task<byte[]> BuildUncroppedAsync(PdfDocumentSession session, CancellationToken cancellationToken = default);
 
     /// <summary>A stand-alone document of the session pages at <paramref name="pageIndices"/> (in that order) as the
-    /// preview shows them: rotation applied, annotations and form widgets kept, crop, page labels and outline left out.
-    /// The independent copy behind a duplicated page.</summary>
+    /// preview shows them: rotation applied, annotations and form widgets kept (form fields renamed to names unused in
+    /// the session; widgets on other pages dropped), crop, page labels and outline left out. The independent copy behind
+    /// a duplicated page.</summary>
     Task<byte[]> BuildPagesAsync(PdfDocumentSession session, IReadOnlyList<int> pageIndices, CancellationToken cancellationToken = default);
 
     /// <summary>Number of pages and the page labels of the catalog's /PageLabels (normalized for that count; empty when

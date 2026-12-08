@@ -462,8 +462,7 @@ public class PdfPageServiceTests
             Assert.Equal("Ada", widget.Value); // a copy starts with the value it was copied with
             names.Add(widget.Name);
         }
-        Assert.Equal("Name", names[0]);
-        Assert.Equal(4, names.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(["Name", "Name_3", "Name_3_2", "Name_2"], names); // the first suffix free in every source
 
         // The app fills a value in the page's own source (MainViewModel.Forms SetFieldValueAsync), by the widget's name.
         var copyOne = session.Pages[3].SourceDocumentId;
@@ -552,6 +551,46 @@ public class PdfPageServiceTests
         Assert.Equal(["Person.Name", "Person.Age"], saved[2].Select(w => w.Name));
 
         static PdfItem? Resolve(PdfItem? item) => item is PdfReference r ? r.Value : item;
+    }
+
+    [Fact]
+    public async Task BuildPages_RadioGroupSpanningPages_KeepsTheExportValueOfTheCopiedWidget()
+    {
+        // Radio group "Pick" with /Opt [(First) (Second)]: one export value per kid, widget 1 on page 1, widget 2 on page 2.
+        var pdf = Fixture(2, d =>
+        {
+            var group = new PdfDictionary(d);
+            d.Internals.AddObject(group);
+            group.Elements.SetString("/T", "Pick");
+            group.Elements.SetName("/FT", "/Btn");
+            group.Elements.SetInteger("/Ff", 1 << 15);
+            group.Elements["/Opt"] = new PdfArray(d, new PdfString("First"), new PdfString("Second"));
+            var kids = new PdfArray(d);
+            for (var p = 0; p < 2; p++)
+            {
+                var w = new PdfDictionary(d);
+                d.Internals.AddObject(w);
+                w.Elements.SetName("/Subtype", "/Widget");
+                w.Elements["/Rect"] = new PdfArray(d, new PdfInteger(50), new PdfInteger(50), new PdfInteger(70), new PdfInteger(70));
+                w.Elements["/P"] = d.Pages[p].Reference!;
+                w.Elements["/Parent"] = group.Reference!;
+                kids.Elements.Add(w.Reference!);
+                d.Pages[p].Elements["/Annots"] = new PdfArray(d, w.Reference!);
+            }
+            group.Elements["/Kids"] = kids;
+            var acro = new PdfDictionary(d);
+            acro.Elements["/Fields"] = new PdfArray(d, group.Reference!);
+            d.Internals.Catalog.Elements["/AcroForm"] = acro;
+        });
+        var session = new PdfDocumentSession();
+        session.AddSource(pdf, 2);
+
+        var copy = await _sut.BuildPagesAsync(session, [1]);
+
+        using var doc = Read(copy);
+        var root = (PdfDictionary)((PdfReference)doc.AcroForm.Elements.GetArray("/Fields")!.Elements[0]).Value;
+        Assert.Single(root.Elements.GetArray("/Kids")!.Elements);
+        Assert.Equal(["Second"], root.Elements.GetArray("/Opt")!.Elements.Select(e => ((PdfString)e).Value));
     }
 
     [Fact]

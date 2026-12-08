@@ -36,7 +36,7 @@ internal static class ContentTextRemover
         if (content is null || content.Length == 0) return removed;
 
         var initial = new GraphicsState { Ctm = Matrix.Identity, HScale = 1 };
-        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0).Run();
+        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, new FormWalk()).Run();
         if (rewritten is null) return removed;
 
         page.Contents.Elements.Clear();
@@ -172,12 +172,39 @@ internal static class ContentTextRemover
     }
 
     /// <summary>
+    /// The form XObjects walked for one page. A form already being drawn (on the path from the page to here) is not
+    /// entered again: a form that draws itself is a loop, not content, and would otherwise cost (draws per form)^depth.
+    /// The same form drawn again after it finished (twice on a page, or by two other forms) is walked again, since it
+    /// may sit in another place. The total work is capped: forms past the cap keep their glyphs, which the callers see
+    /// in the returned counts and cover instead.
+    /// </summary>
+    private sealed class FormWalk
+    {
+        private const int MaxForms = 100_000;
+        private const long MaxBytes = 128L << 20;
+
+        private readonly HashSet<PdfDictionary> _active = new(ReferenceEqualityComparer.Instance);
+        private int _forms;
+        private long _bytes;
+
+        public bool TryEnter(PdfDictionary form, int length)
+        {
+            if (_forms >= MaxForms || _bytes + length > MaxBytes || !_active.Add(form)) return false;
+            _forms++;
+            _bytes += length;
+            return true;
+        }
+
+        public void Leave(PdfDictionary form) => _active.Remove(form);
+    }
+
+    /// <summary>
     /// Rewrites one content stream (a page's, or a form XObject's) against <paramref name="resources"/>, starting
     /// from the graphics state in force where it is drawn.
     /// </summary>
     private sealed class Rewriter(
         byte[] src, PdfDictionary? resources, PdfDocument document, IReadOnlyList<Region> regions, int[] removed,
-        GraphicsState initial, int depth)
+        GraphicsState initial, int depth, FormWalk walk)
     {
         private const int MaxFormDepth = 8; // forms can nest (or, in broken files, loop)
 
@@ -260,13 +287,16 @@ internal static class ContentTextRemover
             var xobjects = resources?.Elements.GetDictionary("/XObject");
             if (xobjects?.Elements.GetDictionary(name.Text) is not { } form || form.Elements.GetName("/Subtype") != "/Form") return;
             if (form.Stream?.UnfilteredValue is not { Length: > 0 } body) return;
+            if (!walk.TryEnter(form, body.Length)) return; // drawing itself, or past the work cap
 
             var state = _gs;
             if (form.Elements.GetArray("/Matrix") is { Elements.Count: 6 } m)
                 state.Ctm = new Matrix(Num(m, 0), Num(m, 1), Num(m, 2), Num(m, 3), Num(m, 4), Num(m, 5)) * state.Ctm;
             // A form without its own resources uses those of the stream that draws it.
             var formResources = form.Elements.GetDictionary("/Resources") ?? resources;
-            var edited = new Rewriter(body, formResources, document, regions, removed, state, depth + 1).Run();
+            byte[]? edited;
+            try { edited = new Rewriter(body, formResources, document, regions, removed, state, depth + 1, walk).Run(); }
+            finally { walk.Leave(form); }
             if (edited is null) return;
 
             var copy = new PdfDictionary(document);

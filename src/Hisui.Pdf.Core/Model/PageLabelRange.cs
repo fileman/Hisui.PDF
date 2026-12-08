@@ -121,7 +121,7 @@ public static class PageLabelRanges
 
         static bool Continues(PageLabelRange prev, PageLabelRange r) =>
             r.Style == prev.Style && r.Prefix == prev.Prefix &&
-            (r.Style == PageLabelStyle.None || r.FirstNumber == prev.FirstNumber + (r.StartIndex - prev.StartIndex));
+            (r.Style == PageLabelStyle.None || r.FirstNumber == (long)prev.FirstNumber + (r.StartIndex - prev.StartIndex));
     }
 
     /// <summary>
@@ -141,7 +141,8 @@ public static class PageLabelRanges
         if (next < pageCount && list.All(r => r.StartIndex != next))
         {
             var cover = list.Last(r => r.StartIndex <= next);
-            list.Add(cover with { StartIndex = next, FirstNumber = cover.FirstNumber + (next - cover.StartIndex) });
+            var first = Math.Min((long)cover.FirstNumber + (next - cover.StartIndex), int.MaxValue - 1); // a hostile /St
+            list.Add(cover with { StartIndex = next, FirstNumber = (int)first });
         }
         list.RemoveAll(r => r.StartIndex >= from && r.StartIndex <= to);
         list.Add(new PageLabelRange(from, style, prefix ?? "", firstNumber));

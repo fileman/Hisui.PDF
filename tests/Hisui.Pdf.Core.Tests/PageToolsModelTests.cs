@@ -170,6 +170,17 @@ public class PageToolsModelTests
     }
 
     [Fact]
+    public void Apply_AfterAHostileStartNumber_DoesNotOverflow()
+    {
+        // A file's /St of int.MaxValue - 1: the range kept after the relabelled page continues it, capped (no wrap to 1).
+        IReadOnlyList<PageLabelRange> ranges = [new(0, PageLabelStyle.Decimal, "", int.MaxValue - 1)];
+
+        var applied = PageLabelRanges.Apply(ranges, 4, 0, 1, PageLabelStyle.RomanLower, "", 1);
+
+        Assert.Equal(new PageLabelRange(2, PageLabelStyle.Decimal, "", int.MaxValue - 1), applied[^1]);
+    }
+
+    [Fact]
     public void AfterRemoveInsertReplace_KeepRangesOnTheirPages()
     {
         IReadOnlyList<PageLabelRange> ranges = [new(0, PageLabelStyle.RomanLower), new(3, PageLabelStyle.Decimal)];

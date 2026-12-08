@@ -455,16 +455,26 @@ internal sealed partial class PdfFormService : IPdfFormService
     private static PdfRectangle ToRaw(PdfPage page, PdfRect rect) => PageGeometry.ToRaw(page, rect);
     private static PdfRect ToVisual(PdfPage page, PdfRectangle raw) => PageGeometry.ToVisual(page, raw);
 
-    /// <summary>Every named field below <paramref name="fields"/>, with its fully qualified name.</summary>
-    private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix)
+    /// <summary>Every named field below <paramref name="fields"/>, with its fully qualified name. A field reached by two
+    /// routes (a file listing a kid in /Fields as well as under its parent) comes out under each name, with its kids;
+    /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
+    private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix) =>
+        WalkFields(fields, prefix, new PdfTreeWalk.RouteWalk());
+
+    private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {
         for (var i = 0; i < fields.Elements.Count; i++)
         {
             if (Resolve(fields.Elements[i]) is not PdfDictionary f || f.Elements.GetString("/T") is not { Length: > 0 } t) continue;
+            if (!walk.Visit()) yield break;
             var name = prefix.Length == 0 ? t : prefix + "." + t;
             yield return (name, f);
-            if (f.Elements.GetArray("/Kids") is { } kids)
-                foreach (var child in WalkFields(kids, name)) yield return child;
+            if (f.Elements.GetArray("/Kids") is not { } kids || !walk.Enter(f)) continue;
+            try
+            {
+                foreach (var child in WalkFields(kids, name, walk)) yield return child;
+            }
+            finally { walk.Leave(f); }
         }
     }
 
@@ -478,18 +488,16 @@ internal sealed partial class PdfFormService : IPdfFormService
             .Where(k => k.Elements.GetName("/Subtype") == "/Widget" && k.Elements.GetString("/T").Length == 0).ToList();
     }
 
+    // The /Parent walks below go through PdfTreeWalk.SelfAndAncestors: a /Parent loop ends where it closes.
+
     /// <summary>The field a widget belongs to: the nearest dictionary (itself or a parent) with a /T.</summary>
-    private static PdfDictionary Terminal(PdfDictionary widget)
-    {
-        for (PdfDictionary? d = widget; d is not null; d = Parent(d))
-            if (d.Elements.GetString("/T").Length > 0) return d;
-        return widget;
-    }
+    private static PdfDictionary Terminal(PdfDictionary widget) =>
+        PdfTreeWalk.SelfAndAncestors(widget).FirstOrDefault(d => d.Elements.GetString("/T").Length > 0) ?? widget;
 
     private static string FullName(PdfDictionary field)
     {
         var parts = new List<string>();
-        for (PdfDictionary? d = field; d is not null; d = Parent(d))
+        foreach (var d in PdfTreeWalk.SelfAndAncestors(field))
             if (d.Elements.GetString("/T") is { Length: > 0 } t) parts.Add(t);
         parts.Reverse();
         return string.Join('.', parts);
@@ -497,12 +505,8 @@ internal sealed partial class PdfFormService : IPdfFormService
 
     private static PdfDictionary? Parent(PdfDictionary d) => Resolve(d.Elements["/Parent"]) as PdfDictionary;
 
-    private static PdfItem? Inherited(PdfDictionary d, string key)
-    {
-        for (PdfDictionary? x = d; x is not null; x = Parent(x))
-            if (x.Elements.ContainsKey(key)) return Resolve(x.Elements[key]);
-        return null;
-    }
+    private static PdfItem? Inherited(PdfDictionary d, string key) =>
+        PdfTreeWalk.SelfAndAncestors(d).FirstOrDefault(x => x.Elements.ContainsKey(key)) is { } owner ? Resolve(owner.Elements[key]) : null;
 
     private static string InheritedName(PdfDictionary d, string key) => (Inherited(d, key) as PdfName)?.Value ?? "";
 

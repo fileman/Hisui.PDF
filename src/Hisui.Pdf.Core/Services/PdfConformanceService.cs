@@ -260,8 +260,8 @@ internal sealed class PdfConformanceService : IPdfConformanceService
             }
             foreach (var (annot, pageNo) in walker.Annotations.Where(a => a.Annot.Elements.GetName("/Subtype") == "/Widget"))
             {
-                var field = annot;
-                while (field.Elements.GetString("/T").Length == 0 && Resolve(field.Elements["/Parent"]) is PdfDictionary parent) field = parent;
+                var chain = PdfTreeWalk.SelfAndAncestors(annot).ToList(); // the nearest named field, else the topmost
+                var field = chain.FirstOrDefault(d => d.Elements.GetString("/T").Length > 0) ?? chain[^1];
                 if (field.Elements.GetString("/TU").Length > 0) continue;
                 Add(IssueSeverity.Warning, "FieldDescription", $"{field.Elements.GetString("/T")} (p. {pageNo})", true);
                 if (fix) field.Elements.SetString("/TU", field.Elements.GetString("/T").Replace('_', ' '));
@@ -281,21 +281,27 @@ internal sealed class PdfConformanceService : IPdfConformanceService
         return issues;
     }
 
+    /// <summary>The action or one in its /Next chain is forbidden; each action once (a /Next loop ends where it closes).</summary>
     private static bool ForbiddenAction(PdfItem? action)
     {
-        for (var a = action as PdfDictionary; a is not null; a = Resolve(a.Elements["/Next"]) as PdfDictionary)
+        var seen = PdfTreeWalk.NewVisited();
+        for (var a = action as PdfDictionary; a is not null && seen.Count < PdfTreeWalk.MaxDepth && seen.Add(a); a = Resolve(a.Elements["/Next"]) as PdfDictionary)
             if (ForbiddenActions.Contains(a.Elements.GetName("/S"))) return true;
         return false;
     }
 
-    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree)
+    /// <summary>The file specifications of a name tree; each node once, at most <see cref="PdfTreeWalk.MaxDepth"/> deep.</summary>
+    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree) => FileSpecs(nameTree, PdfTreeWalk.NewVisited(), 0);
+
+    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree, HashSet<PdfDictionary> seen, int depth)
     {
+        if (depth >= PdfTreeWalk.MaxDepth || !seen.Add(nameTree)) yield break;
         if (nameTree.Elements.GetArray("/Names") is { } names)
             for (var i = 1; i < names.Elements.Count; i += 2)
                 if (Resolve(names.Elements[i]) is PdfDictionary spec) yield return spec;
         if (nameTree.Elements.GetArray("/Kids") is { } kids)
             foreach (var kid in kids.Elements.Select(Resolve).OfType<PdfDictionary>())
-                foreach (var spec in FileSpecs(kid)) yield return spec;
+                foreach (var spec in FileSpecs(kid, seen, depth + 1)) yield return spec;
     }
 
     /// <summary>Pages with no extractable text (scans) cannot be read by assistive technology without OCR.</summary>

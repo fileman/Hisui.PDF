@@ -179,15 +179,19 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         return bytes;
     }
 
-    /// <summary>Leaf pages in document order, read without letting PDFsharp restructure the tree.</summary>
+    /// <summary>Leaf pages in document order, read without letting PDFsharp restructure the tree. A page listed twice
+    /// comes out twice (as in PDFsharp's page list, which the indices refer to); each intermediate node is expanded once,
+    /// so a /Kids loop or a shared node can't make the walk run away.</summary>
     private static IEnumerable<PdfDictionary> PageTree(PdfDictionary catalog)
     {
         var stack = new Stack<PdfDictionary>();
+        var expanded = PdfTreeWalk.NewVisited();
         if (Resolve(catalog.Elements["/Pages"]) is PdfDictionary root) stack.Push(root);
         while (stack.Count > 0)
         {
             var node = stack.Pop();
             if (node.Elements.GetName("/Type") == "/Page" || Resolve(node.Elements["/Kids"]) is not PdfArray kids) { yield return node; continue; }
+            if (!expanded.Add(node)) continue;
             for (var i = kids.Elements.Count - 1; i >= 0; i--)
                 if (Resolve(kids.Elements[i]) is PdfDictionary kid) stack.Push(kid);
         }
@@ -472,15 +476,26 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         return header + len <= data.Length ? data[..(header + len)] : data;
     }
 
-    private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix)
+    /// <summary>The signature fields below <paramref name="fields"/> with their full names. A field reached by two routes
+    /// comes out under each name; a /Kids loop stops where it closes and the walk is bounded (see
+    /// <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
+    private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix) =>
+        SignatureFields(fields, prefix, new PdfTreeWalk.RouteWalk());
+
+    private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {
         foreach (var f in fields.Elements.Select(Resolve).OfType<PdfDictionary>())
         {
+            if (!walk.Visit()) yield break;
             var t = f.Elements.GetString("/T");
             var name = t.Length == 0 ? prefix : prefix.Length == 0 ? t : prefix + "." + t;
             if (f.Elements.GetName("/FT") == "/Sig") yield return (name, f);
-            if (f.Elements.GetArray("/Kids") is { } kids)
-                foreach (var child in SignatureFields(kids, name)) yield return child;
+            if (f.Elements.GetArray("/Kids") is not { } kids || !walk.Enter(f)) continue;
+            try
+            {
+                foreach (var child in SignatureFields(kids, name, walk)) yield return child;
+            }
+            finally { walk.Leave(f); }
         }
     }
 
