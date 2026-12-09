@@ -819,6 +819,7 @@
   "Conf.NeedAppearances": "Form fields without appearance (they will be flattened)",
   "Conf.OutputIntent": "Output colour profile missing",
   "Conf.PrintOutputIntent": "CMYK print profile missing (the printer's profile is needed)",
+  "Conf.OutputIntentConflict": "Output intents with different colour profiles: PDF/A allows one profile for all of them (the file's own are kept)",
   "Conf.TrimBox": "Page without TrimBox",
   "Conf.NotTagged": "Untagged document (no structure): a tagging tool is needed",
   "Conf.NoLanguage": "Document language not set",

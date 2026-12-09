@@ -984,15 +984,17 @@ public class PdfSanitizerTests
     }
 
     [Fact(Timeout = Timeout)]
-    public async Task FlatteningAFieldWithAWrongTypedSubtype_IsRefused_SuggestingRemoval()
+    public async Task FlatteningAFieldWithAWrongTypedSubtype_RemovesItWithItsValue()
     {
+        // The form service reads a /Subtype that is no name as absent: not a widget, so nothing of it is drawn (no viewer
+        // shows it either), and the field goes with the rest of the form.
         var (pdf, _, _, _, _, _) = Carrier("widget", "string");
 
-        var error = await Assert.ThrowsAsync<SanitizeRefusedException>(() =>
-            _sut.SanitizeAsync(pdf, Choose(FormFieldRemoval.Flatten, HiddenInfoCategory.FormFields), TestContext.Current.CancellationToken));
+        var result = await _sut.SanitizeAsync(pdf, Choose(FormFieldRemoval.Flatten, HiddenInfoCategory.FormFields), TestContext.Current.CancellationToken);
 
-        Assert.Equal(SanitizeRefusal.FormsNotFlattenable, error.Reason); // the app words it, with its own label for Remove
-        Assert.IsType<InvalidCastException>(error.InnerException);
+        Assert.False(RawPdf.Contains(result.Pdf, Carried));
+        Assert.Equal(0, result.After[HiddenInfoCategory.FormFields].Count);
+        Assert.Equal(SanitizeOutcome.Removed, result.Outcomes[HiddenInfoCategory.FormFields]);
     }
 
     private static byte[] WithInfo(string info) => new RawPdf()

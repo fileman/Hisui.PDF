@@ -214,6 +214,7 @@ internal sealed partial class PdfFormService
         private readonly ScriptBudget _budget = new();
         private readonly Dictionary<object, FormCalculation?> _parsed = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<object, bool> _commaGroups = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<object, string> _formats = new(ReferenceEqualityComparer.Instance);
         private bool? _redefined;
 
         public CalcReader(PdfDocument doc)
@@ -228,6 +229,18 @@ internal sealed partial class PdfFormService
         /// <see cref="DocumentScriptsRedefine"/>): standard calculations are then neither run nor defined. Read on first
         /// use.</summary>
         public bool Redefined => _redefined ??= DocumentScriptsRedefine(_doc, _budget);
+
+        /// <summary>The widget's (inherited) number or date format script, /AA /F /JS: a string as it is; a stream read
+        /// like a calculate script (see <see cref="ReadScript"/>: at most <see cref="MaxFormatScriptLength"/> characters,
+        /// charged to the budget, once per stream); "" for anything else, or a stream that cannot be read.</summary>
+        public string FormatScript(PdfDictionary widget)
+        {
+            if ((Inherited(widget, "/AA") as PdfDictionary)?.Elements.GetDictionary("/F") is not { } format) return "";
+            if (Resolve(format.Elements["/JS"]) is not PdfDictionary { Stream: not null } script) return StringEntry(format, "/JS");
+            if (!_formats.TryGetValue(script, out var text))
+                _formats[script] = text = ReadScript(script, MaxFormatScriptLength, _budget) ?? "";
+            return text;
+        }
 
         /// <summary>The script budget ran out: some scripts were not read.</summary>
         public bool LimitReached => _budget.Exhausted;

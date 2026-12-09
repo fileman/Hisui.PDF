@@ -819,6 +819,7 @@
   "Conf.NeedAppearances": "Campi modulo senza aspetto (verranno appiattiti)",
   "Conf.OutputIntent": "Profilo colore di output mancante",
   "Conf.PrintOutputIntent": "Manca il profilo colore di stampa CMYK (serve quello della tipografia)",
+  "Conf.OutputIntentConflict": "Intenti di output con profili colore diversi: PDF/A ne ammette uno solo per tutti (restano quelli del file)",
   "Conf.TrimBox": "Pagina senza area di rifilo (TrimBox)",
   "Conf.NotTagged": "Documento senza tag (struttura): serve uno strumento di tagging",
   "Conf.NoLanguage": "Lingua del documento non indicata",

@@ -43,8 +43,8 @@ internal sealed class PdfSanitizer(IPdfFormService forms) : IPdfSanitizer
             var input = pdf;
             if (chosen.Contains(HiddenInfoCategory.FormFields) && options.Forms == FormFieldRemoval.Flatten)
             {
-                // Values into the page; what is left goes below. The form service reads its entries with PDFsharp's typed
-                // getters, which throw on a value of the wrong type.
+                // Values into the page; what is left goes below. The form service reads wrong-typed field entries as
+                // absent; PDFsharp's own getters it still goes through (page boxes, a widget's appearance) can throw.
                 try { input = await forms.FlattenFieldsAsync(input, names: null, ct); }
                 catch (InvalidCastException ex)
                 {
