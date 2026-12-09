@@ -73,9 +73,9 @@ public partial class MainViewModel
         if (!IsFormLayoutMode) ClearFieldSelection();
     }
 
-    /// <summary>Set by the view: edits field properties in a dialog for the given number of selected fields
-    /// (null = cancelled).</summary>
-    public Func<FormFieldProperties, int, Task<FormFieldProperties?>>? ShowFieldPropertiesDialog { get; set; }
+    /// <summary>Set by the view: edits field properties in a dialog for the given number of selected fields, offering the
+    /// given text fields as calculation operands (null = cancelled).</summary>
+    public Func<FormFieldProperties, int, IReadOnlyList<string>, Task<FormFieldProperties?>>? ShowFieldPropertiesDialog { get; set; }
 
     /// <summary>Copies onto <paramref name="target"/> only what changed from <paramref name="before"/> to
     /// <paramref name="after"/>; the name stays the target's own (field names are unique).</summary>
@@ -119,7 +119,7 @@ public partial class MainViewModel
         // Unreadable form structure: the page stays view-only.
         var all = await CachedReadAsync(_fieldCache, item.SourceDocumentId, bytes, () => _forms.ReadAllWidgetsAsync(bytes));
         var widgets = (uint)item.SourcePageIndex < (uint)all.Count ? all[item.SourcePageIndex] : [];
-        if (!widgets.SequenceEqual(item.Fields, FieldEquality.Instance)) item.Fields = widgets;
+        if (!widgets.SequenceEqual(item.Fields, FieldEquality.Instance)) ApplyFields(item, widgets);
         await LoadPlacedAsync(item, bytes);
         await LoadLinksAsync(item);
     }
@@ -140,8 +140,36 @@ public partial class MainViewModel
         (field.Value ?? "") == value
             ? Task.CompletedTask
             // Text keeps its editor (rebuilding would drop the caret); buttons rebuild so a radio group re-syncs.
-            : EditFieldsAsync(page, src => _forms.FillFieldsAsync(src, new Dictionary<string, string> { [field.Name] = value }),
+            // Calculated fields are recomputed in the same rewrite: one undo step with the edit.
+            : EditFieldsAsync(page, async src =>
+                {
+                    var result = await _forms.FillAndCalculateAsync(src, new Dictionary<string, string> { [field.Name] = value });
+                    ReportCalculation(result);
+                    return result.Pdf;
+                },
                 rebuild: field.Type is PdfFormFieldType.CheckBox or PdfFormFieldType.RadioButton);
+
+    private void ReportCalculation(FormCalculationResult result) => ReportCalculation([result]);
+
+    /// <summary>Tells what the recalculations (one per source edited) could not do: out of range, unknown field, over the
+    /// limits, locked by a signature. Nothing to tell leaves the status as it is.</summary>
+    private void ReportCalculation(IReadOnlyCollection<FormCalculationResult> results)
+    {
+        List<string> Names(Func<FormCalculationResult, IReadOnlyList<string>> get) => results.SelectMany(get).Distinct(StringComparer.Ordinal).ToList();
+        var (overflowed, unresolved, locked) = (Names(r => r.Overflowed), Names(r => r.Unresolved), Names(r => r.Locked));
+        if (overflowed.Count > 0)
+            StatusMessage = _loc.Format("Status.CalcOverflow", CalcNames(overflowed));
+        else if (unresolved.Count > 0)
+            StatusMessage = _loc.Format("Status.CalcUnresolved", CalcNames(unresolved));
+        else if (results.Any(r => r.LimitReached))
+            StatusMessage = _loc["Status.CalcLimit"];
+        else if (locked.Count > 0)
+            StatusMessage = _loc.Format("Status.CalcLocked", CalcNames(locked));
+    }
+
+    /// <summary>The first three names, then how many more.</summary>
+    private string CalcNames(IReadOnlyList<string> names) =>
+        names.Count <= 3 ? string.Join(", ", names) : string.Join(", ", names.Take(3)) + " " + _loc.Format("Status.CalcMore", names.Count - 3);
 
     /// <summary>Set by the view: picks a handwritten signature image from the library (null = cancelled).</summary>
     public Func<Task<byte[]?>>? PickSignatureImageAsync { get; set; }
@@ -180,15 +208,23 @@ public partial class MainViewModel
             var id = page.SourceDocumentId;
             var updated = await edit(_session.GetSource(id));
             _session.UpdateSource(id, updated);
-            // ponytail: only this page re-renders; a field repeated on other pages refreshes there on the next render.
-            InvalidatePageCache(id, page.SourcePageIndex);
+            InvalidatePageCache(id, page.SourcePageIndex); // other pages of the source: below, where their fields changed
 
             var all = _forms.ReadAllWidgetsAsync(updated);
             _fieldCache[id] = (updated, all);
             var pages = await all;
             var widgets = (uint)page.SourcePageIndex < (uint)pages.Count ? pages[page.SourcePageIndex] : [];
             if (rebuild) page.Fields = widgets;
-            else page.SetFieldsSilently(widgets);
+            else page.SetFieldValues(widgets); // the live editors stay; only calculated values are shown anew
+            // Calculated fields (or another widget of the edited field) on other pages of this source changed too.
+            foreach (var other in Pages)
+            {
+                if (ReferenceEquals(other, page) || other.SourceDocumentId != id || other.Fields.Count == 0) continue;
+                var otherWidgets = (uint)other.SourcePageIndex < (uint)pages.Count ? pages[other.SourcePageIndex] : [];
+                if (otherWidgets.SequenceEqual(other.Fields, FieldEquality.Instance)) continue;
+                InvalidatePageCache(id, other.SourcePageIndex);
+                ApplyFields(other, otherWidgets);
+            }
             await RenderThumbnailsAsync();
             if (ReferenceEquals(page, SelectedPage)) await UpdatePreviewAsync(page);
             else EnsurePagePreview(page);
@@ -202,6 +238,26 @@ public partial class MainViewModel
         {
             _fieldGate.Release();
         }
+    }
+
+    /// <summary>Shows a page's new widgets: in place when only calculated values changed (a field being typed in elsewhere
+    /// on the page keeps its editor), otherwise by rebuilding the page's editors.</summary>
+    private static void ApplyFields(PageItemViewModel item, IReadOnlyList<PdfFormWidget> widgets)
+    {
+        var current = item.Fields;
+        var valuesOnly = current.Count == widgets.Count && current.Zip(widgets).All(p =>
+            FieldEquality.Instance.Equals(p.First, p.Second with { Value = p.First.Value }) &&
+            (p.First.Value == p.Second.Value || p.Second.Calculation != FieldCalculationKind.None));
+        if (valuesOnly) item.SetFieldValues(widgets);
+        else item.Fields = widgets;
+    }
+
+    /// <summary>Text fields of the source that a calculation of <paramref name="self"/> can use, in page order.</summary>
+    private async Task<IReadOnlyList<string>> CalculationCandidatesAsync(int sourceId, byte[] bytes, string self)
+    {
+        var all = await CachedReadAsync(_fieldCache, sourceId, bytes, () => _forms.ReadAllWidgetsAsync(bytes));
+        return all.SelectMany(p => p).Where(w => w.Type == PdfFormFieldType.Text && w.Name != self)
+            .Select(w => w.Name).Distinct(StringComparer.Ordinal).ToList();
     }
 
     // ── Selection (layout mode) ───────────────────────────────────────────────
@@ -360,20 +416,33 @@ public partial class MainViewModel
         var indices = SelectedFields.ToList();
         try
         {
-            var props = await _forms.ReadPropertiesAsync(_session.GetSource(page.SourceDocumentId), page.SourcePageIndex, index);
-            if (await ShowFieldPropertiesDialog(props, indices.Count) is not { } edited || edited == props) return;
+            var source = _session.GetSource(page.SourceDocumentId);
+            var props = await _forms.ReadPropertiesAsync(source, page.SourcePageIndex, index);
+            // A calculation belongs to one field: offered only when a single text field is edited.
+            IReadOnlyList<string> operands = indices.Count == 1 && props.Type == PdfFormFieldType.Text
+                ? await CalculationCandidatesAsync(page.SourceDocumentId, source, props.Name)
+                : [];
+            if (await ShowFieldPropertiesDialog(props, indices.Count, operands) is not { } edited || edited == props) return;
             if (indices.Count == 1)
             {
-                await EditFieldsAsync(page, src => _forms.SetPropertiesAsync(src, page.SourcePageIndex, index, edited), rebuild: true);
+                await EditFieldsAsync(page, async src =>
+                {
+                    var result = await _forms.SetPropertiesAndCalculateAsync(src, page.SourcePageIndex, index, edited);
+                    ReportCalculation(result);
+                    return result.Pdf;
+                }, rebuild: true);
                 return;
             }
             await EditFieldsAsync(page, async src =>
             {
+                FormCalculationResult? last = null; // each edit recomputes everything: the last pass tells the final state
                 foreach (var i in indices)
                 {
                     var target = await _forms.ReadPropertiesAsync(src, page.SourcePageIndex, i);
-                    src = await _forms.SetPropertiesAsync(src, page.SourcePageIndex, i, ApplyChanges(props, edited, target));
+                    last = await _forms.SetPropertiesAndCalculateAsync(src, page.SourcePageIndex, i, ApplyChanges(props, edited, target));
+                    src = last.Pdf;
                 }
+                if (last is not null) ReportCalculation(last);
                 return src;
             }, rebuild: true);
         }
@@ -417,14 +486,28 @@ public partial class MainViewModel
             ".xfdf" => FormDataFormat.Xfdf, ".fdf" => FormDataFormat.Fdf, _ => FormDataFormat.Csv,
         };
         var data = await File.ReadAllBytesAsync(path);
-        await EditAllSourcesAsync(_loc["FormData.Importing"], (_, src, ct) => _forms.ImportDataAsync(src, data, format, ct));
+        await EditAllSourcesAndCalculateAsync(_loc["FormData.Importing"], (src, ct) => _forms.ImportDataAndCalculateAsync(src, data, format, ct));
     }
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private async Task ResetFormAsync()
     {
         if (ChooseAsync is not null && await ChooseAsync(_loc["FormData.ResetConfirm"], [_loc["Dialog.Cancel"], _loc["FormData.Reset"]]) != 1) return;
-        await EditAllSourcesAsync(_loc["FormData.Resetting"], (_, src, ct) => _forms.ResetFieldsAsync(src, null, ct));
+        await EditAllSourcesAndCalculateAsync(_loc["FormData.Resetting"], (src, ct) => _forms.ResetAndCalculateAsync(src, null, ct));
+    }
+
+    /// <summary><see cref="EditAllSourcesAsync"/> for an edit that recomputes the calculated fields: what the
+    /// recalculations of all sources could not do is reported together.</summary>
+    private Task EditAllSourcesAndCalculateAsync(string status, Func<byte[], CancellationToken, Task<FormCalculationResult>> edit)
+    {
+        var results = new List<FormCalculationResult>();
+        return EditAllSourcesAsync(status, async (_, src, ct) =>
+        {
+            var result = await edit(src, ct);
+            results.Add(result);
+            ReportCalculation(results); // kept by the busy runner when it is not the busy status
+            return result.Pdf;
+        });
     }
 
     /// <summary>Burns field values into the pages: the selected fields, or (after confirmation) all of them.</summary>
@@ -474,7 +557,7 @@ public partial class MainViewModel
             a is not null && b is not null && a.Name == b.Name && a.AnnotIndex == b.AnnotIndex && a.Rect == b.Rect &&
             a.Type == b.Type && a.Value == b.Value && a.IsRequired == b.IsRequired && a.IsReadOnly == b.IsReadOnly &&
             a.Format == b.Format && a.MaxLength == b.MaxLength && a.IsMultiline == b.IsMultiline && a.Alignment == b.Alignment &&
-            a.Options.SequenceEqual(b.Options);
+            a.Calculation == b.Calculation && a.Options.SequenceEqual(b.Options);
         public int GetHashCode(PdfFormWidget w) => HashCode.Combine(w.Name, w.AnnotIndex);
     }
 }

@@ -28,4 +28,6 @@ public sealed record PdfFormWidget
     public FieldFormat Format { get; init; }
     public int Decimals { get; init; } = 2;
     public string DatePattern { get; init; } = "dd/mm/yyyy";
+    /// <summary>Whether the value is computed (then it is not typed in).</summary>
+    public FieldCalculationKind Calculation { get; init; }
 }

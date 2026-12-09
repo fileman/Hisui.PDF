@@ -98,9 +98,17 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<SearchMark> _searchMarks = [];
 
-    /// <summary>Updates <see cref="Fields"/> without notifying: the live editors already show these values.</summary>
 #pragma warning disable MVVMTK0034
-    internal void SetFieldsSilently(IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> fields) => _fields = fields;
+    /// <summary>Raised (as a property name) by <see cref="SetFieldValues"/>.</summary>
+    internal const string FieldValuesChanged = "FieldValues";
+
+    /// <summary>Updates <see cref="Fields"/> without rebuilding the live editors (they already show what was typed): only
+    /// the shown values of calculated fields are refreshed (<see cref="FieldValuesChanged"/>).</summary>
+    internal void SetFieldValues(IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> fields)
+    {
+        _fields = fields;
+        OnPropertyChanged(FieldValuesChanged);
+    }
 #pragma warning restore MVVMTK0034
 
     /// <summary>On-screen rotation in degrees (0/90/180/270). Baked into the PDF only on save.</summary>

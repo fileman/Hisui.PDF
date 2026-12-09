@@ -51,6 +51,7 @@ internal static class PdfTreeWalk
 
         private readonly HashSet<PdfDictionary> _route = NewVisited();
         private int _visits;
+        private long _scans;
 
         /// <summary>Counts a visit; false once the walk is over its budget.</summary>
         public bool Visit()
@@ -60,6 +61,19 @@ internal static class PdfTreeWalk
                 Trace.TraceWarning($"Hisui.Pdf: {what} walk stopped after {maxVisits} nodes (kids shared too often); the result is incomplete.");
             return false;
         }
+
+        /// <summary>Counts one array entry looked at (named or not, so a /Kids array of a million unnamed entries reached
+        /// by many routes costs what it scans); false once over ten times the visit budget.</summary>
+        public bool Scan()
+        {
+            if (++_scans <= 10L * maxVisits) return true;
+            if (_scans == 10L * maxVisits + 1)
+                Trace.TraceWarning($"Hisui.Pdf: {what} walk stopped after {10L * maxVisits} entries; the result is incomplete.");
+            return false;
+        }
+
+        /// <summary>The walk ran out of a budget: what it produced is incomplete.</summary>
+        public bool Exhausted => _visits > maxVisits || _scans > 10L * maxVisits;
 
         /// <summary>Steps into <paramref name="node"/>'s kids; false when it is already on the route or the route is too deep.</summary>
         public bool Enter(PdfDictionary node) => _route.Count < MaxDepth && _route.Add(node);

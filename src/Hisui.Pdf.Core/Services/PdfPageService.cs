@@ -150,6 +150,10 @@ internal sealed class PdfPageService : IPdfPageService
     {
         // Open each source document once and reuse it across all of its page refs.
         var importers = new Dictionary<int, PdfDocument>();
+        // Page import drops the catalog's /AcroForm and with it the calculation order (/CO): its fields are tagged in
+        // each source before the import, so the copies are found by identity afterwards (never by name).
+        var calcKey = "/HisuiCalcOrder" + Guid.NewGuid().ToString("N");
+        var calcRank = 0;
         try
         {
             using var output = new PdfDocument();
@@ -162,6 +166,7 @@ internal sealed class PdfPageService : IPdfPageService
                 {
                     source = OpenImport(session.GetSource(pageRef.SourceDocumentId));
                     importers[pageRef.SourceDocumentId] = source;
+                    PdfFormService.MarkCalculationOrder(source, calcKey, ref calcRank);
                 }
 
                 if (output.PageCount == 0) output.Info.CopyFrom(source.Info); // metadata of the first page's document
@@ -202,10 +207,11 @@ internal sealed class PdfPageService : IPdfPageService
                     .SelectMany(id => EmbeddedFileTree.Entries(importers[id], cancellationToken)).ToList(),
                     EmbeddedFileTree.MaxCopyBytes, cancellationToken);
 
+            IReadOnlyDictionary<string, string?>? renames = null;
             if (copyOf is not null)
-                IsolateFormFields(output, () => RootFieldNames(copyOf, importers, cancellationToken));
+                renames = IsolateFormFields(output, () => RootFieldNames(copyOf, importers, cancellationToken));
 
-            return Save(output);
+            return Save(output, calcRank > 0 ? calcKey : null, renames);
 
             // Bookmark page indices become indices into placed.Values (insertion order = output order).
             IEnumerable<PdfBookmark> Retarget(IEnumerable<PdfBookmark> items, int sourceId) => items.Select(b =>
@@ -476,16 +482,18 @@ internal sealed class PdfPageService : IPdfPageService
     /// new name, unused by every root field in <paramref name="takenNames"/> (read only when the copy has widgets) and by
     /// the other copied roots: "Name" becomes "Name_2" (or _3 …), an unnamed root "Field_2". A field whose widgets span
     /// other pages keeps only the widgets on the copied pages: its /Kids lose the rest (and with them anything pointing
-    /// at a page not in the copy). A /Parent loop is cut where it closes.
+    /// at a page not in the copy). A /Parent loop is cut where it closes. Returns the renames of named roots (old name to
+    /// new; null where two roots had one name).
     /// </summary>
-    private static void IsolateFormFields(PdfDocument copy, Func<HashSet<string>> takenNames)
+    private static Dictionary<string, string?> IsolateFormFields(PdfDocument copy, Func<HashSet<string>> takenNames)
     {
+        var renames = new Dictionary<string, string?>(StringComparer.Ordinal);
         var widgets = new List<PdfDictionary>();
         foreach (var page in copy.Pages)
             if (OutlineIO.Resolve(page.Elements["/Annots"]) is PdfArray annots)
                 foreach (var item in annots.Elements)
                     if (OutlineIO.Resolve(item) is PdfDictionary a && NameOf(a.Elements["/Subtype"]) == "/Widget") widgets.Add(a);
-        if (widgets.Count == 0) return;
+        if (widgets.Count == 0) return renames;
 
         // The widgets and every field above them: all the field tree the copy keeps.
         var kept = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
@@ -537,13 +545,16 @@ internal sealed class PdfPageService : IPdfPageService
         var taken = takenNames();
         foreach (var root in roots)
         {
-            var stem = TextOf(root.Elements["/T"]) is { Length: > 0 } t ? t : "Field";
+            var old = TextOf(root.Elements["/T"]) ?? "";
+            var stem = old.Length > 0 ? old : "Field";
             var n = 2;
             while (taken.Contains($"{stem}_{n}")) n++;
             var name = $"{stem}_{n}";
             taken.Add(name);
             root.Elements["/T"] = new PdfString(name, name.All(c => c < 128) ? PdfStringEncoding.PDFDocEncoding : PdfStringEncoding.Unicode);
+            if (old.Length > 0) renames[old] = renames.ContainsKey(old) ? null : name;
         }
+        return renames;
     }
 
     /// <summary>The first part of every fully qualified field name in <paramref name="sources"/>: the name of each root
@@ -649,9 +660,13 @@ internal sealed class PdfPageService : IPdfPageService
         return PdfReader.Open(stream, PdfDocumentOpenMode.Import);
     }
 
-    private static byte[] Save(PdfDocument document)
+    /// <param name="calcKey">After a page import: the tag on the sources' calculation order fields (see
+    /// <see cref="PdfFormService.MarkCalculationOrder"/>), to rebuild /CO from.</param>
+    /// <param name="renames">The copy's root fields were renamed (see <see cref="IsolateFormFields"/>).</param>
+    private static byte[] Save(PdfDocument document, string? calcKey = null, IReadOnlyDictionary<string, string?>? renames = null)
     {
         AcroFormRestorer.Restore(document); // page import drops /AcroForm; keep imported widgets fillable
+        if (calcKey is not null) PdfFormService.RestoreCalculationOrder(document, calcKey, renames);
         using var stream = new MemoryStream();
         document.SaveStamped(stream);
         return stream.ToArray();

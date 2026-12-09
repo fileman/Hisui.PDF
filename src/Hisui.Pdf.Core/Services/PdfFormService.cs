@@ -41,52 +41,43 @@ internal sealed partial class PdfFormService : IPdfFormService
         }, ct);
     }
 
-    public Task<byte[]> FillFieldsAsync(byte[] pdf, IReadOnlyDictionary<string, string> values, CancellationToken ct = default)
+    public async Task<byte[]> FillFieldsAsync(byte[] pdf, IReadOnlyDictionary<string, string> values, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(values);
 
-        if (values.Count == 0) return Task.FromResult(pdf);
+        if (values.Count == 0) return pdf;
+        return (await FillAndCalculateAsync(pdf, values, ct)).Pdf;
+    }
 
-        return Task.Run(() =>
+    /// <summary>Writes <paramref name="values"/> into the named fields; true when any was found.</summary>
+    private static bool FillValues(PdfArray fields, IReadOnlyDictionary<string, string> values)
+    {
+        var changed = false;
+        foreach (var (name, field) in WalkFields(fields, ""))
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
-
-            var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
-            if (acro?.Elements.GetArray("/Fields") is not { } fields) return pdf;
-
-            var changed = false;
-            foreach (var (name, field) in WalkFields(fields, ""))
+            if (!values.TryGetValue(name, out var value)) continue;
+            var widgets = WidgetsOf(field);
+            switch (InheritedName(field, "/FT"))
             {
-                if (!values.TryGetValue(name, out var value)) continue;
-                var widgets = WidgetsOf(field);
-                switch (InheritedName(field, "/FT"))
-                {
-                    case "/Btn" when (InheritedInt(field, "/Ff") & RadioFlag) != 0:
-                        var choice = SafeName(value, "Off");
-                        field.Elements.SetName("/V", "/" + choice);
-                        foreach (var w in widgets) w.Elements.SetName("/AS", OnState(w) == choice ? "/" + choice : "/Off");
-                        break;
-                    case "/Btn":
-                        var on = IsCheckedValue(value) || widgets.Any(w => OnState(w) == value);
-                        var state = on ? widgets.Select(OnState).FirstOrDefault(st => st is not null) ?? "Yes" : "Off";
-                        field.Elements.SetName("/V", "/" + state);
-                        foreach (var w in widgets) w.Elements.SetName("/AS", on ? "/" + (OnState(w) ?? state) : "/Off");
-                        break;
-                    default: // text and choice fields; viewers regenerate the appearance (/NeedAppearances)
-                        field.Elements.SetString("/V", value);
-                        break;
-                }
-                changed = true;
+                case "/Btn" when (InheritedInt(field, "/Ff") & RadioFlag) != 0:
+                    var choice = SafeName(value, "Off");
+                    field.Elements.SetName("/V", "/" + choice);
+                    foreach (var w in widgets) w.Elements.SetName("/AS", OnState(w) == choice ? "/" + choice : "/Off");
+                    break;
+                case "/Btn":
+                    var on = IsCheckedValue(value) || widgets.Any(w => OnState(w) == value);
+                    var state = on ? widgets.Select(OnState).FirstOrDefault(st => st is not null) ?? "Yes" : "Off";
+                    field.Elements.SetName("/V", "/" + state);
+                    foreach (var w in widgets) w.Elements.SetName("/AS", on ? "/" + (OnState(w) ?? state) : "/Off");
+                    break;
+                default: // text and choice fields; viewers regenerate the appearance (/NeedAppearances)
+                    field.Elements.SetString("/V", value);
+                    break;
             }
-            if (!changed) return pdf;
-            acro.Elements.SetBoolean("/NeedAppearances", true);
-
-            using var output = new MemoryStream();
-            doc.SaveStamped(output);
-            return output.ToArray();
-        }, ct);
+            changed = true;
+        }
+        return changed;
     }
 
     public Task<IReadOnlyList<PdfFormWidget>> ReadWidgetsAsync(byte[] pdf, int pageIndex, CancellationToken ct = default)
@@ -97,7 +88,7 @@ internal sealed partial class PdfFormService : IPdfFormService
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             if ((uint)pageIndex >= (uint)doc.PageCount) return [];
-            return PageWidgets(doc.Pages[pageIndex], pageIndex);
+            return PageWidgets(doc.Pages[pageIndex], pageIndex, new CalcReader(doc));
         }, ct);
     }
 
@@ -109,16 +100,17 @@ internal sealed partial class PdfFormService : IPdfFormService
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             var result = new IReadOnlyList<PdfFormWidget>[doc.PageCount];
+            var calc = new CalcReader(doc); // one per read: scripts shared by many fields are parsed once
             for (var p = 0; p < result.Length; p++)
             {
                 ct.ThrowIfCancellationRequested();
-                result[p] = PageWidgets(doc.Pages[p], p);
+                result[p] = PageWidgets(doc.Pages[p], p, calc);
             }
             return result;
         }, ct);
     }
 
-    private static IReadOnlyList<PdfFormWidget> PageWidgets(PdfPage page, int pageIndex)
+    private static IReadOnlyList<PdfFormWidget> PageWidgets(PdfPage page, int pageIndex, CalcReader calc)
     {
         {
             var annots = page.Elements.GetArray("/Annots");
@@ -178,6 +170,7 @@ internal sealed partial class PdfFormService : IPdfFormService
                     Format = format,
                     Decimals = decimals,
                     DatePattern = pattern,
+                    Calculation = type == PdfFormFieldType.Text ? calc.Read(field).Kind : FieldCalculationKind.None,
                 });
             }
             return result;
@@ -457,19 +450,26 @@ internal sealed partial class PdfFormService : IPdfFormService
 
     /// <summary>Every named field below <paramref name="fields"/>, with its fully qualified name. A field reached by two
     /// routes (a file listing a kid in /Fields as well as under its parent) comes out under each name, with its kids;
-    /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
+    /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>): visits,
+    /// entries scanned, and the length of a full name (a longer one is skipped with its kids, so a deep chain of long
+    /// names cannot build megabyte names).</summary>
     private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix) =>
         WalkFields(fields, prefix, new PdfTreeWalk.RouteWalk("form field"));
+
+    /// <summary>Longest fully qualified field name walked; real ones are a few dozen characters.</summary>
+    internal const int MaxFullNameLength = FormCalculationScript.MaxNameLength;
 
     private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {
         for (var i = 0; i < fields.Elements.Count; i++)
         {
-            if (Resolve(fields.Elements[i]) is not PdfDictionary f || f.Elements.GetString("/T") is not { Length: > 0 } t) continue;
+            if (!walk.Scan()) yield break;
+            if (Resolve(fields.Elements[i]) is not PdfDictionary f || PartialName(f) is not { Length: > 0 } t) continue;
             if (!walk.Visit()) yield break;
+            if (prefix.Length + 1 + t.Length > MaxFullNameLength) continue;
             var name = prefix.Length == 0 ? t : prefix + "." + t;
             yield return (name, f);
-            if (f.Elements.GetArray("/Kids") is not { } kids || !walk.Enter(f)) continue;
+            if (Resolve(f.Elements["/Kids"]) is not PdfArray kids || !walk.Enter(f)) continue;
             try
             {
                 foreach (var child in WalkFields(kids, name, walk)) yield return child;
@@ -492,18 +492,26 @@ internal sealed partial class PdfFormService : IPdfFormService
 
     /// <summary>The field a widget belongs to: the nearest dictionary (itself or a parent) with a /T.</summary>
     private static PdfDictionary Terminal(PdfDictionary widget) =>
-        PdfTreeWalk.SelfAndAncestors(widget).FirstOrDefault(d => d.Elements.GetString("/T").Length > 0) ?? widget;
+        PdfTreeWalk.SelfAndAncestors(widget).FirstOrDefault(d => PartialName(d).Length > 0) ?? widget;
 
     private static string FullName(PdfDictionary field)
     {
         var parts = new List<string>();
         foreach (var d in PdfTreeWalk.SelfAndAncestors(field))
-            if (d.Elements.GetString("/T") is { Length: > 0 } t) parts.Add(t);
+            if (PartialName(d) is { Length: > 0 } t) parts.Add(t);
         parts.Reverse();
         return string.Join('.', parts);
     }
 
     private static PdfDictionary? Parent(PdfDictionary d) => Resolve(d.Elements["/Parent"]) as PdfDictionary;
+
+    /// <summary>A field's own name part (/T); empty when missing or not a string (GetString would throw on a wrong type).</summary>
+    private static string PartialName(PdfDictionary d) => Resolve(d.Elements["/T"]) switch
+    {
+        PdfString t => t.Value,
+        PdfStringObject t => t.Value, // an indirect string
+        _ => "",
+    };
 
     private static PdfItem? Inherited(PdfDictionary d, string key) =>
         PdfTreeWalk.SelfAndAncestors(d).FirstOrDefault(x => x.Elements.ContainsKey(key)) is { } owner ? Resolve(owner.Elements[key]) : null;

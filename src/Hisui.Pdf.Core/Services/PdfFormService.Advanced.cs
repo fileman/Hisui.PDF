@@ -85,6 +85,7 @@ internal sealed partial class PdfFormService
             if (container is null) break;
             for (var i = container.Elements.Count - 1; i >= 0; i--)
                 if (ReferenceEquals(Resolve(container.Elements[i]), node)) container.Elements.RemoveAt(i);
+            RemoveFromCalculationOrder(doc, node); // a field leaving the tree leaves the calculation order too
             node = parent is not null && container.Elements.Count == 0 ? parent : null;
         }
     }
@@ -112,6 +113,10 @@ internal sealed partial class PdfFormService
             var (font, size) = ParseDa((Inherited(widget, "/DA") as PdfString)?.Value ?? acroDa(doc));
             var js = ((Inherited(widget, "/AA") as PdfDictionary)?.Elements.GetDictionary("/F")?.Elements.GetString("/JS")) ?? "";
             var (format, decimals, pattern) = ParseFormat(js);
+            // What the file defines (a standard calculation stays removable where the document's scripts redefine it).
+            var isText = TypeOf(widget) == PdfFormFieldType.Text;
+            var calc = new CalcReader(doc);
+            var (calcKind, calculation) = isText ? calc.ReadDefined(field) : (FieldCalculationKind.None, null);
             return new FormFieldProperties
             {
                 Name = FullName(field),
@@ -128,13 +133,20 @@ internal sealed partial class PdfFormService
                 Decimals = decimals,
                 DatePattern = pattern,
                 Options = Inherited(widget, "/Opt") is PdfArray opt ? OptionValues(opt) : [],
+                Calculation = calculation,
+                HasScriptCalculation = calcKind == FieldCalculationKind.Script,
+                CalculationRedefined = isText && calcKind != FieldCalculationKind.Script && calc.Redefined,
             };
         }, ct);
 
         static string acroDa(PdfDocument doc) => doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetString("/DA") ?? "";
     }
 
-    public Task<byte[]> SetPropertiesAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props, CancellationToken ct = default)
+    public async Task<byte[]> SetPropertiesAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props, CancellationToken ct = default) =>
+        (await SetPropertiesAndCalculateAsync(pdf, pageIndex, annotIndex, props, ct)).Pdf;
+
+    public Task<FormCalculationResult> SetPropertiesAndCalculateAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(props);
@@ -146,6 +158,7 @@ internal sealed partial class PdfFormService
             var widget = WidgetAt(annots, annotIndex);
             var field = Terminal(widget);
             var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")!;
+            var calc = new CalcReader(doc); // the rename and the calculation read the scripts under one budget
 
             // Rename: only the last name part is this field's own /T; the full name must stay unique.
             var newName = props.Name.Trim();
@@ -159,6 +172,8 @@ internal sealed partial class PdfFormService
                 if (acro.Elements.GetArray("/Fields") is { } all && WalkFields(all, "").Any(f => f.Name == newName))
                     throw new ArgumentException($"A form field named '{newName}' already exists.", nameof(props));
                 field.Elements.SetString("/T", newName[prefix.Length..]);
+                // Calculations using the old name (or, for a parent, a name under it) follow, in the same rewrite.
+                if (Resolve(acro.Elements["/Fields"]) is PdfArray fields) RenameOperands(doc, fields, oldName, newName, calc);
             }
 
             if (string.IsNullOrWhiteSpace(props.Tooltip)) field.Elements.Remove("/TU");
@@ -193,7 +208,12 @@ internal sealed partial class PdfFormService
                 foreach (var o in props.Options.Where(o => !string.IsNullOrWhiteSpace(o))) opt.Elements.Add(new PdfString(o.Trim()));
                 field.Elements["/Opt"] = opt;
             }
-            return Save(doc);
+
+            if (isText) SetCalculation(doc, acro, field, FullName(field), props.Calculation, calc);
+            // Totals follow the edit, and a new or changed calculation shows its result right away (same rewrite, one undo step).
+            var outcome = Recalculate(doc, ct);
+            if (outcome.Updated > 0) acro.Elements.SetBoolean("/NeedAppearances", true); // a total changed, whatever was edited
+            return (outcome with { LimitReached = outcome.LimitReached || calc.LimitReached }).ToResult(Save(doc));
         }, ct);
 
         static int Flag(int value, int flag, bool on) => on ? value | flag : value & ~flag;
@@ -328,16 +348,20 @@ internal sealed partial class PdfFormService
         }, ct);
     }
 
-    public async Task<byte[]> ImportDataAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default)
+    public async Task<byte[]> ImportDataAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default) =>
+        (await ImportDataAndCalculateAsync(pdf, data, format, ct)).Pdf;
+
+    public async Task<FormCalculationResult> ImportDataAndCalculateAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(pdf);
         var values = format switch
         {
             FormDataFormat.Xfdf => FromXfdf(data),
             FormDataFormat.Fdf => FromFdf(data),
             _ => FromCsv(data),
         };
-        return await FillFieldsAsync(pdf, values, ct);
+        return values.Count == 0 ? new FormCalculationResult(pdf) : await FillAndCalculateAsync(pdf, values, ct);
     }
 
     private static byte[] ToXfdf(List<(string Name, string Value)> values)
@@ -484,7 +508,10 @@ internal sealed partial class PdfFormService
 
     // ── reset / flatten ──────────────────────────────────────────────────────
 
-    public Task<byte[]> ResetFieldsAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default)
+    public async Task<byte[]> ResetFieldsAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default) =>
+        (await ResetAndCalculateAsync(pdf, names, ct)).Pdf;
+
+    public Task<FormCalculationResult> ResetAndCalculateAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
@@ -492,7 +519,7 @@ internal sealed partial class PdfFormService
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
             var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
-            if (acro is null) return pdf;
+            if (acro is null) return new FormCalculationResult(pdf);
             foreach (var (name, field, _) in TerminalValues(doc))
             {
                 if (names is not null && !names.Contains(name)) continue;
@@ -505,8 +532,9 @@ internal sealed partial class PdfFormService
                     foreach (var w in WidgetsOf(field)) w.Elements.SetName("/AS", OnState(w) == state.TrimStart('/') ? state : "/Off");
                 }
             }
+            var outcome = Recalculate(doc, ct); // totals follow the reset values, as after any change
             acro.Elements.SetBoolean("/NeedAppearances", true);
-            return Save(doc);
+            return outcome.ToResult(Save(doc));
         }, ct);
     }
 

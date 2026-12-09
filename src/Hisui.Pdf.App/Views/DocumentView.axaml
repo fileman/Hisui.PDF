@@ -608,6 +608,10 @@
             <Setter Property="BorderBrush" Value="#C42B1C" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
+        <!-- Calculated fields are not typed in: a neutral fill, also when focused -->
+        <Style Selector="TextBox.field.calculated /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#EEF0F3" />
+        </Style>
         <Style Selector="ToggleButton.field /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#E8F0FE" />
             <Setter Property="BorderBrush" Value="#5A86D0" />

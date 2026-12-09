@@ -51,7 +51,7 @@ public partial class DocumentView : UserControl
             return await dialog.ShowDialog<bool>(Owner) ? dialog.Password : null;
         };
 
-        viewModel.ShowFieldPropertiesDialog = (props, count) => FieldPropertiesDialog.ShowAsync(Owner, props, count);
+        viewModel.ShowFieldPropertiesDialog = (props, count, operands) => FieldPropertiesDialog.ShowAsync(Owner, props, count, operands);
         viewModel.PromptTextAsync = async (title, initial, multiline) =>
         {
             var dialog = new FormDialog(title);
