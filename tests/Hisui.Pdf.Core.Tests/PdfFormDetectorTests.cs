@@ -129,6 +129,28 @@ public class PdfFormDetectorTests
     }
 
     [Fact]
+    public async Task RuledMatrix_CellsReachingOffThePage_AreNotFields()
+    {
+        // The matrix above moved to the right edge: COL1 straddles the edge, COL2 lies beyond it (clipped artwork,
+        // as Ghostscript leaves page-sized frames far outside the page).
+        var pdf = Build(gfx =>
+        {
+            var font = new XFont("Arial", 8);
+            string[] cols = ["", "COL1", "COL2"];
+            for (var r = 0; r <= 3; r++)
+                for (var c = 0; c < 3; c++)
+                {
+                    var rect = new XRect(500 + c * 70, 100 + r * 20, 70, 20);
+                    gfx.DrawRectangle(XPens.Black, rect);
+                    var label = r == 0 ? cols[c] : c == 0 ? $"ROW{r}" : "";
+                    if (label.Length > 0) gfx.DrawString(label, font, XBrushes.Black, new XPoint(rect.X + 3, rect.Y + 13));
+                }
+        });
+
+        Assert.Empty(await _sut.DetectFieldsAsync(pdf));
+    }
+
+    [Fact]
     public async Task FewWhiteRectangles_AreNotAGrid()
     {
         var pdf = Build(gfx =>
@@ -351,6 +373,224 @@ public class PdfFormDetectorTests
 
         Assert.NotNull(row);
         Assert.Equal(27, row.CellCount);
+    }
+
+    // ── filled grids: artwork and data tables are not forms ────────────────────────
+
+    /// <summary>A filled ellipse of four Bézier arcs (raw page space): the outline of a glyph or a printer's mark.</summary>
+    private static string Ellipse(double cx, double cy, double rx, double ry, string colour)
+    {
+        const double k = 0.5523;
+        static string P(double x, double y) => FormattableString.Invariant($"{x} {y}");
+        return $"{colour} {P(cx + rx, cy)} m {P(cx + rx, cy + k * ry)} {P(cx + k * rx, cy + ry)} {P(cx, cy + ry)} c " +
+               $"{P(cx - k * rx, cy + ry)} {P(cx - rx, cy + k * ry)} {P(cx - rx, cy)} c " +
+               $"{P(cx - rx, cy - k * ry)} {P(cx - k * rx, cy - ry)} {P(cx, cy - ry)} c " +
+               $"{P(cx + k * rx, cy - ry)} {P(cx + rx, cy - k * ry)} {P(cx + rx, cy)} c h f\n";
+    }
+
+    [Fact]
+    public async Task Grid_CurvedFills_GlyphOutlinesAndRegistrationMarks_AreNotCells()
+    {
+        // As in a Ghostscript print file: a column of white text-as-outline glyphs along the edge, three white
+        // registration circles, and a 4×4 lattice of light glyph-sized blobs. None is a painted box.
+        var content = new StringBuilder();
+        double[] ys = [78, 84, 90, 96, 102, 108, 114, 120, 138, 150, 162, 171, 630, 652, 669, 701];
+        foreach (var y in ys) content.Append(Ellipse(578.7, y + 3, 4.4, 3, "1 g"));
+        content.Append(Ellipse(15.5, 409.3, 11.6, 11.6, "1 g")).Append(Ellipse(579.4, 409.3, 11.6, 11.6, "1 g"))
+               .Append(Ellipse(297.5, 24.8, 11.6, 11.6, "1 g"));
+        for (var row = 0; row < 4; row++)
+            for (var col = 0; col < 4; col++)
+                content.Append(Ellipse(110 + col * 21, 705 - row * 11, 10, 5, (row + col) % 2 == 0 ? "1 g" : "0.2 0.1 0 0 k"));
+
+        Assert.Empty(await _sut.DetectFieldsAsync(RawPage(content.ToString(), "<< >>")));
+    }
+
+    [Fact]
+    public async Task Grid_RectanglesDrawnAsLines_AreCells()
+    {
+        // The 4×4 grid of Grid_PaintedWhiteAndBlankCellsBecomeFields_GreyDoNot with each box as m/l/l/l/h (no "re").
+        var content = new StringBuilder();
+        for (var row = 0; row < 4; row++)
+            for (var col = 0; col < 4; col++)
+            {
+                var n = row * 4 + col;
+                if (n is 5 or 10) continue;
+                var (x, y) = (100 + col * 21, 700 - row * 11);
+                content.Append(FormattableString.Invariant(
+                    $"{(n is < 5 or 6 ? "1" : "0.5")} g {x} {y} m {x + 20} {y} l {x + 20} {y + 10} l {x} {y + 10} l h f\n"));
+            }
+
+        Assert.Equal(8, (await _sut.DetectFieldsAsync(RawPage(content.ToString(), "<< >>"))).Count);
+    }
+
+    [Fact]
+    public async Task Grid_RoundedCornerBoxes_AreCells()
+    {
+        // The same 4×4 grid with every box's corners rounded (one Bézier per corner, radius 2).
+        var content = new StringBuilder();
+        for (var row = 0; row < 4; row++)
+            for (var col = 0; col < 4; col++)
+            {
+                var n = row * 4 + col;
+                if (n is 5 or 10) continue;
+                double x = 100 + col * 21, y = 700 - row * 11, w = 20, h = 10, r = 2, k = 0.5523 * r;
+                content.Append(FormattableString.Invariant(
+                    $"{(n is < 5 or 6 ? "1" : "0.5")} g {x + r} {y} m {x + w - r} {y} l {x + w - r + k} {y} {x + w} {y + r - k} {x + w} {y + r} c ")).Append(FormattableString.Invariant(
+                    $"{x + w} {y + h - r} l {x + w} {y + h - r + k} {x + w - r + k} {y + h} {x + w - r} {y + h} c ")).Append(FormattableString.Invariant(
+                    $"{x + r} {y + h} l {x + r - k} {y + h} {x} {y + h - r + k} {x} {y + h - r} c ")).Append(FormattableString.Invariant(
+                    $"{x} {y + r} l {x} {y + r - k} {x + r - k} {y} {x + r} {y} c h f\n"));
+            }
+
+        Assert.Equal(8, (await _sut.DetectFieldsAsync(RawPage(content.ToString(), "<< >>"))).Count);
+    }
+
+    [Theory]
+    [InlineData("caption", 12)] // a small number in each box's top-left corner: a caption over the entry, the box is blank
+    [InlineData("value", 0)]    // a value in the middle of each box: a data table
+    // A /Rotate 270 page with rotated content: a short value reading left to right near the left of each rendered box,
+    // i.e. near the raw top of each box. Rotated text is never a caption: still a data table.
+    [InlineData("rotated value", 0)]
+    public async Task Grid_TallBoxesWithText_CaptionAtTheTopIsNotData(string text, int expected)
+    {
+        var pdf = Build(g =>
+        {
+            var small = new XFont("Arial", 5);
+            for (var c = 0; c < 4; c++) g.DrawRectangle(XBrushes.LightGray, new XRect(100 + c * 41, 100, 40, 10));
+            for (var r = 0; r < 3; r++)
+                for (var c = 0; c < 4; c++)
+                {
+                    var rect = new XRect(100 + c * 41, 111 + r * 25, 40, 24);
+                    g.DrawRectangle(XBrushes.White, rect);
+                    var n = $"{r * 4 + c + 1}";
+                    if (text == "caption") g.DrawString(n + ".", small, XBrushes.Black, rect.X + 1.5, rect.Y + 5.5);
+                    else if (text == "value") g.DrawString(n, new XFont("Arial", 8), XBrushes.Black, rect.X + 15, rect.Y + 15);
+                    else
+                    {
+                        // Reads downwards in raw space from 2 pt below the box top; the glyphs extend to the right.
+                        var at = new XPoint(rect.X + 18, rect.Y + 2);
+                        var state = g.Save();
+                        g.RotateAtTransform(90, at);
+                        g.DrawString(n, new XFont("Arial", 6), XBrushes.Black, at);
+                        g.Restore(state);
+                    }
+                }
+        }, rotate: text == "rotated value" ? 270 : 0);
+
+        Assert.Equal(expected, (await _sut.DetectFieldsAsync(pdf)).Count);
+    }
+
+    [Fact]
+    public async Task LabelValueTable_WhiteHeaderAndLabels_ValueCellsAreFields()
+    {
+        // Two white columns: a header row ("Voce" | "Valore"), then labels beside empty value cells. 7 of 12 cells hold
+        // text, but the value column is mostly empty: a form, not data.
+        var pdf = Build(g =>
+        {
+            var font = new XFont("Arial", 6);
+            for (var r = 0; r < 6; r++)
+                for (var c = 0; c < 2; c++)
+                {
+                    var rect = new XRect(100 + c * 61, 100 + r * 11, 60, 10);
+                    g.DrawRectangle(XBrushes.White, rect);
+                    var text = r == 0 ? (c == 0 ? "Voce" : "Valore") : c == 0 ? $"Voce {r}" : null;
+                    if (text is not null) g.DrawString(text, font, XBrushes.Black, rect.X + 2, rect.Y + 7);
+                }
+        });
+
+        var specs = await _sut.DetectFieldsAsync(pdf);
+
+        Assert.Equal(5, specs.Count);
+        Assert.All(specs, s => Assert.True(s.Rect.Left > 161 / A4W - 0.001)); // all in the value column
+    }
+
+    /// <summary>
+    /// Shaded-cell table at (<paramref name="x"/>, <paramref name="y"/>) (top-left, PDFsharp space): a CMYK-shaded header
+    /// row with the column titles, then <paramref name="rows"/> rows of 4 white cells (20×10, 1 pt apart), a row label
+    /// left of each row; <paramref name="value"/> gives the text written in a body cell, or null to leave it blank.
+    /// </summary>
+    private static void ShadedTable(XGraphics g, double x, double y, int rows, string prefix, Func<int, int, string?> value)
+    {
+        var font = new XFont("Arial", 6);
+        var header = new XSolidBrush(XColor.FromCmyk(0.2, 0.1, 0, 0.1));
+        for (var c = 0; c < 4; c++)
+        {
+            var rect = new XRect(x + c * 21, y, 20, 10);
+            g.DrawRectangle(header, rect);
+            g.DrawString($"C{c + 1}", font, XBrushes.Black, rect.X + 2, rect.Y + 7);
+        }
+        for (var r = 0; r < rows; r++)
+        {
+            var top = y + (r + 1) * 11;
+            g.DrawString($"{prefix}{r + 1}", font, XBrushes.Black, x - 25, top + 7);
+            for (var c = 0; c < 4; c++)
+            {
+                var rect = new XRect(x + c * 21, top, 20, 10);
+                g.DrawRectangle(XBrushes.White, rect);
+                if (value(r, c) is { } text) g.DrawString(text, font, XBrushes.Black, rect.X + 2, rect.Y + 7);
+            }
+        }
+    }
+
+    /// <summary>Data: every body cell holds a value except two missing ones.</summary>
+    private static string? DataValue(int r, int c) => (r, c) is (1, 2) or (3, 0) ? null : $"{r * 4 + c + 10}";
+
+    [Fact]
+    public async Task DataTable_ShadedCellsHoldingValues_AreNotFields()
+    {
+        // A filled table is data, not a form: neither its valued cells nor its few gaps are fields.
+        Assert.Empty(await _sut.DetectFieldsAsync(Build(g => ShadedTable(g, 100, 100, 5, "R", DataValue))));
+    }
+
+    [Fact]
+    public async Task DataTable_WithAnEmptyColumn_GapsInTheDataColumnsAreNotFields()
+    {
+        // The data table with its last column left empty (e.g. notes): the two gaps in the data columns stay gaps; only
+        // the empty column's cells are offered.
+        var specs = await _sut.DetectFieldsAsync(Build(g => ShadedTable(g, 100, 100, 5, "R", (r, c) => c == 3 ? null : DataValue(r, c))));
+
+        Assert.Equal(5, specs.Count);
+        Assert.All(specs, s => Assert.True(s.Rect.Left > 163 / A4W - 0.001)); // all in the last column
+    }
+
+    [Fact]
+    public async Task BlankFormGrid_ShadedHeaderAndEmptyCells_EveryBodyCellIsAField()
+    {
+        var specs = await _sut.DetectFieldsAsync(Build(g => ShadedTable(g, 100, 100, 5, "R", (_, _) => null)));
+
+        Assert.Equal(20, specs.Count);
+        Assert.Equal(20, specs.Select(s => s.Name).Distinct().Count());
+        Assert.Equal(4, specs.Count(s => s.Name?.StartsWith("R3__", StringComparison.Ordinal) == true));
+    }
+
+    [Fact]
+    public async Task BlankFormGrid_FewCellsAlreadyFilledIn_RemainingCellsAreFields()
+    {
+        // Two of 20 cells hold text (a pre-filled example): the table is still a form; only the empty cells are fields.
+        var specs = await _sut.DetectFieldsAsync(Build(g =>
+            ShadedTable(g, 100, 100, 5, "R", (r, c) => (r, c) is (0, 0) or (0, 1) ? "x" : null)));
+
+        Assert.Equal(18, specs.Count);
+    }
+
+    [Fact]
+    public async Task MixedPage_DataTableIgnored_FormGridUnderlineAndCheckBoxFound()
+    {
+        var pdf = Build(g =>
+        {
+            ShadedTable(g, 100, 100, 5, "D", DataValue);          // data table, y 100..166
+            ShadedTable(g, 100, 200, 3, "F", (_, _) => null);     // blank form grid stacked below, same columns
+            var font = new XFont("Arial", 10);
+            g.DrawString("NOME ____________________________", font, XBrushes.Black, new XPoint(50, 300));
+            g.DrawString("□ Accetto", font, XBrushes.Black, new XPoint(50, 330));
+        });
+
+        var specs = await _sut.DetectFieldsAsync(pdf);
+
+        Assert.Equal(12, specs.Count(s => s.Name?.StartsWith("F", StringComparison.Ordinal) == true && s.Name.Contains("__")));
+        Assert.DoesNotContain(specs, s => s.Name?.StartsWith("D", StringComparison.Ordinal) == true);
+        Assert.Contains(specs, s => s.Name == "NOME" && s.Type == PdfFormFieldType.Text);
+        Assert.Contains(specs, s => s.Type == PdfFormFieldType.CheckBox && s.Name == "chk_Accetto");
+        Assert.Equal(14, specs.Count);
     }
 
     [Theory]
