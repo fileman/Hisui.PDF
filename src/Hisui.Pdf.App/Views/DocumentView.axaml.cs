@@ -68,6 +68,10 @@ public partial class DocumentView : UserControl
         viewModel.PromptSignatureAsync = invisible => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible);
         viewModel.PromptOcrLanguagesAsync = (store, current) => ToolDialogs.PromptOcrLanguagesAsync(Owner, store, current);
         viewModel.PromptBatchAsync = () => ToolDialogs.PromptBatchAsync(Owner);
+        viewModel.PromptProtectAsync = () => SecurityDialogs.PromptProtectAsync(Owner);
+        viewModel.ShowSecurityAsync = summary => SecurityDialogs.ShowSecurityAsync(Owner, summary);
+        viewModel.PromptSanitizeAsync = (report, encrypted) => SecurityDialogs.PromptSanitizeAsync(Owner, report, encrypted);
+        viewModel.ShowSanitizeResultAsync = result => SecurityDialogs.ShowSanitizeResultAsync(Owner, result);
         viewModel.ChooseAsync = (message, choices) => FormDialog.ChooseAsync(Owner, "Hisui PDF", message, choices);
         viewModel.PromptCropAsync = prompt => PageToolDialogs.CropAsync(Owner, prompt);
         viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
@@ -319,6 +323,8 @@ public partial class DocumentView : UserControl
         protectItem.Click += OnProtectClick;
         security.Items.Add(protectItem);
         security.Items.Add(MakeItem(loc["Menu.RemovePassword"], vm.RemovePasswordCommand));
+        security.Items.Add(MakeItem(loc["Menu.SecurityProperties"], vm.ShowSecurityPropertiesCommand));
+        security.Items.Add(MakeItem(loc["Menu.RemoveHidden"], vm.RemoveHiddenInformationCommand));
         security.Items.Add(new Separator());
         security.Items.Add(MakeItem(loc["Menu.SignInvisible"], vm.SignInvisibleCommand));
         security.Items.Add(MakeItem(loc["Menu.VerifySignatures"], vm.VerifySignaturesCommand));
@@ -1208,9 +1214,7 @@ public partial class DocumentView : UserControl
         if (DataContext is not MainViewModel vm) return;
         try
         {
-            var dialog = new PasswordDialog("Password.SetPrompt");
-            if (await dialog.ShowDialog<bool>(Owner) && !string.IsNullOrEmpty(dialog.Password))
-                await vm.ProtectAsync(dialog.Password);
+            await vm.ProtectCommand.ExecuteAsync(null);
         }
         catch (Exception ex)
         {

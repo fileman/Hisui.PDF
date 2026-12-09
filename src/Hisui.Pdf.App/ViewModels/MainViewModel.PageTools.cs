@@ -177,7 +177,7 @@ public partial class MainViewModel
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _) = loaded.Value;
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             if (count == 0) return;
 
@@ -204,7 +204,7 @@ public partial class MainViewModel
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _) = loaded.Value;
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             if (count == 0 || Pages.Count == 0) return;
 

@@ -46,6 +46,27 @@ public class PdfConformanceServiceTests
     }
 
     [Fact]
+    public async Task Converting_LeavesNoEarlierXmpPacketBehind()
+    {
+        // The input's packet (its own document id) must not stay in the file as an object nothing refers to.
+        var input = await new PdfMetadataService().WriteAsync(await DocWithCommentAndFieldAsync(), new Model.PdfMetadata { Author = "Ada" });
+        string earlierId;
+        using (var doc = PdfReader.Open(new MemoryStream(input), PdfDocumentOpenMode.Import))
+        {
+            var xmp = Encoding.UTF8.GetString(((PdfDictionary)((PdfSharp.Pdf.Advanced.PdfReference)doc.Internals.Catalog.Elements["/Metadata"]!).Value).Stream!.UnfilteredValue);
+            earlierId = System.Text.RegularExpressions.Regex.Match(xmp, "<xmpMM:DocumentID>([^<]+)</xmpMM:DocumentID>").Groups[1].Value;
+        }
+        Assert.StartsWith("uuid:", earlierId);
+        Assert.True(RawPdf.Contains(input, earlierId));
+
+        var (converted, remaining) = await _sut.ConvertAsync(input, PdfProfile.PdfA2b, new ConversionOptions());
+
+        Assert.True(remaining.Passes, string.Join("; ", remaining.Issues.Select(i => i.Code + " " + i.Detail)));
+        Assert.False(RawPdf.Contains(converted, earlierId));
+        Assert.True(RawPdf.Contains(converted, "<pdfaid:part>2</pdfaid:part>"));
+    }
+
+    [Fact]
     public async Task PdfUA_FixesLanguageTitleAndTabs_ButReportsMissingTags()
     {
         var pdf = await DocWithCommentAndFieldAsync();

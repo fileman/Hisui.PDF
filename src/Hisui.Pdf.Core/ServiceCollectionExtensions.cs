@@ -39,6 +39,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPdfPageImageExporter, PdfPageImageExporter>();
         services.AddSingleton<IPdfTextExporter, PdfTextExporter>();
         services.AddSingleton<IPdfAttachmentService, PdfAttachmentService>();
+        services.AddSingleton<IPdfSanitizer, PdfSanitizer>();
         return services;
     }
 }

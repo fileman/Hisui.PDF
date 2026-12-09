@@ -52,6 +52,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfPageImageExporter _pageImageExporter;
     private readonly IPdfTextExporter _textExporter;
     private readonly IPdfAttachmentService _attachments;
+    private readonly IPdfSanitizer _sanitizer;
     private readonly IPrintService _print;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
@@ -102,6 +103,7 @@ public partial class MainViewModel : ObservableObject
         IPdfPageImageExporter pageImageExporter,
         IPdfTextExporter textExporter,
         IPdfAttachmentService attachments,
+        IPdfSanitizer sanitizer,
         IPrintService print,
         IWindowService windows,
         ILocalizer localizer,
@@ -139,6 +141,7 @@ public partial class MainViewModel : ObservableObject
         _pageImageExporter = pageImageExporter;
         _textExporter = textExporter;
         _attachments = attachments;
+        _sanitizer = sanitizer;
         _print = print;
         _windows = windows;
         _loc = localizer;
@@ -327,7 +330,7 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, stamp, zone) = loaded.Value;
+            var (bytes, wasEncrypted, stamp, zone, security) = loaded.Value;
 
             await ShowNewDocumentAsync(bytes, () =>
             {
@@ -336,6 +339,7 @@ public partial class MainViewModel : ObservableObject
                 // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
                 // password" only for once-encrypted files.
                 SetOpenedFromEncrypted(wasEncrypted);
+                _openedSecurity = new(path, stamp, security); // what the Security view shows, while the file stays as read
                 // Also with the swap: an open cancelled from here on must not leave the previous file's path (a plain
                 // Save would write this document over it).
                 _currentPath = path; // before Title: the tab tooltip reads it when Title changes
@@ -358,8 +362,9 @@ public partial class MainViewModel : ObservableObject
     /// cancelled from there on, such as its signature check (a save must know about its signatures) and its encrypted
     /// flag.
     /// </summary>
-    /// <param name="zone">The Mark of the Web of the file <paramref name="bytes"/> were read from; null when they were not
-    /// read from a file (made in the app, recovered): unknown.</param>
+    /// <param name="zone">The Mark of the Web of the file <paramref name="bytes"/> were read from (a null
+    /// <see cref="SourceZone.Zone"/>: the file had none), or for a restored recovery copy the zone its entry recorded (the
+    /// original's, merged in later by VerifyOriginal). Null when unknown: made in the app, or a copy that recorded none.</param>
     private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct, SourceZone? zone = null)
     {
         var (count, labels) = await _pageService.ReadPageCountAndLabelsAsync(bytes, ct);
@@ -383,6 +388,7 @@ public partial class MainViewModel : ObservableObject
         ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
         ForgetRecoveryEntry(); // its recovery copy was of the document this tab showed until now; before afterSwap,
                                // which may set the new document's (a restore)
+        _openedSecurity = null; // the previous file's; an open sets the new one's in afterSwap
         afterSwap();
         ReleaseBuffers(superseded);
         // Pages show even when the open is cancelled during the size read: the swap already happened.
@@ -803,7 +809,7 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             _sourceZones[_session.AddSource(bytes, count)] = zone;
@@ -818,9 +824,11 @@ public partial class MainViewModel : ObservableObject
     /// Reads a PDF and, if it is encrypted, prompts (via the view) for a password and decrypts it so any
     /// library can read it. Returns the readable bytes plus whether the file was encrypted and the file's stamp as read,
     /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
-    /// same trip off the UI thread.
+    /// same trip off the UI thread, and its encryption and permission state as on disk (read with the password while it
+    /// is at hand; the password itself goes no further than this method). A file with permissions only (an empty open
+    /// password) is not prompted for and is kept as it is, as before: see <see cref="PdfSecurityInfo"/>.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
         var (bytes, stamp, zone) = await Task.Run(() =>
         {
@@ -828,14 +836,18 @@ public partial class MainViewModel : ObservableObject
             return (b, s, ReadZone(path));
         }, ct);
 
-        var wasEncrypted = await _security.IsEncryptedAsync(bytes, ct); // a full parse: never on the UI thread
+        // A full parse: never on the UI thread. RequiresOpenPassword is what IsEncrypted answered here before.
+        var security = await _security.ReadSecurityInfoAsync(bytes, null, ct);
+        var wasEncrypted = security.RequiresOpenPassword;
         if (wasEncrypted)
         {
             var password = RequestPasswordAsync is null ? null : await RequestPasswordAsync();
             if (password is null) return null;
-            bytes = await _security.DecryptAsync(bytes, password, ct);
+            var encrypted = bytes;
+            bytes = await _security.DecryptAsync(encrypted, password, ct);
+            security = await _security.ReadSecurityInfoAsync(encrypted, password, ct);
         }
-        return (bytes, wasEncrypted, stamp, zone);
+        return (bytes, wasEncrypted, stamp, zone, security);
     }
 
     private void SyncPagesFromSession()

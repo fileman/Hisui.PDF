@@ -964,6 +964,12 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Protect}" />
                                     </StackPanel>
                                 </Button>
+                                <Button Classes="ribbon-small" Command="{Binding RemoveHiddenInformationCommand}" ToolTip.Tip="{loc:Tr Cmd.RemoveHidden.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="M3 4h10 M6 4V2.5h4V4 M4.5 4l.8 9.5h5.4l.8-9.5 M7 6.5v5 M9 6.5v5" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.RemoveHidden}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Classes="ribbon-small" Command="{Binding RedactPatternsCommand}" ToolTip.Tip="{loc:Tr Redact.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="M2 4h12 M2 8h5 M10 7h4v3h-4z M2 12h12" />

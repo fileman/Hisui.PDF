@@ -157,7 +157,7 @@ public sealed class ReplacingFileTests : IDisposable
         // A name of its own beside the target, not a fixed one.
         Assert.NotNull(seen);
         Assert.Equal(_folder.FullName, Path.GetDirectoryName(seen));
-        Assert.Matches(@"^out\.pdf\.[0-9a-f]{32}\.tmp$", Path.GetFileName(seen));
+        Assert.Matches(@"^~[0-9a-f]{32}\.tmp$", Path.GetFileName(seen)); // short, not built from the target's name
 
         ReplacingFile.Write(target, [3]);
         Assert.Equal([3], File.ReadAllBytes(target));
@@ -249,7 +249,7 @@ public sealed class ReplacingFileTests : IDisposable
     public void Naming_ReplacesTheTemporaryName_OrLeadsWithTheTarget()
     {
         const string target = @"C:\docs\out.pdf";
-        const string temp = @"C:\docs\out.pdf.0123456789abcdef0123456789abcdef.tmp";
+        const string temp = @"C:\docs\~0123456789abcdef0123456789abcdef.tmp";
 
         var access = ReplacingFile.Naming(target, temp, new UnauthorizedAccessException($"Access to the path '{temp}' is denied."));
         Assert.IsType<UnauthorizedAccessException>(access);
@@ -259,5 +259,211 @@ public sealed class ReplacingFileTests : IDisposable
         Assert.IsType<IOException>(io);
         Assert.Equal($"{target}: The process cannot access the file because it is being used by another process.", io.Message);
         Assert.NotNull(io.InnerException);
+    }
+
+    [Fact]
+    public void ATargetNameNearTheLengthLimit_IsWritten()
+    {
+        // 250 characters: the old temporary name (<name>.<32 hex>.tmp) went past the 255-character limit of a name.
+        var target = PathOf(new string('n', 246) + ".pdf");
+        File.WriteAllBytes(target, [5]);
+        ReplacingFile.Write(target, [1, 2]);
+        Assert.Equal([1, 2], File.ReadAllBytes(target));
+        File.Delete(target);
+        ReplacingFile.Write(target, [3]); // and where it is not there yet
+        Assert.Equal([3], File.ReadAllBytes(target));
+        Assert.Single(Names());
+    }
+
+    [Fact]
+    public void AnExistingTarget_TakesTheNewZone_KeepsItsAttributes_AndLosesItsOtherStreams()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Zone streams and ReplaceFileW are Windows features.");
+            return;
+        }
+        var target = PathOf("zoned.pdf");
+        File.WriteAllBytes(target, [5]);
+        if (!TryStream(target, "Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/HISUIMARK_URL\r\n")) return;
+        TryStream(target, "Notes", "HISUIMARK_NOTES");
+        TryStream(target, "com.apple.metadata", "HISUIMARK_OTHER");
+        File.SetAttributes(target, FileAttributes.Archive | FileAttributes.NotContentIndexed);
+
+        ReplacingFile.Write(target, [1, 2], temp =>
+        {
+            if (OperatingSystem.IsWindows()) ZoneIdentifier.Write(temp, 1); // always, here: the analyzer can't see the guard above
+        });
+
+        Assert.Equal([1, 2], File.ReadAllBytes(target));
+        Assert.Equal(1, ZoneIdentifier.Read(target)); // the freshly written zone wins over the one the target had
+        Assert.Equal(ZoneIdentifier.Format(1), File.ReadAllText(target + ":Zone.Identifier"));
+        Assert.Equal(["Zone.Identifier"], NamedStreams.Of(target)); // the old file's other streams don't come along
+        Assert.False(File.Exists(target + ":Notes"));
+        Assert.True(File.GetAttributes(target).HasFlag(FileAttributes.NotContentIndexed));
+        Assert.Equal(["zoned.pdf"], Names());
+    }
+
+    [Fact]
+    public void NoZoneWritten_TheTargetsMarkStays_AsItsZoneNumberOnly()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Zone streams and ReplaceFileW are Windows features.");
+            return;
+        }
+        var target = PathOf("marked.pdf");
+        File.WriteAllBytes(target, [5]);
+        if (!TryStream(target, "Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.invalid/r\r\nHostUrl=https://example.invalid/HISUIMARK_URL?sig=1\r\n")) return;
+        TryStream(target, "Notes", "HISUIMARK_NOTES");
+
+        ReplacingFile.Write(target, [3]);
+
+        Assert.Equal([3], File.ReadAllBytes(target));
+        // More restrictive than none, never less; its URLs (a signed link) are gone.
+        Assert.Equal(ZoneIdentifier.Format(3), File.ReadAllText(target + ":Zone.Identifier"));
+        Assert.Equal(["Zone.Identifier"], NamedStreams.Of(target));
+
+        // A file the user made themselves, with no mark: still none after.
+        var own = PathOf("own.pdf");
+        File.WriteAllBytes(own, [5]);
+        TryStream(own, "Notes", "HISUIMARK_NOTES");
+        ReplacingFile.Write(own, [4]);
+        Assert.Empty(NamedStreams.Of(own));
+        Assert.Null(ZoneIdentifier.Read(own));
+    }
+
+    [Fact]
+    public void NamedStreams_AreListed_AlsoPastMaxPath()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Named streams are a Windows feature.");
+            return;
+        }
+        var folder = Directory.CreateDirectory(Path.Combine(_folder.FullName, new string('d', 120), new string('e', 120))).FullName;
+        var path = Path.Combine(folder, new string('f', 60) + ".pdf");
+        Assert.True(path.Length > 260);
+        File.WriteAllBytes(path, [1]);
+        Assert.Empty(NamedStreams.Of(path));
+        if (!TryStream(path, "Notes", "x")) return;
+        Assert.Equal(["Notes"], NamedStreams.Of(path));
+        Assert.Empty(NamedStreams.Of(Path.Combine(folder, "missing.pdf")));
+    }
+
+    [Fact]
+    public void AnExistingTarget_KeepsItsAccessControlList()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Access control lists are replaced through ReplaceFileW on Windows only.");
+            return;
+        }
+        var target = PathOf("acl.pdf");
+        File.WriteAllBytes(target, [5]);
+        var guests = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinGuestsSid, null);
+        var info = new FileInfo(target);
+        var acl = info.GetAccessControl();
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(guests,
+            System.Security.AccessControl.FileSystemRights.ReadAttributes, System.Security.AccessControl.AccessControlType.Allow));
+        info.SetAccessControl(acl);
+
+        ReplacingFile.Write(target, [1]);
+
+        Assert.Equal([1], File.ReadAllBytes(target));
+        var rules = new FileInfo(target).GetAccessControl()
+            .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(System.Security.Principal.SecurityIdentifier))
+            .Cast<System.Security.AccessControl.FileSystemAccessRule>();
+        // The explicit rule the target had is still there: the temporary file's inherited descriptor did not replace it.
+        var kept = false;
+        foreach (var r in rules) kept |= r.IdentityReference == guests && r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow;
+        Assert.True(kept);
+    }
+
+    [Fact]
+    public void AReadOnlyTarget_IsLeftAsItWas_WithAnErrorNamingIt()
+    {
+        var target = PathOf("readonly.pdf");
+        File.WriteAllBytes(target, [5]);
+        File.SetAttributes(target, FileAttributes.ReadOnly);
+        try
+        {
+            var error = Assert.ThrowsAny<Exception>(() => ReplacingFile.Write(target, [1]));
+            Assert.True(error is IOException or UnauthorizedAccessException, error.GetType().Name);
+            Assert.Contains(target, error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(".tmp", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal([5], File.ReadAllBytes(target));
+            Assert.Equal(["readonly.pdf"], Names());
+        }
+        finally { File.SetAttributes(target, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void TheStampTakenBeforeTheReplace_IsTheWrittenFilesStamp()
+    {
+        // Save takes the temporary file's stamp before it takes the name and keeps it only when the file shows it after:
+        // the recovery baseline. A replace must not change the write time or the length.
+        var target = PathOf("stamped.pdf");
+        File.WriteAllBytes(target, [5, 5, 5, 5, 5]);
+        File.SetLastWriteTimeUtc(target, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        FileStamp? written = null;
+
+        ReplacingFile.Write(target, [1, 2], temp => written = FileStamp.TryOf(temp));
+
+        Assert.NotNull(written);
+        Assert.Equal(written, FileStamp.TryOf(target));
+        Assert.Equal(2, written!.Value.Length);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070001))] // invalid function
+    [InlineData(unchecked((int)0x80070032))] // not supported
+    [InlineData(unchecked((int)0x80070057))] // invalid parameter
+    [InlineData(unchecked((int)0x80070498))] // unable to move replacement (the target is gone already)
+    [InlineData(unchecked((int)0x80070499))] // unable to move replacement 2 (the target was renamed away)
+    [InlineData(unchecked((int)0x80070002))] // file not found (the target was deleted since it was seen)
+    public void AReplaceTheVolumeCantDo_FallsBackToAMove(int hresult)
+    {
+        var target = PathOf("fat.pdf");
+        var temp = PathOf("~new.tmp");
+        File.WriteAllBytes(target, [5]);
+        File.WriteAllBytes(temp, [1]);
+
+        ReplacingFile.Replace(target, temp, (_, _) => throw new IOException("no replace here", hresult));
+
+        Assert.Equal([1], File.ReadAllBytes(target));
+        Assert.False(File.Exists(temp));
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070020))] // sharing violation
+    [InlineData(unchecked((int)0x80070497))] // unable to remove replaced
+    [InlineData(unchecked((int)0x80004005))] // not a Win32 error
+    public void AnyOtherReplaceFailure_IsThrown_AndLeavesTheTarget(int hresult)
+    {
+        var target = PathOf("held.pdf");
+        var temp = PathOf("~new.tmp");
+        File.WriteAllBytes(target, [5]);
+        File.WriteAllBytes(temp, [1]);
+
+        var error = Assert.Throws<IOException>(() => ReplacingFile.Replace(target, temp, (_, _) => throw new IOException("busy", hresult)));
+
+        Assert.Equal(hresult, error.HResult);
+        Assert.Equal([5], File.ReadAllBytes(target));
+        Assert.True(File.Exists(temp));
+    }
+
+    private static bool TryStream(string path, string stream, string text)
+    {
+        try
+        {
+            File.WriteAllText(path + ":" + stream, text, new UTF8Encoding(false));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            Assert.Skip($"The temp volume has no alternate data streams: {ex.Message}");
+            return false;
+        }
     }
 }

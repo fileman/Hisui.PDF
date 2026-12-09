@@ -178,25 +178,5 @@ public partial class MainViewModel
         });
     }
 
-    // ── Password protect (encrypt) — view supplies the password ───────────────
-
-    public async Task ProtectAsync(string password)
-    {
-        if (!HasDocument || string.IsNullOrEmpty(password)) return;
-
-        var path = await _dialogs.SavePdfAsync("documento-protetto.pdf");
-        if (path is null) return;
-        if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
-
-        var zone = MostRestrictiveSourceZone();
-        await RunBusyAsync(_loc["Status.Protecting"], async ct =>
-        {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            var options = new PdfEncryptionOptions { UserPassword = password, OwnerPassword = password };
-            var encrypted = await _security.EncryptAsync(current, options, ct);
-            await WriteOutputAsync(path, zone, encrypted, ct);
-            NoteSignatureLoss(lossAccepted);
-            StatusMessage = _loc.Format("Status.Protected", Path.GetFileName(path));
-        });
-    }
+    // Password protection with permissions: see MainViewModel.Security.cs.
 }

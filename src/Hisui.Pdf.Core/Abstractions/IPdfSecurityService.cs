@@ -3,12 +3,14 @@ using Hisui.Pdf.Core.Model;
 namespace Hisui.Pdf.Core.Abstractions;
 
 /// <summary>
-/// AES-256 encryption and decryption of PDF documents (PDF revision 6 / V5).
+/// Encryption, decryption and the security state of PDF documents. Writing always uses AES-256 (security handler V5,
+/// revision 6: what PDFsharp 6.2.4 offers as its strongest; it also reads RC4 40/128-bit and AES-128 files).
 /// Permissions follow Adobe's standard bit flags; see <see cref="PdfEncryptionOptions"/>.
 /// </summary>
 public interface IPdfSecurityService
 {
-    /// <summary>Returns <see langword="true"/> if the PDF byte stream is encrypted.</summary>
+    /// <summary>Returns <see langword="true"/> if the PDF byte stream needs a password to open (a file encrypted with an
+    /// empty open password, permissions only, opens without one and counts as not encrypted here).</summary>
     bool IsEncrypted(byte[] pdf);
 
     /// <summary>
@@ -17,7 +19,10 @@ public interface IPdfSecurityService
     /// </summary>
     Task<bool> IsEncryptedAsync(byte[] pdf, CancellationToken ct = default);
 
-    /// <summary>Encrypts <paramref name="pdf"/> with AES-256 using the supplied options.</summary>
+    /// <summary>
+    /// Encrypts <paramref name="pdf"/> with AES-256 using the supplied options. Throws <see cref="ArgumentException"/>
+    /// (a fixed message, never a password) for options <see cref="PdfEncryptionOptions.Validate"/> refuses.
+    /// </summary>
     Task<byte[]> EncryptAsync(byte[] pdf, PdfEncryptionOptions options, CancellationToken ct = default);
 
     /// <summary>
@@ -26,4 +31,16 @@ public interface IPdfSecurityService
     /// the user password a page-import rebuild is performed (annotations and forms are stripped).
     /// </summary>
     Task<byte[]> DecryptAsync(byte[] pdf, string password, CancellationToken ct = default);
+
+    /// <summary>
+    /// The encryption and permission state <paramref name="pdf"/> (the bytes as on disk, still encrypted) states.
+    /// <see cref="PdfSecurityInfo.RequiresOpenPassword"/> agrees with <see cref="IsEncrypted"/>. When the file needs an
+    /// open password and <paramref name="password"/> is not given, only that much is known; with it, a wrong password
+    /// throws as <see cref="DecryptAsync"/> does. A file that can't be read is described as not known and not encrypted.
+    /// The password is used for this read only and not kept.
+    /// </summary>
+    PdfSecurityInfo ReadSecurityInfo(byte[] pdf, string? password = null);
+
+    /// <summary><see cref="ReadSecurityInfo"/> on the thread pool (a full parse).</summary>
+    Task<PdfSecurityInfo> ReadSecurityInfoAsync(byte[] pdf, string? password = null, CancellationToken ct = default);
 }

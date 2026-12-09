@@ -326,7 +326,9 @@ public partial class MainViewModel
                 _ => "Recovery.OriginalUnreadable",
             };
             if (_closed || !ReferenceEquals(_session, session)) return; // another document meanwhile
-            if (check.State is not (OriginalState.Missing or OriginalState.Unreadable)) // merged, never lowered
+            // Merged, never lowered. Gated on the zone read with the file, not on check.State: a failed encryption check
+            // above turns that into Unreadable after the zone was already read.
+            if (zone is not null)
                 _sourceZones[sourceId] = _sourceZones.TryGetValue(sourceId, out var recorded) ? ZoneIdentifier.MostRestrictive([recorded, zone]) : zone;
 
             // Neither branch if the user already saved it somewhere (Save As) meanwhile: that file is the document's now.

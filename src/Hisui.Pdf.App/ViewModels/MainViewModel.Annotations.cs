@@ -222,6 +222,7 @@ public partial class MainViewModel
         PrintCommand.NotifyCanExecuteChanged();
         ExtractImagesCommand.NotifyCanExecuteChanged();
         RemovePasswordCommand.NotifyCanExecuteChanged();
+        RaiseSecurityCanExecute();
         AddWatermarkCommand.NotifyCanExecuteChanged();
         DetectFormFieldsCommand.NotifyCanExecuteChanged();
         SortTabOrderCommand.NotifyCanExecuteChanged();
