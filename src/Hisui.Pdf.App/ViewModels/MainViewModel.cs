@@ -35,6 +35,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfCommentService _commentService;
     private readonly IPdfNavigationService _navigation;
     private readonly IPdfCompareService _compare;
+    private readonly IPdfVisualComparer _visualComparer;
     private readonly IPdfRedactionService _redaction;
     private readonly IPdfConformanceService _conformance;
     private readonly IPdfSignatureService _signatures;
@@ -86,6 +87,7 @@ public partial class MainViewModel : ObservableObject
         IPdfCommentService commentService,
         IPdfNavigationService navigation,
         IPdfCompareService compare,
+        IPdfVisualComparer visualComparer,
         IPdfRedactionService redaction,
         IPdfConformanceService conformance,
         IPdfSignatureService signatures,
@@ -125,6 +127,7 @@ public partial class MainViewModel : ObservableObject
         _commentService = commentService;
         _navigation = navigation;
         _compare = compare;
+        _visualComparer = visualComparer;
         _redaction = redaction;
         _conformance = conformance;
         _signatures = signatures;

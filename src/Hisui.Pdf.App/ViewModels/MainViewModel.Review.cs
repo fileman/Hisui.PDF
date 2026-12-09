@@ -15,13 +15,11 @@ public partial class MainViewModel
     /// <summary>Set by the view: picks redaction patterns (built-in keys and/or a custom regex); null = cancelled.</summary>
     public Func<Task<IReadOnlyList<Regex>?>>? PromptRedactionPatternsAsync { get; set; }
 
-    /// <summary>Compares the open document with another PDF and marks the differences (navigate with F3 / Shift+F3).</summary>
-    [RelayCommand(CanExecute = nameof(HasDocument))]
-    private async Task CompareAsync()
+    /// <summary>Compares the open document's text with the PDF at <paramref name="path"/> and marks the differences on the
+    /// open document (navigate with F3 / Shift+F3); the "text marks" mode of <see cref="CompareAsync"/>.</summary>
+    private async Task CompareTextAsync(string path)
     {
         if (_session is null) return;
-        var path = await _dialogs.OpenPdfAsync();
-        if (path is null) return;
 
         DocumentComparison? result = null;
         await RunBusyAsync(_loc["Compare.Running"], async ct =>

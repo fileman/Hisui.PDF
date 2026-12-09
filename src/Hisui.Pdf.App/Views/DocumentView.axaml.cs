@@ -65,6 +65,13 @@ public partial class DocumentView : UserControl
         viewModel.PromptLinkAsync = () => NavigationDialogs.PromptLinkAsync(Owner);
         viewModel.PromptHeaderFooterAsync = () => NavigationDialogs.PromptHeaderFooterAsync(Owner);
         viewModel.ShowReportAsync = (title, text) => NavigationDialogs.ShowReportAsync(Owner, title, text);
+        viewModel.PromptCompareAsync = prompt => CompareDialogs.SetupAsync(Owner, prompt);
+        viewModel.ShowVisualComparisonAsync = async model =>
+        {
+            var window = new VisualCompareWindow(model);
+            await window.ShowDialog(Owner);
+            await window.WhenIdleAsync(); // before the compared documents are released
+        };
         viewModel.PromptRedactionPatternsAsync = () => NavigationDialogs.PromptRedactionPatternsAsync(Owner);
         viewModel.PromptProfileAsync = (initial, title, check) => ConformanceDialog.ShowAsync(Owner, initial, title, check);
         viewModel.PromptSignatureAsync = invisible => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible);

@@ -15,6 +15,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<PdfiumRenderer>();
         services.AddSingleton<IPdfRenderer>(sp => sp.GetRequiredService<PdfiumRenderer>());
         services.AddSingleton<IPdfiumDocumentHost>(sp => sp.GetRequiredService<PdfiumRenderer>());
+        services.AddSingleton<IPdfPageBufferRenderer>(sp => sp.GetRequiredService<PdfiumRenderer>());
         services.AddSingleton<IPdfPageService, PdfPageService>();
         services.AddSingleton<IPdfAnnotationService, PdfAnnotationService>();
         services.AddSingleton<IPdfRedactionService, PdfRedactionService>();
@@ -23,6 +24,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IPdfCommentService, PdfCommentService>();
         services.AddSingleton<IPdfNavigationService, PdfNavigationService>();
         services.AddSingleton<IPdfCompareService, PdfCompareService>();
+        services.AddSingleton<IPdfVisualComparer, PdfVisualComparer>();
         services.AddSingleton<IPdfConformanceService, PdfConformanceService>();
         services.AddSingleton<IPdfOfficeExporter, PdfOfficeExporter>();
         services.AddSingleton<IPdfSignatureService>(_ => new PdfSignatureService(new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(30) }));
