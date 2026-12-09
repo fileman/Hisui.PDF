@@ -175,15 +175,18 @@ public partial class MainViewModel
 
         // Taken here, on the UI thread: the page callback below runs on a pool thread.
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.ExportingImages"], async ct =>
         {
             var pdf = await _pageService.BuildFromSessionAsync(session, ct);
+            var outcome = OutputProtection.AsBefore;
             try
             {
                 if (tiff)
                 {
                     var progress = new Progress<int>(done => { if (IsBusy) StatusMessage = _loc.Format("Status.ExportingPage", done, choice.Pages.Count); });
-                    await WriteOutputAsync(target, zone, stream => _pageImageExporter.WriteTiffAsync(pdf, choice.Pages, choice.Dpi, stream, progress, ct), ct);
+                    outcome = await WriteOutputAsync(target, zone, password, OutputKind.NotPdf,
+                        stream => _pageImageExporter.WriteTiffAsync(pdf, choice.Pages, choice.Dpi, stream, progress, ct), ct);
                 }
                 else
                 {
@@ -191,7 +194,7 @@ public partial class MainViewModel
                     var progress = new Progress<int>(done => { if (IsBusy) StatusMessage = _loc.Format("Status.ExportingPage", done, choice.Pages.Count); });
                     await _pageImageExporter.WritePagesAsync(pdf, choice.Pages, choice.Format, choice.Dpi, choice.JpegQuality, async (k, image) =>
                     {
-                        await WriteOutputAsync(files[k], zone, image, ct);
+                        outcome = await WriteOutputAsync(files[k], zone, password, OutputKind.NotPdf, image, ct);
                         ((IProgress<int>)progress).Report(k + 1);
                     }, ct);
                 }
@@ -201,7 +204,7 @@ public partial class MainViewModel
                 StatusMessage = _loc.Format("Export.Images.TooLarge", ex.PageIndex + 1, ex.Dpi);
                 return;
             }
-            StatusMessage = _loc.Format("Status.PagesExported", choice.Pages.Count, target);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.PagesExported", choice.Pages.Count, target), outcome);
         });
     }
 
@@ -346,7 +349,7 @@ public partial class MainViewModel
     /// Saves the selected attachment's content to a file the user names (suggested: the attachment's name reduced to a
     /// safe file name, never a path). Executable types ask for an explicit confirmation first; the file is never opened
     /// or run. The content goes to the chosen file only (through a temporary file beside it), which gets the document's
-    /// Mark of the Web (see <see cref="WriteOutputAsync(string, int?, Func{Stream, Task}, CancellationToken)"/>), so a file out of
+    /// Mark of the Web (see <see cref="WriteOutputAsync(string, int?, OutputPassword, OutputKind, Func{Stream, Task}, CancellationToken)"/>), so a file out of
     /// a downloaded PDF counts as downloaded, also after that PDF was saved or merged into another.
     /// </summary>
     [RelayCommand(CanExecute = nameof(HasSelectedAttachment))]
@@ -368,11 +371,15 @@ public partial class MainViewModel
         catch (Exception ex) { StatusMessage = _loc.Format("Status.Error", ex.Message); return; }
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc.Format("Status.AttachmentExtracting", safeName), async ct =>
         {
             long written = 0;
-            await WriteOutputAsync(path, zone, async stream => written = await _attachments.ExtractAsync(source, row.Attachment, stream, ct), ct);
-            StatusMessage = _loc.Format("Status.AttachmentExtracted", Path.GetFileName(path), AttachmentRow.SizeText(written));
+            // The embedded file as it is, byte for byte (a PDF among them too): not encrypted here.
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Attachment,
+                async stream => written = await _attachments.ExtractAsync(source, row.Attachment, stream, ct), ct);
+            StatusMessage = OutputProtections.Notice(_loc,
+                _loc.Format("Status.AttachmentExtracted", Path.GetFileName(path), AttachmentRow.SizeText(written)), outcome);
         });
     }
 
@@ -402,14 +409,67 @@ public partial class MainViewModel
     /// Writes a file made from the document's content (a PDF, an export, a rendering, an extracted attachment) through
     /// <see cref="WriteReplacingAsync"/>: the temporary file gets the Mark of the Web <paramref name="zone"/> (the
     /// document's <see cref="MostRestrictiveSourceZone"/>, taken by the command on the UI thread before its work started;
-    /// rebuilt: no source URL travels) before it takes the final name, off the UI thread, best-effort. Reads no view-model
-    /// state: callable from a callback on any thread.
+    /// rebuilt: no source URL travels) before it takes the final name, off the UI thread, best-effort. A PDF
+    /// (<paramref name="kind"/> <see cref="OutputKind.Pdf"/>) whose content came from files with one open password
+    /// (<paramref name="password"/>, the document's <see cref="DocumentOutputPassword"/> taken with the zone) is encrypted
+    /// with it in memory first: no unprotected copy reaches the disk, not even the temporary file. The answer says how the
+    /// file was protected, for the status line (<see cref="OutputProtections.Notice"/>). Every file a command writes from
+    /// the document goes through here. Reads no view-model state: callable from a callback on any thread.
     /// </summary>
-    private Task WriteOutputAsync(string path, int? zone, Func<Stream, Task> write, CancellationToken ct) =>
-        WriteReplacingAsync(path, write, ct, temp => MarkFile(temp, zone));
+    private async Task<OutputProtection> WriteOutputAsync(string path, int? zone, OutputPassword password, OutputKind kind,
+        Func<Stream, Task> write, CancellationToken ct)
+    {
+        var outcome = OutputProtections.Of(password, kind);
+        if (outcome != OutputProtection.Protected)
+        {
+            await WriteReplacingAsync(path, write, ct, temp => MarkFile(temp, zone));
+            return outcome;
+        }
+        byte[] plain;
+        using (var buffer = new MemoryStream())
+        {
+            await Task.Run(() => write(buffer), ct);
+            plain = buffer.ToArray();
+        }
+        return await WriteOutputAsync(path, zone, password, kind, plain, ct);
+    }
 
-    private Task WriteOutputAsync(string path, int? zone, byte[] data, CancellationToken ct) =>
-        WriteOutputAsync(path, zone, stream => stream.WriteAsync(data, ct).AsTask(), ct);
+    private async Task<OutputProtection> WriteOutputAsync(string path, int? zone, OutputPassword password, OutputKind kind,
+        byte[] data, CancellationToken ct)
+    {
+        var outcome = OutputProtections.Of(password, kind);
+        if (outcome == OutputProtection.Protected)
+            data = await _security.EncryptWithSourcePasswordAsync(data, password.Password!, ct);
+        await WriteReplacingAsync(path, stream => stream.WriteAsync(data, ct).AsTask(), ct, temp => MarkFile(temp, zone));
+        return outcome;
+    }
+
+    // ── Password of the files written ────────────────────────────────────────
+
+    /// <summary>
+    /// The open password of each file the document's content was read from (opened, added, inserted, replacing pages),
+    /// by source; null for a file that needed none (permissions only included). Sources made in the app (blank pages,
+    /// images, copies of pages) are not in it. Kept while that content is the document's, for the files written from it
+    /// (<see cref="WriteOutputAsync(string, int?, OutputPassword, OutputKind, byte[], CancellationToken)"/>), so the user
+    /// does not type it again. Memory only (never in settings, recovery copies, the recent list, the log or a temporary
+    /// file name); cleared when another document replaces this one (<see cref="ShowNewDocumentAsync"/>) and when the tab
+    /// closes.
+    /// </summary>
+    private readonly Dictionary<int, SourcePassword?> _sourcePasswords = [];
+
+    /// <summary>What the PDFs written from the document are protected with (see <see cref="OutputPassword.Of"/>). UI thread
+    /// only (the table changes there): a command takes it with the zone, before its work starts.</summary>
+    private OutputPassword DocumentOutputPassword() => OutputPassword.Of(DocumentFilePasswords());
+
+    /// <summary>The <see cref="_sourcePasswords"/> that count for what the document is now: a file's password always, also
+    /// once its pages are deleted or its insertion undone (pages copied from it are new sources that keep its content); a
+    /// file without one only while it still has pages (else content that now comes from protected files alone would be
+    /// written unprotected).</summary>
+    private List<SourcePassword?> DocumentFilePasswords()
+    {
+        var withPages = _session is { } session ? session.Pages.Select(p => p.SourceDocumentId).ToHashSet() : [];
+        return _sourcePasswords.Where(e => e.Value is not null || withPages.Contains(e.Key)).Select(e => e.Value).ToList();
+    }
 
     /// <summary>The zone of <paramref name="path"/> (Windows only; blocking I/O). A failure is logged and taken as none:
     /// reading it never fails an open.</summary>

@@ -29,6 +29,22 @@ public sealed record PdfEncryptionOptions
     // Not offered: P bit 10 (text extraction for accessibility). PDFsharp 6.2.4 sets it on every file it encrypts
     // (PdfStandardSecurityHandler.GetCorrectedPermissionsValue ORs it in), and PDF 2.0 deprecates clearing it.
 
+    /// <summary>The record's text (<see cref="object.ToString"/>) without the passwords: whether each is set, and the
+    /// permissions.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("UserPassword = ").Append(UserPassword.Length > 0 ? "(set)" : "(none)")
+            .Append(", OwnerPassword = ").Append(OwnerPassword.Length > 0 ? "(set)" : "(none)")
+            .Append(", PermitPrint = ").Append(PermitPrint)
+            .Append(", PermitFullQualityPrint = ").Append(PermitFullQualityPrint)
+            .Append(", PermitAnnotations = ").Append(PermitAnnotations)
+            .Append(", PermitFormsFill = ").Append(PermitFormsFill)
+            .Append(", PermitExtractContent = ").Append(PermitExtractContent)
+            .Append(", PermitModifyDocument = ").Append(PermitModifyDocument)
+            .Append(", PermitAssembleDocument = ").Append(PermitAssembleDocument);
+        return true;
+    }
+
     /// <summary>True when any permission is withheld.</summary>
     public bool RestrictsAnything =>
         !(PermitPrint && PermitFullQualityPrint && PermitAnnotations && PermitFormsFill && PermitExtractContent && PermitModifyDocument && PermitAssembleDocument);

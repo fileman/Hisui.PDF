@@ -479,12 +479,13 @@ public partial class MainViewModel
         if (path is null) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session, ct);
             var data = await _forms.ExportDataAsync(current, format, ct);
-            await WriteOutputAsync(path, zone, data, ct);
-            StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.NotPdf, data, ct);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Saved", Path.GetFileName(path)), outcome);
         });
     }
 

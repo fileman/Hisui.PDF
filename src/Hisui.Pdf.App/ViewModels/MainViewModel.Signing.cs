@@ -58,15 +58,18 @@ public partial class MainViewModel
 
         var ok = false;
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
+        var outcome = OutputProtection.AsBefore;
         await RunBusyAsync(_loc["Sign.Signing"], async ct =>
         {
             var signed = await _signatures.SignAsync(current, request, ct);
-            await WriteOutputAsync(path, zone, signed, ct); // marked: the signed file is reopened below with this zone
+            // Not encrypted (encrypting would rewrite the bytes the signature covers): the user is told.
+            outcome = await WriteOutputAsync(path, zone, password, OutputKind.PdfUnencrypted, signed, ct); // marked: the signed file is reopened below with this zone
             ok = true;
         });
         if (!ok) return;
         await OpenPathAsync(path); // continue on the signed file: further edits would have to be signed again
-        StatusMessage = _loc.Format("Sign.Done", Path.GetFileName(path));
+        StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Sign.Done", Path.GetFileName(path)), outcome);
     }
 
     /// <summary>Lists the document's signatures with integrity, coverage, certificate trust and time-stamp.</summary>

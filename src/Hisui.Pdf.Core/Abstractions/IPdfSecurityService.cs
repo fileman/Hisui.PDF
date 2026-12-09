@@ -28,9 +28,20 @@ public interface IPdfSecurityService
     Task<byte[]> EncryptAsync(byte[] pdf, PdfEncryptionOptions options, CancellationToken ct = default);
 
     /// <summary>
+    /// Encrypts <paramref name="pdf"/>, a PDF made from the content of a file that needed an open password, with that
+    /// same open password, through <see cref="EncryptAsync"/> (AES-256) and with the permissions the file stated. The
+    /// permissions password is a new random one for every call, known to nobody and never kept: never empty, never the
+    /// open password, never a constant, so the permissions are not lifted by the open password. The password is used for
+    /// this write only and appears in no exception message.
+    /// </summary>
+    Task<byte[]> EncryptWithSourcePasswordAsync(byte[] pdf, SourcePassword password, CancellationToken ct = default);
+
+    /// <summary>
     /// Removes encryption from <paramref name="pdf"/>. Accepts either the owner or the user password.
-    /// When the owner password is provided the document structure is preserved in full; with only
-    /// the user password a page-import rebuild is performed (annotations and forms are stripped).
+    /// When the owner password is provided the document structure is preserved in full (PDFsharp); with only
+    /// the user password PDFium writes the decrypted copy, which keeps it in full too (form fields, annotations, properties,
+    /// bookmarks, attachments); only when PDFium can't, a page-import rebuild is performed (annotations and forms are
+    /// stripped).
     /// A file only PDFium sees as needing a password (see <see cref="IsEncrypted"/>) is decrypted by PDFium, with either
     /// password, and keeps its structure in full. A wrong password throws <see cref="PdfSharp.Pdf.IO.PdfReaderException"/>.
     /// </summary>

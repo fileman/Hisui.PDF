@@ -49,6 +49,9 @@ public partial class MainViewModel
         var differences = new List<PageComparison>();
         var summary = new VisualComparisonSummary();
         var openZone = MostRestrictiveSourceZone(); // UI thread: the table changes there
+        var openFiles = DocumentFilePasswords(); // likewise
+        SourcePassword? olderPassword = null;
+        IReadOnlyList<SourcePassword?> newerFiles = openFiles;
         var newerName = choice.NewerPath is { } newerPath ? Path.GetFileName(newerPath) : SaveAsName;
         var completed = false;
         try
@@ -57,12 +60,12 @@ public partial class MainViewModel
             {
                 var read = await ReadAndDecryptAsync(choice.OlderPath, ct);
                 if (read is null) { StatusMessage = _loc["Compare.PasswordMissing"]; return; }
-                (older, olderZone) = (read.Value.Bytes, read.Value.Zone);
+                (older, olderZone, olderPassword) = (read.Value.Bytes, read.Value.Zone, read.Value.Password);
                 if (choice.NewerPath is { } path)
                 {
                     read = await ReadAndDecryptAsync(path, ct);
                     if (read is null) { StatusMessage = _loc["Compare.PasswordMissing"]; return; }
-                    (newer, newerZone) = (read.Value.Bytes, read.Value.Zone);
+                    (newer, newerZone, newerFiles) = (read.Value.Bytes, read.Value.Zone, [read.Value.Password]);
                 }
                 else
                 {
@@ -97,10 +100,12 @@ public partial class MainViewModel
                 : _loc.Format("Compare.Found", summary.Differences);
             if (ShowVisualComparisonAsync is null) return;
 
-            // A report carries what its inputs came with: the most restrictive Mark of the Web of both.
+            // A report carries what its inputs came with: the most restrictive Mark of the Web of both, and the open password
+            // of both when it is one (held by the comparison window until it closes; see OutputPassword.Of otherwise).
             var zone = ZoneIdentifier.MostRestrictive([olderZone, newerZone]);
+            var password = OutputPassword.Of([olderPassword, .. newerFiles]);
             var view = new VisualComparisonViewModel(_visualComparer, _loc, older, newer, Path.GetFileName(choice.OlderPath), newerName,
-                summary, differences, (path, write, ct) => WriteOutputAsync(path, zone, write, ct));
+                summary, differences, (path, write, ct) => WriteOutputAsync(path, zone, password, OutputKind.Pdf, write, ct));
             await ShowVisualComparisonAsync(view);
         }
         finally

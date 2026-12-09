@@ -177,7 +177,7 @@ public partial class MainViewModel
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone, _, _, _) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _, _, _, password) = loaded.Value;
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             if (count == 0) return;
 
@@ -187,7 +187,9 @@ public partial class MainViewModel
 
             var pages = Enumerable.Range(choice.FirstFilePage, choice.LastFilePage - choice.FirstFilePage + 1).ToList();
             var at = Math.Clamp(choice.InsertBefore, 0, session.Pages.Count);
-            _sourceZones[session.InsertSource(bytes, count, at, pages)] = zone;
+            var sourceId = session.InsertSource(bytes, count, at, pages);
+            _sourceZones[sourceId] = zone;
+            _sourcePasswords[sourceId] = password;
             if (wasEncrypted) SetOpenedFromEncrypted(true); // as for a merged encrypted file: enables "remove password"
             await ShowInsertedPagesAsync(Enumerable.Range(at, pages.Count).ToList(), ct);
         });
@@ -204,7 +206,7 @@ public partial class MainViewModel
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone, _, _, _) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _, _, _, password) = loaded.Value;
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             if (count == 0 || Pages.Count == 0) return;
 
@@ -214,7 +216,9 @@ public partial class MainViewModel
             if (choice is null || !ReferenceEquals(_session, session) || choice.To >= session.Pages.Count) return;
 
             var pages = Enumerable.Range(choice.FirstFilePage, choice.LastFilePage - choice.FirstFilePage + 1).ToList();
-            _sourceZones[session.ReplacePages(choice.From, choice.To - choice.From + 1, bytes, count, pages)] = zone;
+            var sourceId = session.ReplacePages(choice.From, choice.To - choice.From + 1, bytes, count, pages);
+            _sourceZones[sourceId] = zone;
+            _sourcePasswords[sourceId] = password;
             if (wasEncrypted) SetOpenedFromEncrypted(true);
             await ShowInsertedPagesAsync(Enumerable.Range(choice.From, pages.Count).ToList(), ct);
             StatusMessage = _loc.Format("Status.PagesReplaced", choice.To - choice.From + 1, pages.Count);

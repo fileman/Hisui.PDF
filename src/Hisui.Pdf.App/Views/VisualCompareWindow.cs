@@ -298,8 +298,7 @@ internal sealed class VisualCompareWindow : Window
         var progress = new Progress<int>(done => { if (_saveCts is not null) _status.Text = loc.Format("Compare.Report.Saving", done, total); });
         try
         {
-            await Track(_model.SaveReportAsync(path, progress, cts.Token));
-            _status.Text = loc.Format("Compare.Report.Saved", System.IO.Path.GetFileName(path));
+            _status.Text = await Track(_model.SaveReportAsync(path, progress, cts.Token));
         }
         catch (OperationCanceledException)
         {

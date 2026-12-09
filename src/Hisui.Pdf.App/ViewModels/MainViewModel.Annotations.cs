@@ -539,13 +539,14 @@ public partial class MainViewModel
                 if (path is null) return;
                 using var png = new MemoryStream();
                 bitmap.Save(png, new PngBitmapEncoderOptions()); // the bitmap stays on the UI thread
-                try { await WriteOutputAsync(path, MostRestrictiveSourceZone(), png.ToArray(), CancellationToken.None); }
+                OutputProtection outcome;
+                try { outcome = await WriteOutputAsync(path, MostRestrictiveSourceZone(), DocumentOutputPassword(), OutputKind.NotPdf, png.ToArray(), CancellationToken.None); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     StatusMessage = _loc.Format("Status.Error", ex.Message);
                     return;
                 }
-                StatusMessage = _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h);
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h), outcome);
             }
         }
     }

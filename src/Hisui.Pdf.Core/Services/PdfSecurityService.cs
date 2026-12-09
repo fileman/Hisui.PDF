@@ -61,6 +61,37 @@ internal sealed class PdfSecurityService : IPdfSecurityService
         }, ct);
     }
 
+    public Task<byte[]> EncryptWithSourcePasswordAsync(byte[] pdf, SourcePassword password, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        ArgumentNullException.ThrowIfNull(password);
+        var permissions = password.Permissions;
+        var options = new PdfEncryptionOptions
+        {
+            UserPassword = password.OpenPassword,
+            OwnerPassword = RandomOwnerPassword(password.OpenPassword),
+            PermitPrint = permissions.HasFlag(PdfPermissions.Print),
+            PermitFullQualityPrint = permissions.HasFlag(PdfPermissions.HighQualityPrint),
+            PermitAnnotations = permissions.HasFlag(PdfPermissions.Annotate),
+            PermitFormsFill = permissions.HasFlag(PdfPermissions.FillForms),
+            PermitExtractContent = permissions.HasFlag(PdfPermissions.Copy),
+            PermitModifyDocument = permissions.HasFlag(PdfPermissions.Modify),
+            PermitAssembleDocument = permissions.HasFlag(PdfPermissions.Assemble),
+        };
+        return EncryptAsync(pdf, options, ct);
+    }
+
+    /// <summary>256 random bits as text (43 characters, well within revision 6's 127 UTF-8 bytes): a permissions password
+    /// nobody knows, different from <paramref name="openPassword"/>.</summary>
+    internal static string RandomOwnerPassword(string openPassword)
+    {
+        while (true)
+        {
+            var owner = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=');
+            if (!string.Equals(owner, openPassword, StringComparison.Ordinal)) return owner;
+        }
+    }
+
     public PdfSecurityInfo ReadSecurityInfo(byte[] pdf, string? password = null)
     {
         ArgumentNullException.ThrowIfNull(pdf);
@@ -236,7 +267,20 @@ internal sealed class PdfSecurityService : IPdfSecurityService
             }
             catch (PdfSharp.Pdf.IO.PdfReaderException)
             {
-                // User password only: open for reading and rebuild as a fresh unencrypted document.
+                // The open (user) password only: PDFsharp opens the file for reading but not for changes. PDFium decrypts
+                // it with that password and keeps everything (form fields and values, annotations, properties and XMP,
+                // bookmarks, attachments), as for the other producers' files above: a file written with a permissions
+                // password nobody knows (Protect with restrictions, the PDFs written from a password-protected document)
+                // opens whole. A wrong password is refused by PDFium too (null) and throws below, as before.
+                byte[]? whole = null;
+                try { whole = DecryptWithPdfium(pdf, password); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // PDFium can't write it, or PDFsharp can't read its copy: the page rebuild below, as before.
+                }
+                if (whole is not null) return whole;
+
+                // Not through PDFium: open for reading and rebuild as a fresh unencrypted document (pages only).
                 using var s = new MemoryStream(pdf, writable: false);
                 using var src = PdfReader.Open(s, password, PdfDocumentOpenMode.Import);
                 using var dst = new PdfSharp.Pdf.PdfDocument();
@@ -302,9 +346,38 @@ internal sealed class PdfSecurityService : IPdfSecurityService
         if (PdfiumRenderer.SaveWithoutSecurity(pdf, password) is not { } plain) return null;
         using var input = new MemoryStream(plain, writable: false);
         using var rebuilt = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
+        // PDFium writes a PDF 2.0 file (every file PDFsharp encrypts with AES-256) as "%PDF-1.0": the file's own version
+        // stays, never lowered.
+        KeepVersion(rebuilt, HeaderVersion(pdf));
         using var output = new MemoryStream();
         rebuilt.SaveStamped(output);
         return output.ToArray();
+    }
+
+    /// <summary>PDF versions there are (1.2 to 1.7, 2.0; PDFsharp 6.2.4's Version setter takes 12 to 20 and throws an
+    /// ArgumentException on anything else, 18 and 19 included although no such version exists).</summary>
+    private static bool IsKnownVersion(int version) => version is >= 12 and <= 17 or 20;
+
+    /// <summary>Gives <paramref name="doc"/> the version <paramref name="fileVersion"/> (the original file's header) when it
+    /// is a known one above the document's own; otherwise, or if PDFsharp refuses it, the document stays as it is: a header
+    /// that can't be kept never fails a decrypt.</summary>
+    internal static void KeepVersion(PdfDocument doc, int? fileVersion)
+    {
+        if (fileVersion is not { } version || !IsKnownVersion(version) || version <= doc.Version) return;
+        try { doc.Version = version; }
+        catch (ArgumentException) { /* left as PDFium wrote it */ }
+    }
+
+    /// <summary>The version the header "%PDF-x.y" in the first kilobyte of <paramref name="pdf"/> states, as PDFsharp counts
+    /// it (x * 10 + y), whatever its value; null when there is none or it is not of that form.</summary>
+    internal static int? HeaderVersion(byte[] pdf)
+    {
+        var span = pdf.AsSpan(0, Math.Min(pdf.Length, 1024));
+        var at = span.IndexOf("%PDF-"u8);
+        if (at < 0 || at + 8 > span.Length) return null;
+        var (major, dot, minor) = (span[at + 5], span[at + 6], span[at + 7]);
+        if (major is < (byte)'1' or > (byte)'9' || dot != (byte)'.' || minor is < (byte)'0' or > (byte)'9') return null;
+        return (major - '0') * 10 + (minor - '0');
     }
 
     /// <summary>Whether PDFsharp asks for a password to open <paramref name="pdf"/> (it stops right after the trailer, when

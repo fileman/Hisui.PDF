@@ -208,6 +208,7 @@ public partial class MainViewModel : ObservableObject
         _pageSizes.Clear();
         _pageGeometry.Clear();
         ClearPageDataCaches();
+        _sourcePasswords.Clear(); // a write still running took what it needs when it started
         ReleaseBuffers(buffers);
     }
 
@@ -337,7 +338,7 @@ public partial class MainViewModel : ObservableObject
             var loaded = await ReadAndDecryptAsync(path, ct);
             StartupMarks.Mark("open.read");
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes) = loaded.Value;
+            var (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes, password) = loaded.Value;
             var decrypted = wasEncrypted || restrictionsRemoved;
 
             await ShowNewDocumentAsync(bytes, () =>
@@ -352,6 +353,7 @@ public partial class MainViewModel : ObservableObject
                 // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
                 // password" only for once-encrypted files.
                 SetOpenedFromEncrypted(wasEncrypted);
+                _sourcePasswords[_firstSourceId] = password; // the PDFs written from it get the same open password
                 _openedSecurity = new(path, stamp, security, restrictionsRemoved); // what the Security view shows, while the file stays as read
                 // Also with the swap: an open cancelled from here on must not leave the previous file's path (a plain
                 // Save would write this document over it).
@@ -392,6 +394,7 @@ public partial class MainViewModel : ObservableObject
         var sourceId = _session.AddSource(bytes, count);
         _session.SetInitialPageLabels(sourceId, labels); // the file's own: no edit, and a save keeps its /PageLabels
         _sourceZones.Clear(); // the previous document's sources
+        _sourcePasswords.Clear(); // likewise: their files' open passwords go with them
         _firstSourceId = sourceId;
         if (zone is { } z) _sourceZones[sourceId] = z.Zone;
         _savedVersion = _session.Version;
@@ -627,12 +630,13 @@ public partial class MainViewModel : ObservableObject
         if (path is null) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Extracting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var extracted = await _pageService.ExtractPagesAsync(current, indices, ct);
-            await WriteOutputAsync(path, zone, extracted, ct);
-            StatusMessage = _loc.Format("Status.PageExtracted", Path.GetFileName(path));
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, extracted, ct);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.PageExtracted", Path.GetFileName(path)), outcome);
         });
     }
 
@@ -645,18 +649,20 @@ public partial class MainViewModel : ObservableObject
         if (folder is null) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Splitting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var chunks = await _pageService.SplitEveryAsync(current, 1, ct);
+            var outcome = OutputProtection.AsBefore;
             for (var i = 0; i < chunks.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var file = Path.Combine(folder, $"pagina-{i + 1:D3}.pdf");
                 var bytes = chunks[i];
-                await WriteOutputAsync(file, zone, bytes, ct);
+                outcome = await WriteOutputAsync(file, zone, password, OutputKind.Pdf, bytes, ct);
             }
-            StatusMessage = _loc.Format("Status.Split", chunks.Count, folder);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome);
         });
     }
 
@@ -670,6 +676,7 @@ public partial class MainViewModel : ObservableObject
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Ocr"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -685,9 +692,9 @@ public partial class MainViewModel : ObservableObject
             try
             {
                 var searchable = await _ocr.MakeSearchableAsync(current, CurrentOcrOptions(), ct);
-                await WriteOutputAsync(path, zone, searchable, ct);
+                var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, searchable, ct);
                 NoteSignatureLoss(lossAccepted);
-                StatusMessage = _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path));
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path)), outcome);
             }
             catch (OcrUnavailableException ex)
             {
@@ -707,11 +714,16 @@ public partial class MainViewModel : ObservableObject
     {
         if (!HasDocument) return;
 
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Printing"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            // A temporary copy for the system's print handler, written unencrypted: a viewer would ask for the password
+            // again, and the lp fallback can't print an encrypted file at all.
             var launched = await _print.PrintViaShellAsync(current, ct);
-            StatusMessage = _loc[launched ? "Status.PrintSent" : "Status.PrintFailed"];
+            StatusMessage = launched
+                ? OutputProtections.Notice(_loc, _loc["Status.PrintSent"], OutputProtections.Of(password, OutputKind.PdfUnencrypted))
+                : _loc["Status.PrintFailed"];
         });
     }
 
@@ -755,6 +767,7 @@ public partial class MainViewModel : ObservableObject
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Compressing"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -764,19 +777,19 @@ public partial class MainViewModel : ObservableObject
             // save the original bytes and say so plainly instead of writing an identical-or-larger copy.
             var gained = compressed.Length < current.Length;
             var output = gained ? compressed : current;
-            await WriteOutputAsync(path, zone, output, ct);
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, output, ct);
             NoteSignatureLoss(lossAccepted);
 
             if (gained)
             {
                 var percent = (int)Math.Round(100.0 * compressed.Length / current.Length);
-                StatusMessage = _loc.Format("Status.Compressed",
-                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent);
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Compressed",
+                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent), outcome);
             }
             else
             {
-                StatusMessage = _loc.Format("Status.CompressedNoGain",
-                    Path.GetFileName(path), FormatSize(current.Length));
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.CompressedNoGain",
+                    Path.GetFileName(path), FormatSize(current.Length)), outcome);
             }
         });
     }
@@ -835,10 +848,12 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone, _, _, _) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _, _, _, password) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
-            _sourceZones[_session.AddSource(bytes, count)] = zone;
+            var sourceId = _session.AddSource(bytes, count);
+            _sourceZones[sourceId] = zone;
+            _sourcePasswords[sourceId] = password;
             if (wasEncrypted) SetOpenedFromEncrypted(true); // a merged encrypted source enables "remove password"
             await LoadPageSizesAsync(ct);
             SyncPagesFromSession();
@@ -851,13 +866,15 @@ public partial class MainViewModel : ObservableObject
     /// library can read it. Returns the readable bytes plus whether the file was encrypted and the file's stamp as read,
     /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
     /// same trip off the UI thread, and its encryption and permission state as on disk (read with the password while it
-    /// is at hand; the password itself goes no further than this method). A file with permissions only (an empty open
+    /// is at hand). A file with permissions only (an empty open
     /// password) is not prompted for and is kept as it is (see <see cref="PdfSecurityInfo"/>), unless PDFsharp would read
     /// it still encrypted (its /Encrypt written as another producer writes it): then the bytes are PDFium's decrypted copy,
     /// without the file's restrictions (<c>RestrictionsRemoved</c>), so edits and saves keep its pages. Last, the bytes
-    /// as read (the same array when nothing was decrypted): what the file's signatures cover.
+    /// as read (the same array when nothing was decrypted): what the file's signatures cover. And the open password as
+    /// typed, with the permissions the file states (null when it needed none): for the PDFs written from its content
+    /// (<see cref="_sourcePasswords"/>); a caller that writes none drops it.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security, bool RestrictionsRemoved, byte[] FileBytes)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security, bool RestrictionsRemoved, byte[] FileBytes, SourcePassword? Password)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
         var (bytes, stamp, zone) = await Task.Run(() =>
         {
@@ -869,6 +886,7 @@ public partial class MainViewModel : ObservableObject
         var fileBytes = bytes;
         var security = await _security.ReadSecurityInfoAsync(bytes, null, ct);
         var wasEncrypted = security.RequiresOpenPassword;
+        SourcePassword? sourcePassword = null;
         if (wasEncrypted)
         {
             var password = RequestPasswordAsync is null ? null : await RequestPasswordAsync();
@@ -876,11 +894,13 @@ public partial class MainViewModel : ObservableObject
             var encrypted = bytes;
             bytes = await _security.DecryptAsync(encrypted, password, ct);
             security = await _security.ReadSecurityInfoAsync(encrypted, password, ct);
+            // Accepted (a wrong one threw above). Permissions not readable: all granted, as Protect writes by default.
+            if (password.Length > 0) sourcePassword = new SourcePassword(password, security.Permissions);
         }
         var restrictionsRemoved = false;
         if (!wasEncrypted && await _security.DecryptPermissionsOnlyAsync(bytes, ct) is { } readable)
             (bytes, restrictionsRemoved) = (readable, true);
-        return (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes);
+        return (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes, sourcePassword);
     }
 
     private void SyncPagesFromSession()

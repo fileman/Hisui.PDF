@@ -21,11 +21,11 @@ public sealed class VisualComparisonViewModel
     private readonly byte[] _older;
     private readonly byte[] _newer;
     private readonly VisualComparisonSummary _summary;
-    private readonly Func<string, Func<Stream, Task>, CancellationToken, Task> _writeOutput;
+    private readonly Func<string, Func<Stream, Task>, CancellationToken, Task<OutputProtection>> _writeOutput;
 
     public VisualComparisonViewModel(IPdfVisualComparer comparer, ILocalizer localizer, byte[] older, byte[] newer, string olderName,
         string newerName, VisualComparisonSummary summary, IReadOnlyList<PageComparison> differences,
-        Func<string, Func<Stream, Task>, CancellationToken, Task> writeOutput)
+        Func<string, Func<Stream, Task>, CancellationToken, Task<OutputProtection>> writeOutput)
     {
         _comparer = comparer;
         _loc = localizer;
@@ -137,12 +137,14 @@ public sealed class VisualComparisonViewModel
     }
 
     /// <summary>Writes the PDF report to <paramref name="path"/> (through a temporary file, with the inputs' Mark of the
-    /// Web); <paramref name="progress"/> gets the number of difference pages done.</summary>
-    public Task SaveReportAsync(string path, IProgress<int> progress, CancellationToken ct)
+    /// Web, and their open password when they had one); <paramref name="progress"/> gets the number of difference pages
+    /// done. The answer is the status line for the saved report, saying how it is protected.</summary>
+    public async Task<string> SaveReportAsync(string path, IProgress<int> progress, CancellationToken ct)
     {
         var text = new VisualCompareReportText(
             Title, SummaryLines, OlderLabel, NewerLabel, NotInOlder, NotInNewer, _loc["Compare.Report.More"], Caption, Details);
-        return _writeOutput(path, stream => _comparer.WriteReportAsync(_older, _newer, Differences, text, stream, progress, ct), ct);
+        var outcome = await _writeOutput(path, stream => _comparer.WriteReportAsync(_older, _newer, Differences, text, stream, progress, ct), ct);
+        return OutputProtections.Notice(_loc, _loc.Format("Compare.Report.Saved", Path.GetFileName(path)), outcome);
     }
 
     /// <summary>Difference pages a report shows (the rest are only listed).</summary>

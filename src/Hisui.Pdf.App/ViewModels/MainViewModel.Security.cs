@@ -62,7 +62,7 @@ public partial class MainViewModel
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var encrypted = await _security.EncryptAsync(current, options, ct);
-            await WriteOutputAsync(path, zone, encrypted, ct);
+            await WriteOutputAsync(path, zone, OutputPassword.None, OutputKind.PdfAsChosen, encrypted, ct); // the passwords just chosen
             NoteSignatureLoss(lossAccepted);
             StatusMessage = _loc.Format("Status.Protected", Path.GetFileName(path));
         });
@@ -119,6 +119,7 @@ public partial class MainViewModel
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
         var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         SanitizeResult? result = null;
         await RunBusyAsync(_loc["Status.Sanitizing"], async ct =>
         {
@@ -131,10 +132,11 @@ public partial class MainViewModel
                 StatusMessage = RefusalText(ex.Reason); // nothing written
                 return;
             }
-            await WriteOutputAsync(path, zone, sanitized.Pdf, ct);
+            // Not encrypted (as before): the user is told.
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.PdfUnencrypted, sanitized.Pdf, ct);
             NoteSignatureLoss(lossAccepted);
             result = sanitized; // only once written
-            StatusMessage = _loc.Format("Status.Sanitized", Path.GetFileName(path));
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Sanitized", Path.GetFileName(path)), outcome);
         });
         if (result is not null && ShowSanitizeResultAsync is not null) await ShowSanitizeResultAsync(result);
     }
