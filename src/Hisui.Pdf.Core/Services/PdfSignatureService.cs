@@ -358,38 +358,48 @@ internal sealed class PdfSignatureService : IPdfSignatureService
 
     // ── verification ─────────────────────────────────────────────────────────
 
-    public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default)
+    public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null)
     {
         ArgumentNullException.ThrowIfNull(pdf);
-        return Task.Run(() => Verify(pdf, downloadCertificates: true, ct), ct);
+        return Task.Run(() => Verify(pdf, signedFile ?? pdf, downloadCertificates: true, ct), ct);
     }
 
-    public async Task<SignatureSummary?> SummarizeAsync(byte[] pdf, CancellationToken ct = default)
+    public async Task<SignatureSummary?> SummarizeAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         return await Task.Run(() =>
         {
             // A signature's /ByteRange must sit uncompressed in the file (the ranges are file offsets around its
             // /Contents), so a file without the key has no signature to check: skip the full parse.
-            if (pdf.AsSpan().IndexOf("/ByteRange"u8) < 0) return null;
+            if (!HasByteRange(pdf) && (signedFile is null || !HasByteRange(signedFile))) return null;
             // Offline: the certificates come from the document, so fetching their issuers (AIA) would let any file
             // make the app contact a server of its choosing just by being opened.
-            return SignatureSummary.From(Verify(pdf, downloadCertificates: false, ct));
+            return SignatureSummary.From(Verify(pdf, signedFile ?? pdf, downloadCertificates: false, ct));
         }, ct);
     }
 
-    private static IReadOnlyList<SignatureInfo> Verify(byte[] pdf, bool downloadCertificates, CancellationToken ct)
+    private static bool HasByteRange(byte[] pdf) => pdf.AsSpan().IndexOf("/ByteRange"u8) >= 0;
+
+    /// <summary>The signatures <paramref name="structure"/> lists, each checked against the bytes of
+    /// <paramref name="signed"/> (the same array, or the encrypted file <paramref name="structure"/> was decrypted
+    /// from).</summary>
+    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct)
     {
         var result = new List<SignatureInfo>();
-        using var stream = new MemoryStream(pdf, writable: false);
-        using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
-        if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
-        foreach (var (name, field) in SignatureFields(fields, ""))
+        using (var stream = new MemoryStream(structure, writable: false))
+        using (var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import))
         {
-            ct.ThrowIfCancellationRequested();
-            if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
-            result.Add(Check(pdf, name, sig, downloadCertificates));
+            if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is { } fields)
+                foreach (var (name, field) in SignatureFields(fields, ""))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
+                    result.Add(Check(signed, name, sig, downloadCertificates));
+                }
         }
+        // "No signatures" must not be said of a file that has some only because its decrypted copy lost them.
+        if (result.Count == 0 && !ReferenceEquals(structure, signed) && HasByteRange(signed))
+            throw new InvalidDataException("The signatures of the encrypted file could not be read from its decrypted copy.");
         return result;
     }
 

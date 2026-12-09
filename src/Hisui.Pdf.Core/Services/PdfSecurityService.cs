@@ -221,14 +221,7 @@ internal sealed class PdfSecurityService : IPdfSecurityService
             // the result as it writes a decrypt with the permissions password. Unreferenced objects (PDFium copies the old
             // cross-reference stream, /Encrypt dictionary included, as one) are dropped by that save.
             if (PdfiumRenderer.CheckPassword(pdf, null) == PdfiumRenderer.PasswordCheck.PasswordRefused && !PdfSharpAsksForPassword(pdf))
-            {
-                var plain = PdfiumRenderer.SaveWithoutSecurity(pdf, password) ?? throw new PdfReaderException(InvalidPassword);
-                using var input = new MemoryStream(plain, writable: false);
-                using var rebuilt = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
-                using var output = new MemoryStream();
-                rebuilt.SaveStamped(output);
-                return output.ToArray();
-            }
+                return DecryptWithPdfium(pdf, password) ?? throw new PdfReaderException(InvalidPassword);
 
             // Try Modify mode (requires owner password) for a full-fidelity decrypt.
             // Fall back to Import+rebuild if only the user password is available.
@@ -254,6 +247,64 @@ internal sealed class PdfSecurityService : IPdfSecurityService
                 return ms.ToArray();
             }
         }, ct);
+    }
+
+    public Task<byte[]?> DecryptPermissionsOnlyAsync(byte[] pdf, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        // Decided by what the two engines do with the file, not by who wrote it. Most files stop at the first check (one
+        // PDFium open, a few milliseconds): not encrypted, or needing a password (the prompt's case, see ReadSecurityInfo).
+        return Task.Run(() =>
+        {
+            if (!PdfiumRenderer.IsEncryptedWithEmptyOpenPassword(pdf) || PdfSharpDecryptsWithoutPassword(pdf)) return null;
+            try
+            {
+                return DecryptWithPdfium(pdf, "");
+            }
+            catch (Exception)
+            {
+                // PDFium can't write it, or PDFsharp can't read the copy either: the file is used as it is, as before (it
+                // shows; edits fail or are wrong as they were).
+                return null;
+            }
+        }, ct);
+    }
+
+    /// <summary>Whether PDFsharp reads <paramref name="pdf"/>, which PDFium opens without a password, decrypted. PDFsharp
+    /// 6.2.4 applies the trailer's /Encrypt only when it is an indirect reference (PdfReader.Open), and then keeps that
+    /// object as its security handler: a handler that is no indirect object is a dictionary written in the trailer (or
+    /// cross-reference stream) itself, which it did not apply; one without /Filter is the empty handler PDFsharp makes
+    /// when its trailer has no /Encrypt at all. A file it can't parse (MuPDF's encrypted object streams)
+    /// is not read either. One it asks a password for is left to that path.</summary>
+    private static bool PdfSharpDecryptsWithoutPassword(byte[] pdf)
+    {
+        try
+        {
+            using var stream = new MemoryStream(pdf, writable: false);
+            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import, args => args.Abort = true);
+            if (doc is null) return true;
+            // With no /Encrypt in the trailer PDFsharp's getter makes a new, empty (indirect) handler: no /Filter, and
+            // nothing decrypted (PDFium found the encryption elsewhere).
+            var handler = doc.SecurityHandler;
+            return handler.IsIndirect && handler.Elements.ContainsKey("/Filter");
+        }
+        catch
+        {
+            return false; // not readable through PDFsharp as it is
+        }
+    }
+
+    /// <summary>PDFium's decrypted copy of <paramref name="pdf"/> (opened with <paramref name="password"/>, the open or the
+    /// permissions password), written again by PDFsharp: the save drops the unreferenced objects PDFium copies, among them
+    /// the old cross-reference stream with its /Encrypt dictionary. Null when PDFium refuses the password.</summary>
+    private static byte[]? DecryptWithPdfium(byte[] pdf, string password)
+    {
+        if (PdfiumRenderer.SaveWithoutSecurity(pdf, password) is not { } plain) return null;
+        using var input = new MemoryStream(plain, writable: false);
+        using var rebuilt = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
+        using var output = new MemoryStream();
+        rebuilt.SaveStamped(output);
+        return output.ToArray();
     }
 
     /// <summary>Whether PDFsharp asks for a password to open <paramref name="pdf"/> (it stops right after the trailer, when

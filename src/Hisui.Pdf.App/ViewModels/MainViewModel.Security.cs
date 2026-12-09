@@ -9,8 +9,10 @@ namespace Hisui.Pdf.App.ViewModels;
 /// state as on disk (null when the document was not opened from a file: made in the app, or restored), and whether the
 /// working copy is a decrypted one. <paramref name="FileChanged"/>: the document's file (<paramref name="FileName"/>)
 /// is no longer the file as opened (saved under another name, or written since), so its state is not described
-/// (<paramref name="Info"/> null).</summary>
-public sealed record SecuritySummary(string? FileName, PdfSecurityInfo? Info, bool WorkingCopyDecrypted, bool FileChanged = false);
+/// (<paramref name="Info"/> null). <paramref name="RestrictionsRemoved"/>: a file with permissions only that the working
+/// copy is a decrypted copy of (PDFsharp would not read it decrypted), so even an unchanged save has no restrictions.</summary>
+public sealed record SecuritySummary(string? FileName, PdfSecurityInfo? Info, bool WorkingCopyDecrypted, bool FileChanged = false,
+    bool RestrictionsRemoved = false);
 
 /// <summary>
 /// Document security: protect with separate open and permissions passwords (AES-256), the read-only Security view, and
@@ -34,8 +36,9 @@ public partial class MainViewModel
     /// <summary>Set by the view: shows what a removal did and what the output, inspected again, still has.</summary>
     public Func<SanitizeResult, Task>? ShowSanitizeResultAsync { get; set; }
 
-    /// <summary>The file this tab opened, as read: its path, its stamp, and its encryption and permission state.</summary>
-    private sealed record OpenedFileSecurity(string Path, FileStamp Stamp, PdfSecurityInfo Info);
+    /// <summary>The file this tab opened, as read: its path, its stamp, and its encryption and permission state; whether
+    /// the document is a decrypted copy of a file with permissions only.</summary>
+    private sealed record OpenedFileSecurity(string Path, FileStamp Stamp, PdfSecurityInfo Info, bool RestrictionsRemoved);
 
     /// <summary>The file this tab opened and its security as read; null when it was not opened from a file. Set with the
     /// document swap.</summary>
@@ -82,7 +85,7 @@ public partial class MainViewModel
         var unchanged = SamePath(_currentPath, opened.Path) && await Task.Run(() => FileStamp.TryOf(opened.Path)) == opened.Stamp;
         if (!ReferenceEquals(_openedSecurity, opened)) return; // another document came in meanwhile
         await ShowSecurityAsync(unchanged
-            ? new SecuritySummary(Path.GetFileName(opened.Path), opened.Info, _openedFromEncrypted)
+            ? new SecuritySummary(Path.GetFileName(opened.Path), opened.Info, _openedFromEncrypted, RestrictionsRemoved: opened.RestrictionsRemoved)
             : new SecuritySummary(DocumentName, null, _openedFromEncrypted, FileChanged: true));
     }
 

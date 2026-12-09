@@ -75,12 +75,18 @@ public partial class MainViewModel
     {
         if (_session is null) return;
         IReadOnlyList<SignatureInfo>? infos = null;
+        var notChecked = false;
         await RunBusyAsync(_loc["Sign.Verifying"], async ct =>
         {
-            // Verify the file as opened: rebuilding would rewrite it and break every signature.
-            var bytes = _session.UnchangedSingleSource() ?? await _pageService.BuildFromSessionAsync(_session, ct);
-            infos = await _signatures.VerifyAsync(bytes, ct);
+            // Verify the file as opened: rebuilding would rewrite it and break every signature. A decrypted copy, as
+            // opened, is checked against the encrypted file it came from (the bytes the signatures cover).
+            var unchanged = _session.UnchangedSingleSource();
+            var bytes = unchanged ?? await _pageService.BuildFromSessionAsync(_session, ct);
+            var file = SignedFileOf(unchanged);
+            try { infos = await _signatures.VerifyAsync(bytes, ct, file); }
+            catch (InvalidDataException) when (file is not null) { notChecked = true; } // the copy lost the signature fields
         });
+        if (notChecked) { StatusMessage = _loc["Sign.NotCheckedDecrypted"]; return; }
         if (infos is null) return;
         if (infos.Count == 0) { StatusMessage = _loc["Sign.None"]; return; }
 
@@ -105,9 +111,19 @@ public partial class MainViewModel
     // ── Signature bar: shown above the page when the document carries signatures ──
 
     /// <summary>Outcome of the last background check: the bytes it checked (kept only when they hold, or may hold,
-    /// signatures), the summary (null = no signatures), whether the check failed, and whether the bytes were a
-    /// decrypted copy (not the ones signed).</summary>
-    private sealed record SignatureCheck(byte[]? Bytes, SignatureSummary? Summary, bool Failed, bool Decrypted);
+    /// signatures), the summary (null = no signatures), whether the check failed, whether the bytes were a decrypted
+    /// copy (not the ones signed), and whether the signatures were then checked against the encrypted file as read.</summary>
+    private sealed record SignatureCheck(byte[]? Bytes, SignatureSummary? Summary, bool Failed, bool Decrypted, bool FileChecked = false);
+
+    /// <summary>The open document's bytes when they are a decrypted copy (open password, or permission restrictions
+    /// PDFsharp would not apply), with the file as read they were decrypted from: what their signatures cover. Memory
+    /// only, never written; dropped with the document and once it is saved.</summary>
+    private (byte[] Copy, byte[] File)? _decryptedFrom;
+
+    /// <summary>The encrypted file <paramref name="bytes"/> (the document unchanged) is a decrypted copy of; null when
+    /// they are not such a copy.</summary>
+    private byte[]? SignedFileOf(byte[]? bytes) =>
+        bytes is not null && _decryptedFrom is { } d && ReferenceEquals(d.Copy, bytes) ? d.File : null;
 
     private SignatureCheck? _signatureCheck;
     private Task? _signatureCheckTask;
@@ -128,11 +144,12 @@ public partial class MainViewModel
         RaiseSignatureBarChanged();
     }
 
-    /// <summary>Starts checking the signatures of <paramref name="bytes"/> (the file just opened or saved) in the background.</summary>
-    private void CheckSignatures(byte[] bytes, bool decrypted)
+    /// <summary>Starts checking the signatures of <paramref name="bytes"/> (the file just opened or saved) in the
+    /// background; a decrypted copy's against <paramref name="signedFile"/>, the encrypted file as read.</summary>
+    private void CheckSignatures(byte[] bytes, bool decrypted, byte[]? signedFile = null)
     {
         if (_closed) return;
-        _signatureCheckTask = CheckSignaturesAsync(bytes, decrypted);
+        _signatureCheckTask = CheckSignaturesAsync(bytes, decrypted, signedFile);
     }
 
     /// <summary>
@@ -140,7 +157,7 @@ public partial class MainViewModel
     /// closing the tab cancels it, and a result for a document this tab no longer shows is dropped. A failure shows as
     /// "could not be checked" and is logged. Never throws.
     /// </summary>
-    private async Task CheckSignaturesAsync(byte[] bytes, bool decrypted)
+    private async Task CheckSignaturesAsync(byte[] bytes, bool decrypted, byte[]? signedFile = null)
     {
         _signatureCts?.Cancel();
         var cts = _signatureCts = new CancellationTokenSource();
@@ -151,8 +168,8 @@ public partial class MainViewModel
         SignatureCheck check;
         try
         {
-            var summary = await _signatures.SummarizeAsync(bytes, cts.Token);
-            check = new SignatureCheck(summary is null ? null : bytes, summary, Failed: false, decrypted);
+            var summary = await _signatures.SummarizeAsync(bytes, cts.Token, signedFile);
+            check = new SignatureCheck(summary is null ? null : bytes, summary, Failed: false, decrypted, FileChecked: signedFile is not null);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -170,8 +187,11 @@ public partial class MainViewModel
 
     /// <summary>True when the document would be written as exactly the bytes that were checked (one source as is, not a
     /// decrypted copy): then their signatures survive a save.</summary>
-    private bool IsCheckedFileAsIs(SignatureCheck check) =>
-        !check.Decrypted && check.Bytes is not null && ReferenceEquals(_session?.UnchangedSingleSource(), check.Bytes);
+    private bool IsCheckedFileAsIs(SignatureCheck check) => !check.Decrypted && ShowsCheckedBytes(check);
+
+    /// <summary>True while the document is still the bytes that were checked (one source as is).</summary>
+    private bool ShowsCheckedBytes(SignatureCheck check) =>
+        check.Bytes is not null && ReferenceEquals(_session?.UnchangedSingleSource(), check.Bytes);
 
     /// <summary>What the bar reports (null: hidden), and whether the document was edited here since that check.</summary>
     private (SignatureState State, bool EditedHere)? SignatureBarState
@@ -181,9 +201,10 @@ public partial class MainViewModel
             if (_signatureBarDismissed || _session is null || _signatureCheck is not { } check) return null;
             if (check.Failed) return (SignatureState.Unknown, false);
             if (check.Summary is not { } summary) return null;
-            if (check.Decrypted) return (SignatureState.Unknown, false);
-            // Edited in this window: the document is no longer the checked file, so its signatures don't cover it.
-            if (!IsCheckedFileAsIs(check) && summary.State is SignatureState.Valid or SignatureState.CertificateNotTrusted)
+            if (check.Decrypted && !check.FileChecked) return (SignatureState.Unknown, false);
+            // Edited in this window: the document is no longer the checked file, so its signatures don't cover it. (A
+            // decrypted copy checked against its file shows that file's verdict while unchanged; a save still asks.)
+            if (!ShowsCheckedBytes(check) && summary.State is SignatureState.Valid or SignatureState.CertificateNotTrusted)
                 return (SignatureState.Modified, true);
             return (summary.State, false);
         }
@@ -258,7 +279,7 @@ public partial class MainViewModel
             var summary = check.Summary!;
             var signer = string.IsNullOrWhiteSpace(summary.FirstSignerName) ? _loc["Sign.Bar.UnknownSigner"] : summary.FirstSignerName;
             var who = summary.Count == 1 ? _loc.Format("Sign.Bar.One", signer) : _loc.Format("Sign.Bar.Many", summary.Count, signer);
-            var what = check.Decrypted ? _loc["Sign.Bar.Encrypted"]
+            var what = check.Decrypted && !check.FileChecked ? _loc["Sign.Bar.Encrypted"]
                 : bar.EditedHere ? _loc["Sign.Bar.EditedHere"]
                 : bar.State switch
                 {

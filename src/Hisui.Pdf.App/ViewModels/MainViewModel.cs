@@ -337,16 +337,22 @@ public partial class MainViewModel : ObservableObject
             var loaded = await ReadAndDecryptAsync(path, ct);
             StartupMarks.Mark("open.read");
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, stamp, zone, security) = loaded.Value;
+            var (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes) = loaded.Value;
+            var decrypted = wasEncrypted || restrictionsRemoved;
 
             await ShowNewDocumentAsync(bytes, () =>
             {
-                CheckSignatures(bytes, decrypted: wasEncrypted); // a decrypted copy is not the bytes that were signed
+                // A decrypted copy is not the bytes that were signed: its signatures are checked against the file as read
+                // (kept in memory for that, while the document is that copy unchanged), and a save asks before losing them.
+                if (decrypted) _decryptedFrom = (bytes, fileBytes);
+                CheckSignatures(bytes, decrypted, decrypted ? fileBytes : null);
+                // Save goes to Save As: never write the unrestricted copy over the restricted file unasked.
+                _restrictionsRemoved = restrictionsRemoved;
                 // With the swap, not after the awaits below: an open cancelled or failing from here on must not leave
                 // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
                 // password" only for once-encrypted files.
                 SetOpenedFromEncrypted(wasEncrypted);
-                _openedSecurity = new(path, stamp, security); // what the Security view shows, while the file stays as read
+                _openedSecurity = new(path, stamp, security, restrictionsRemoved); // what the Security view shows, while the file stays as read
                 // Also with the swap: an open cancelled from here on must not leave the previous file's path (a plain
                 // Save would write this document over it).
                 _currentPath = path; // before Title: the tab tooltip reads it when Title changes
@@ -360,6 +366,8 @@ public partial class MainViewModel : ObservableObject
             // Show the first page right away; thumbnails fill in behind it.
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
+            // Once, on open: the file on disk keeps its restrictions, what is saved from here has none.
+            if (restrictionsRemoved) StatusMessage = _loc["Status.OpenedWithoutRestrictions"];
         });
         if (!IsDocumentLoaded) StartupMarks.PageAbandoned(); // failed or cancelled: no startup page line to wait for
     }
@@ -398,6 +406,8 @@ public partial class MainViewModel : ObservableObject
         ForgetRecoveryEntry(); // its recovery copy was of the document this tab showed until now; before afterSwap,
                                // which may set the new document's (a restore)
         _openedSecurity = null; // the previous file's; an open sets the new one's in afterSwap
+        _decryptedFrom = null; // likewise
+        _restrictionsRemoved = false;
         afterSwap();
         ReleaseBuffers(superseded);
         // Pages show even when the open is cancelled during the size read: the swap already happened.
@@ -441,16 +451,21 @@ public partial class MainViewModel : ObservableObject
     /// <summary>Path of the file the document was opened from or last saved to; null for a new/merged document.</summary>
     private string? _currentPath;
 
+    /// <summary>The document is PDFium's decrypted copy of a file with permission restrictions, not saved yet: Save asks
+    /// for a name (see <see cref="SaveAsync"/>).</summary>
+    private bool _restrictionsRemoved;
+
     /// <summary>Full path of the open file (null for a new/merged document).</summary>
     public string? CurrentPath => _currentPath;
 
     /// <summary>Saves over the current file. Falls back to Save As when there is no file yet, or when the
-    /// original was password-protected (overwriting it would silently strip the protection).</summary>
+    /// original was password-protected or had permission restrictions the working copy no longer has (overwriting it
+    /// would silently strip the protection).</summary>
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private async Task SaveAsync()
     {
         if (!HasDocument) return;
-        if (_currentPath is null || _openedFromEncrypted)
+        if (_currentPath is null || _openedFromEncrypted || _restrictionsRemoved)
         {
             await SaveAsAsync();
             return;
@@ -502,6 +517,8 @@ public partial class MainViewModel : ObservableObject
             DeleteRecoveryEntry(); // saved: nothing left to recover
             _signatureBarDismissed = false; // a new file on disk: its signatures are worth showing again
             NoteSignatureLoss(lossAccepted); // written: don't ask again for this document
+            _decryptedFrom = null; // the file is now these bytes: the encrypted one read at open no longer counts
+            _restrictionsRemoved = false; // the file written is unrestricted already: Save may write over it
             CheckSignatures(bytes, decrypted: false); // describe the signatures of the file as written
             OnPropertyChanged(nameof(HasUnsavedChanges));
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
@@ -818,7 +835,7 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted, _, zone, _) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _, _, _) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
             _sourceZones[_session.AddSource(bytes, count)] = zone;
@@ -835,9 +852,12 @@ public partial class MainViewModel : ObservableObject
     /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
     /// same trip off the UI thread, and its encryption and permission state as on disk (read with the password while it
     /// is at hand; the password itself goes no further than this method). A file with permissions only (an empty open
-    /// password) is not prompted for and is kept as it is, as before: see <see cref="PdfSecurityInfo"/>.
+    /// password) is not prompted for and is kept as it is (see <see cref="PdfSecurityInfo"/>), unless PDFsharp would read
+    /// it still encrypted (its /Encrypt written as another producer writes it): then the bytes are PDFium's decrypted copy,
+    /// without the file's restrictions (<c>RestrictionsRemoved</c>), so edits and saves keep its pages. Last, the bytes
+    /// as read (the same array when nothing was decrypted): what the file's signatures cover.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security, bool RestrictionsRemoved, byte[] FileBytes)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
         var (bytes, stamp, zone) = await Task.Run(() =>
         {
@@ -846,6 +866,7 @@ public partial class MainViewModel : ObservableObject
         }, ct);
 
         // A full parse: never on the UI thread. RequiresOpenPassword is what IsEncrypted answered here before.
+        var fileBytes = bytes;
         var security = await _security.ReadSecurityInfoAsync(bytes, null, ct);
         var wasEncrypted = security.RequiresOpenPassword;
         if (wasEncrypted)
@@ -856,7 +877,10 @@ public partial class MainViewModel : ObservableObject
             bytes = await _security.DecryptAsync(encrypted, password, ct);
             security = await _security.ReadSecurityInfoAsync(encrypted, password, ct);
         }
-        return (bytes, wasEncrypted, stamp, zone, security);
+        var restrictionsRemoved = false;
+        if (!wasEncrypted && await _security.DecryptPermissionsOnlyAsync(bytes, ct) is { } readable)
+            (bytes, restrictionsRemoved) = (readable, true);
+        return (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes);
     }
 
     private void SyncPagesFromSession()

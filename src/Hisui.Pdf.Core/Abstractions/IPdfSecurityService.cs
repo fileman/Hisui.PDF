@@ -37,6 +37,17 @@ public interface IPdfSecurityService
     Task<byte[]> DecryptAsync(byte[] pdf, string password, CancellationToken ct = default);
 
     /// <summary>
+    /// For a file encrypted with an empty open password (permissions only, opened without a prompt) whose encryption
+    /// PDFsharp does not apply, a decrypted copy every service can read and edit; null for any other file (not encrypted,
+    /// needing an open password, encrypted as PDFsharp reads it, or unreadable), to be used as it is. PDFsharp 6.2.4
+    /// applies /Encrypt only as an indirect reference; other writers (MuPDF) put the dictionary in the trailer itself,
+    /// and PDFsharp then reads the still-encrypted strings and streams as plain ones, so any edit writes blank pages.
+    /// The copy is PDFium's (see <see cref="DecryptAsync"/>): no encryption, so none of the file's restrictions; signatures
+    /// in it no longer match their bytes. The file's own state stays what <see cref="ReadSecurityInfo"/> reads from it.
+    /// </summary>
+    Task<byte[]?> DecryptPermissionsOnlyAsync(byte[] pdf, CancellationToken ct = default);
+
+    /// <summary>
     /// The encryption and permission state <paramref name="pdf"/> (the bytes as on disk, still encrypted) states.
     /// <see cref="PdfSecurityInfo.RequiresOpenPassword"/> agrees with <see cref="IsEncrypted"/>. When the file needs an
     /// open password and <paramref name="password"/> is not given, only that much is known; with it, a wrong password

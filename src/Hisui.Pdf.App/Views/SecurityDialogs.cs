@@ -119,10 +119,13 @@ internal static class SecurityDialogs
         if (!info.Known && !info.IsEncrypted)
         {
             dialog.AddText(loc["Security.Unknown"]);
+            // PDFium found encryption PDFsharp can't read (object streams): the working copy is still a decrypted one.
+            if (summary.RestrictionsRemoved) dialog.AddText(loc["Security.RestrictionsRemoved"], hint: true);
         }
         else if (!info.IsEncrypted)
         {
             dialog.AddText(loc["Security.NotEncrypted"]);
+            if (summary.RestrictionsRemoved) dialog.AddText(loc["Security.RestrictionsRemoved"], hint: true);
         }
         else
         {
@@ -148,7 +151,8 @@ internal static class SecurityDialogs
                 if (info.RawPermissions is { } p) dialog.AddText($"/P {unchecked((int)p)}", hint: true);
             }
             dialog.AddText(loc["Security.Advisory"], hint: true);
-            dialog.AddText(loc[summary.WorkingCopyDecrypted ? "Security.Decrypted" : "Security.RestrictedKept"], hint: true);
+            dialog.AddText(loc[summary.WorkingCopyDecrypted ? "Security.Decrypted"
+                : summary.RestrictionsRemoved ? "Security.RestrictionsRemoved" : "Security.RestrictedKept"], hint: true);
         }
         await dialog.ShowAsync(owner, "OK", showCancel: false);
     }

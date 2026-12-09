@@ -67,6 +67,10 @@ internal static partial class PdfiumNative
     [LibraryImport(Lib)]
     public static partial nuint FPDF_GetLastError();
 
+    /// <summary>Revision of the document's standard security handler; -1 when it is not encrypted.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDF_GetSecurityHandlerRevision(IntPtr document);
+
     [LibraryImport(Lib)]
     public static partial IntPtr FPDF_LoadPage(IntPtr document, int pageIndex);
 

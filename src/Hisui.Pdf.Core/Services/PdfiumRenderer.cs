@@ -15,7 +15,7 @@ namespace Hisui.Pdf.Core.Services;
 /// PDFium is not thread-safe, so every native call in the process runs under <see cref="Gate"/>.
 /// Rendering is CPU-bound and runs on the thread pool to keep the UI thread free. Other Core services (text
 /// extraction) reach PDFium only through <see cref="WithDocument{T}"/>, which holds the same gate, or the one-off
-/// <see cref="CheckPassword"/> and <see cref="SaveWithoutSecurity"/> (document security). Nothing else in Core
+/// <see cref="CheckPassword"/>, <see cref="IsEncryptedWithEmptyOpenPassword"/> and <see cref="SaveWithoutSecurity"/> (document security). Nothing else in Core
 /// may call PDFium (or PDFtoImage, which wraps the same library) outside this class.
 /// </remarks>
 internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPageBufferRenderer, IDisposable
@@ -198,6 +198,19 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
         return WithOneOffDocument(pdf, password,
             static _ => PasswordCheck.Opens,
             static error => error == PdfiumNative.ErrPassword ? PasswordCheck.PasswordRefused : PasswordCheck.Failed);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="pdf"/> is encrypted and PDFium opens it without a password (the empty open password: a file
+    /// with permissions only). False when it is not encrypted, needs a password or can't be read. A one-off open, as
+    /// <see cref="CheckPassword"/>.
+    /// </summary>
+    internal static bool IsEncryptedWithEmptyOpenPassword(byte[] pdf)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        return WithOneOffDocument(pdf, null,
+            static document => PdfiumNative.FPDF_GetSecurityHandlerRevision(document) != -1,
+            static _ => false);
     }
 
     /// <summary>
