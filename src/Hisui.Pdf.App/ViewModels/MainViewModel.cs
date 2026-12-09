@@ -109,6 +109,7 @@ public partial class MainViewModel : ObservableObject
         ILocalizer localizer,
         Microsoft.Extensions.Logging.ILogger<MainViewModel> log)
     {
+        StartupMarks.Mark("vm.ctor"); // its services are built
         _pageService = pageService;
         _renderer = renderer;
         _dialogs = dialogs;
@@ -168,6 +169,7 @@ public partial class MainViewModel : ObservableObject
         Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); OnPagesChangedForSpreads(); };
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
+        StartupMarks.Mark("vm.end");
     }
 
     private readonly System.ComponentModel.PropertyChangedEventHandler _onLanguageChanged;
@@ -326,9 +328,11 @@ public partial class MainViewModel : ObservableObject
 
     private async Task OpenPathCoreAsync(string path)
     {
+        StartupMarks.Mark("open");
         await RunBusyAsync(_loc["Status.Opening"], async ct =>
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
+            StartupMarks.Mark("open.read");
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
             var (bytes, wasEncrypted, stamp, zone, security) = loaded.Value;
 
@@ -346,6 +350,7 @@ public partial class MainViewModel : ObservableObject
                 _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
                 Title = $"Hisui PDF — {Path.GetFileName(path)}";
             }, ct, new SourceZone(zone));
+            StartupMarks.Mark("open.shown");
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
@@ -353,6 +358,7 @@ public partial class MainViewModel : ObservableObject
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
         });
+        if (!IsDocumentLoaded) StartupMarks.PageAbandoned(); // failed or cancelled: no startup page line to wait for
     }
 
     /// <summary>

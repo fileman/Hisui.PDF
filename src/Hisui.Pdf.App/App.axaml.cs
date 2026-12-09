@@ -73,12 +73,32 @@ public partial class App : Application
             Theming.ThemeManager.Apply(settings.Settings.Theme);
 
             var tSettings = Program.Startup.ElapsedMilliseconds;
+            StartupMarks.Mark("settings");
             var window = _host.Services.GetRequiredService<MainWindow>();
             var tWindow = Program.Startup.ElapsedMilliseconds;
+            StartupMarks.Mark("window");
             var startupLog = _host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
             window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 startupLog.LogInformation("Startup: framework {Framework} ms, host {Host} ms, settings {Settings} ms, window {Window} ms, first frame {Shown} ms",
                     tFramework, tHost, tSettings, tWindow, Program.Startup.ElapsedMilliseconds), Avalonia.Threading.DispatcherPriority.Background);
+            // The line above is posted at Background priority, so it also counts work queued behind the first frame.
+            // The marks time the steps in between and the frame actually drawn ("frame": its composition batch
+            // rendered); with a file on the command line a second line times its first page ("page").
+            // A file to open is any argument but a "--convert docx|txt|png" pair, as MainWindow.OpenArgs reads them
+            // (a missing or failing one ends the marks: StartupMarks.PageAbandoned).
+            var startArgs = desktop.Args ?? [];
+            for (var i = 0; i < startArgs.Length; i++)
+            {
+                if (startArgs[i] == "--convert" && i + 1 < startArgs.Length && startArgs[i + 1] is "docx" or "txt" or "png") i++;
+                else StartupMarks.ExpectPage = true;
+            }
+            StartupMarks.Log = line => startupLog.LogInformation("{Marks}", line);
+            window.Opened += (_, _) =>
+            {
+                StartupMarks.Mark("opened");
+                window.RequestAnimationFrame(_ => StartupMarks.Mark("tick")); // first render pass starts on the UI thread
+                StartupMarks.MarkWhenRendered("frame", window, StartupMarks.FrameRendered);
+            };
             desktop.MainWindow = window;
             desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnLastWindowClose; // windows are peers; exit with the last one
 
@@ -105,6 +125,7 @@ public partial class App : Application
                 target.OpenArgs(args);
             });
 
+            StartupMarks.Mark("show"); // the lifetime shows MainWindow right after this method returns
             desktop.Exit += async (_, _) =>
             {
                 (settings as SettingsService)?.Flush(); // settings are written in the background: finish before exiting

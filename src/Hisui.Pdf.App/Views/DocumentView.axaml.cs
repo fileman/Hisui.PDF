@@ -34,7 +34,9 @@ public partial class DocumentView : UserControl
     public DocumentView(MainViewModel viewModel, ISignatureService signatures, IPrintService print, IPdfRenderer renderer,
         IUpdateService updates, ISettingsService settings)
     {
+        StartupMarks.Mark("dv.ctor"); // its view model and services are built
         InitializeComponent();
+        StartupMarks.Mark("dv.xaml");
         DataContext = viewModel;
         _signatures = signatures;
         _print = print;
@@ -126,6 +128,7 @@ public partial class DocumentView : UserControl
                     Avalonia.Threading.Dispatcher.UIThread.Post(ScrollToSelectedPage, Avalonia.Threading.DispatcherPriority.Loaded);
                     break;
                 case nameof(MainViewModel.PreviewImage): // a cache invalidation re-rendered the page: refresh the stack too
+                    if (viewModel.PreviewImage is not null && StartupMarks.IsActive) MarkFirstPage();
                     QueueContinuousUpdate(select: false);
                     viewModel.RefreshSpreadPreviews();
                     break;
@@ -137,13 +140,26 @@ public partial class DocumentView : UserControl
         ApplyPanelLayout();
 
         // The recent list is shared by every tab and window: re-read it whenever this tab comes into view.
-        AttachedToVisualTree += (_, _) => viewModel.RefreshRecentFiles();
+        AttachedToVisualTree += (_, _) =>
+        {
+            StartupMarks.Mark("dv.attached");
+            viewModel.RefreshRecentFiles();
+        };
 
         // Wire annotation canvas pointer events after layout is complete.
         Loaded += OnLoaded;
+        StartupMarks.Mark("dv.end");
     }
 
     private Window Owner => (Window)TopLevel.GetTopLevel(this)!;
+
+    // Startup with a file: when its first page is drawn, log how long each step took (see StartupMarks).
+    private void MarkFirstPage()
+    {
+        if (Program.Startup.ElapsedMilliseconds > 60_000) { StartupMarks.Stop(); return; } // the startup file never opened
+        StartupMarks.Mark("page.image");
+        StartupMarks.MarkWhenRendered("page", this, StartupMarks.PageRendered);
+    }
 
     // Item height: 130 thumbnail + 6 gap + ~16 label + 10 padding + 4 selection border.
     private const double ThumbItemHeight = 166;
@@ -177,6 +193,10 @@ public partial class DocumentView : UserControl
         }
         cols[0].Width = new GridLength(chrome ? 56 : 0);
         cols[1].Width = new GridLength(chrome && vm.IsToolPanelOpen ? 220 : 0);
+        // Built on first open. A Control child (not templated content) is kept when the view is detached and re-attached
+        // (tab switch, split pane, other window); its DataContext is inherited from the view.
+        if (vm.IsToolPanelOpen)
+            ToolPanelHost.Child ??= ((Avalonia.Controls.Templates.IDataTemplate)ToolPanelHost.Resources["ToolPanelTemplate"]!).Build(vm);
         cols[2].MinWidth = thumbs ? 200 : 0;
         cols[2].Width = new GridLength(thumbs ? thumbWidth : 0);
         cols[3].Width = new GridLength(thumbs ? 5 : 0);
@@ -192,6 +212,7 @@ public partial class DocumentView : UserControl
         // Loaded fires again each time the tab is re-attached; wire up only once.
         if (_wired) return;
         _wired = true;
+        StartupMarks.Mark("dv.loaded");
 
         // Push the preview image's size to the VM so it can place search highlights in pixel space.
         if (this.FindControl<Image>("PreviewImageControl") is { } preview)

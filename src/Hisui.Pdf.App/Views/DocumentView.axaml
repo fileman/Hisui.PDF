@@ -370,7 +370,12 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource RibbonSubtleTextBrush}" />
-            <Setter Property="FontFeatures" Value="+tnum" />
+            <!-- "+tnum" written out: parsing the string builds a compiled Regex (~20 ms of startup, see FontFeature.Parse). -->
+            <Setter Property="FontFeatures">
+                <FontFeatureCollection>
+                    <FontFeature Tag="tnum" Value="1" />
+                </FontFeatureCollection>
+            </Setter>
         </Style>
         <Style Selector="Border.floating TextBox">
             <Setter Property="Height" Value="30" />
@@ -806,6 +811,12 @@
                             <Binding Path="ShowChrome" />
                         </MultiBinding>
                     </Border.IsVisible>
+                    <!-- Built the first time the panel opens (DocumentView.ApplyPanelLayout sets the child once, a plain control
+                         that stays when the view moves between tabs, panes and windows): hidden at start, it was a large
+                         share of the view's construction and styling before the first frame. -->
+                    <Decorator x:Name="ToolPanelHost">
+                        <Decorator.Resources>
+                            <DataTemplate x:Key="ToolPanelTemplate" x:DataType="vm:MainViewModel">
                     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                         <Panel Margin="10,6,10,12">
 
@@ -1556,6 +1567,9 @@
 
                         </Panel>
                     </ScrollViewer>
+                            </DataTemplate>
+                        </Decorator.Resources>
+                    </Decorator>
                 </Border>
 
                 <!-- Thumbnail panel -->

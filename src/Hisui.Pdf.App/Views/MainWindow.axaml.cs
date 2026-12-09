@@ -48,7 +48,9 @@ public partial class MainWindow : Window
 
     public MainWindow(IServiceProvider services)
     {
+        StartupMarks.Mark("mw.ctor"); // the base constructor (native window) has run
         InitializeComponent();
+        StartupMarks.Mark("mw.xaml");
         _services = services;
         Tabs.SelectionChanged += (_, e) =>
         {
@@ -72,6 +74,7 @@ public partial class MainWindow : Window
         };
         Tabs.TemplateApplied += (_, e) =>
         {
+            StartupMarks.Mark("mw.template");
             if (e.NameScope.Find<Control>("PART_NewTab") is Button add) add.Click += (_, _) => OpenInTab();
             _captionSpacer = e.NameScope.Find<Control>("PART_CaptionSpacer");
             _tabStrip = e.NameScope.Find<Control>("PART_TabStrip");
@@ -117,6 +120,7 @@ public partial class MainWindow : Window
                 CurrentView?.HandleShortcut(e);
         };
         AddTab();
+        StartupMarks.Mark("mw.tab");
         Open.Add(this);
         Closed += (_, _) =>
         {
@@ -126,6 +130,23 @@ public partial class MainWindow : Window
         };
         Closing += OnClosing;
         Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(FitCaptionButtons, Avalonia.Threading.DispatcherPriority.Loaded);
+        if (StartupMarks.IsActive)
+        {
+            LayoutUpdated += OnFirstLayout;
+            Loaded += (_, _) => StartupMarks.Mark("mw.loaded");
+        }
+    }
+
+    private void OnFirstLayout(object? sender, EventArgs e)
+    {
+        LayoutUpdated -= OnFirstLayout;
+        StartupMarks.Mark("layout");
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        StartupMarks.Mark("measure"); // first layout pass starts: styles and templates are applied
+        return base.MeasureOverride(availableSize);
     }
 
     // Avalonia 12 draws the title and caption buttons itself when the client area is extended, and exposes no API to
@@ -273,7 +294,11 @@ public partial class MainWindow : Window
             try
             {
                 if (await found) OpenInTab(path, convert);
-                else if (emptyTabIfMissing) OpenInTab();
+                else
+                {
+                    StartupMarks.PageAbandoned();
+                    if (emptyTabIfMissing) OpenInTab();
+                }
             }
             catch (Exception ex)
             {
