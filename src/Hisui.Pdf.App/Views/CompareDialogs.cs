@@ -36,6 +36,7 @@ internal static class CompareDialogs
         var visual = dialog.Add(null, new RadioButton { Content = loc["Compare.Setup.Visual"], GroupName = "compareMode", IsChecked = true });
         var textMarks = dialog.Add(null, new RadioButton { Content = loc["Compare.Setup.TextMarks"], GroupName = "compareMode" });
         var error = dialog.AddText("", hint: true);
+        error.Classes.Add("error-text");
         error.IsVisible = false;
 
         void Sync()

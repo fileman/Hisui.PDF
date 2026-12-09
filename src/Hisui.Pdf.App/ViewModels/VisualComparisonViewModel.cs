@@ -76,7 +76,7 @@ public sealed class VisualComparisonViewModel
         };
         if (d.Kind != PageDiffKind.Changed) return what;
         if (d.Regions.Count > 0)
-            what += _loc.Format("Compare.Row.Areas", d.Regions.Count, (d.ChangedAreaRatio * 100).ToString(d.ChangedAreaRatio < 0.01 ? "0.##" : "0.#", CultureInfo.CurrentCulture));
+            what += _loc.Format(d.Regions.Count == 1 ? "Compare.Row.AreaOne" : "Compare.Row.Areas", d.Regions.Count, (d.ChangedAreaRatio * 100).ToString(d.ChangedAreaRatio < 0.01 ? "0.##" : "0.#", CultureInfo.CurrentCulture));
         if (d.Text is { RemovedCount: > 0 } or { AddedCount: > 0 })
             what += _loc.Format("Compare.Row.Words", d.Text.RemovedCount, d.Text.AddedCount);
         return what;

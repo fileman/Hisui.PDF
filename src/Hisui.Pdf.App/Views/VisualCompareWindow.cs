@@ -60,7 +60,17 @@ internal sealed class VisualCompareWindow : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, $Default");
         this.Bind(BackgroundProperty, this.GetResourceObservable("RibbonBarBrush"));
 
-        _list = new ListBox { ItemsSource = model.Differences.Select(model.Caption).ToList(), MinWidth = 260 };
+        _list = new ListBox
+        {
+            ItemsSource = model.Differences.Select(model.Caption).ToList(), MinWidth = 260,
+            // A caption longer than the column is cut: the tooltip carries the full text.
+            ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((caption, _) =>
+            {
+                var text = new TextBlock { Text = caption, TextTrimming = TextTrimming.CharacterEllipsis };
+                ToolTip.SetTip(text, caption);
+                return text;
+            }),
+        };
         _list.SelectionChanged += (_, _) => ShowSelected();
 
         _olderSide = new Side(model.OlderLabel + " — " + model.OlderName, model.NotInOlder);

@@ -152,20 +152,33 @@ public partial class MainViewModel
     private void ReportCalculation(FormCalculationResult result) => ReportCalculation([result]);
 
     /// <summary>Tells what the recalculations (one per source edited) could not do: out of range, unknown field, over the
-    /// limits, locked by a signature. Nothing to tell leaves the status as it is.</summary>
+    /// limits, locked by a signature. Nothing to tell leaves the status as it is, except a message of this kind left by
+    /// an earlier pass: it is cleared, as the field it named has been recalculated.</summary>
     private void ReportCalculation(IReadOnlyCollection<FormCalculationResult> results)
     {
         List<string> Names(Func<FormCalculationResult, IReadOnlyList<string>> get) => results.SelectMany(get).Distinct(StringComparer.Ordinal).ToList();
         var (overflowed, unresolved, locked) = (Names(r => r.Overflowed), Names(r => r.Unresolved), Names(r => r.Locked));
+        string? message = null;
         if (overflowed.Count > 0)
-            StatusMessage = _loc.Format("Status.CalcOverflow", CalcNames(overflowed));
+            message = _loc.Format("Status.CalcOverflow", CalcNames(overflowed));
         else if (unresolved.Count > 0)
-            StatusMessage = _loc.Format("Status.CalcUnresolved", CalcNames(unresolved));
+            message = _loc.Format("Status.CalcUnresolved", CalcNames(unresolved));
         else if (results.Any(r => r.LimitReached))
-            StatusMessage = _loc["Status.CalcLimit"];
+            message = _loc["Status.CalcLimit"];
         else if (locked.Count > 0)
-            StatusMessage = _loc.Format("Status.CalcLocked", CalcNames(locked));
+            message = _loc.Format("Status.CalcLocked", CalcNames(locked));
+
+        if (message is not null)
+            StatusMessage = _calculationStatus = message;
+        else if (_calculationStatus is not null)
+        {
+            if (StatusMessage == _calculationStatus) StatusMessage = _loc["Status.Ready"];
+            _calculationStatus = null;
+        }
     }
+
+    /// <summary>The last status set by <see cref="ReportCalculation(IReadOnlyCollection{FormCalculationResult})"/>.</summary>
+    private string? _calculationStatus;
 
     /// <summary>The first three names, then how many more.</summary>
     private string CalcNames(IReadOnlyList<string> names) =>

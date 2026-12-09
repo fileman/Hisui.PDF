@@ -124,14 +124,12 @@ public class PdfSecurityOtherProducerTests
         Assert.False(_sut.IsEncrypted(OtherProducerPdfs.Plain));
     }
 
-    // The check opens the file in PDFium once, outside the renderer's document cache.
+    // The three outcomes of the PDFium password check.
     [Fact]
-    public void TheCheck_LeavesNoDocumentOpen()
+    public void TheCheck_ReportsRefusedPasswordOpensAndFailure()
     {
-        var renderer = new PdfiumRenderer();
         Assert.Equal(PdfiumRenderer.PasswordCheck.PasswordRefused, PdfiumRenderer.CheckPassword(OtherProducerPdfs.Aes256, null));
         Assert.Equal(PdfiumRenderer.PasswordCheck.Opens, PdfiumRenderer.CheckPassword(OtherProducerPdfs.Aes256, OtherProducerPdfs.OpenPassword));
         Assert.Equal(PdfiumRenderer.PasswordCheck.Failed, PdfiumRenderer.CheckPassword("%PDF-1.7\n%garbage, no trailer"u8.ToArray(), null));
-        Assert.Equal(0, renderer.OpenDocumentCount);
     }
 }

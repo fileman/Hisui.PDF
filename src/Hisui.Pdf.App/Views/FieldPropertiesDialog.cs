@@ -112,7 +112,18 @@ internal static class FieldPropertiesDialog
 
         // An operation needs at least one field to work on.
         bool CalcOk() => redefined || calculation is not { SelectedIndex: > 0 } || calcFields?.SelectedItems?.Count > 0;
-        if (!await dialog.ShowAsync(owner, validate: () => !string.IsNullOrWhiteSpace(name.Text) && CalcOk())) return null;
+        var error = dialog.AddText("", hint: true);
+        error.Classes.Add("error-text");
+        error.IsVisible = false;
+        if (!await dialog.ShowAsync(owner, validate: () =>
+            {
+                var calcOk = CalcOk();
+                error.Text = calcOk ? "" : loc["FieldProps.CalcNeedField"];
+                error.IsVisible = !calcOk;
+                // The row sits below the scroll fold: show it once it has been laid out.
+                if (!calcOk) Avalonia.Threading.Dispatcher.UIThread.Post(error.BringIntoView, Avalonia.Threading.DispatcherPriority.Background);
+                return !string.IsNullOrWhiteSpace(name.Text) && calcOk;
+            })) return null;
 
         return p with
         {
