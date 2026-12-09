@@ -67,13 +67,23 @@ public sealed class PdfDocumentSession
     public long Version { get; private set; }
     private long _lastVersion;
 
-    /// <summary>Registers a source document and appends all of its pages. Returns the new source id.</summary>
+    /// <summary>
+    /// Registers a source document and appends all of its pages. Returns the new source id. The first source of a session
+    /// is the document it starts from (opened, restored or made in the app), not an edit: no undo step, and any history
+    /// of the empty session before it is dropped, so undo never goes back to a document with no pages. Every later
+    /// source (a merge) is one undo step.
+    /// </summary>
     public int AddSource(byte[] pdfBytes, int pageCount)
     {
         ArgumentNullException.ThrowIfNull(pdfBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(pageCount);
 
-        Snapshot();
+        if (_nextSourceId == 0)
+        {
+            _undo.Clear();
+            _redo.Clear();
+        }
+        else Snapshot();
         Touch();
         var id = Register(pdfBytes, pageCount);
         for (var i = 0; i < pageCount; i++)

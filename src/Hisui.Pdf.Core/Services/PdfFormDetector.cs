@@ -135,8 +135,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         var painted = new List<(PigRect Rect, bool White)>();
         foreach (var path in page.Paths)
         {
-            if (!path.IsFilled || path.FillColor is null) continue;
-            var (r, g, b) = path.FillColor.ToRGBValues();
+            if (!path.IsFilled || FillRgb(path) is not (var r, var g, var b)) continue;
             if (r + g + b < 1.5) continue; // black grid lines, dark fills
             if (path.GetBoundingRectangle() is not { } bb) continue;
             if (bb.Width is < 8 or > 70 || bb.Height is < 5 or > 30) continue;
@@ -273,7 +272,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
 
         // Grey-shaded cells mean "not fillable" (see DetectGridCells).
         var shaded = page.Paths
-            .Where(p => p.IsFilled && p.FillColor is not null && p.FillColor.ToRGBValues() is var (r, g, b) &&
+            .Where(p => p.IsFilled && FillRgb(p) is (var r, var g, var b) &&
                         r + g + b >= 1.5 && !(r >= 0.98 && g >= 0.98 && b >= 0.98))
             .Select(p => p.GetBoundingRectangle()).OfType<PigRect>().ToList();
         bool Shaded(PigRect c) => shaded.Any(s => s.Width >= 0.5 * c.Width && s.Height >= 0.5 * c.Height &&
@@ -412,7 +411,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         var cells = RuledCells(page, minWidth: 5, minHeight: 5);
         foreach (var path in page.Paths)
         {
-            if (!path.IsFilled || path.FillColor is null || path.FillColor.ToRGBValues() is var (r, g, b) && r + g + b < 1.5) continue;
+            if (!path.IsFilled || FillRgb(path) is not (var r, var g, var b) || r + g + b < 1.5) continue;
             if (path.GetBoundingRectangle() is { Width: >= 5 and <= 60, Height: >= 5 and <= 60 } bb && !cells.Any(c => Near(c, bb))) cells.Add(bb);
         }
         // A box with text in it is already used; the run stops there.
@@ -437,6 +436,19 @@ internal sealed class PdfFormDetector : IPdfFormDetector
             .OrderBy(c => c.Left).Select(c => (PigRect?)c).FirstOrDefault();
         PigRect? Prev(PigRect cur) => cells.Where(c => Like(c) && c.Right <= cur.Left + 1 && cur.Left - c.Right <= 0.25 * w)
             .OrderByDescending(c => c.Right).Select(c => (PigRect?)c).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The fill colour of <paramref name="path"/> as RGB (0..1); null when it has none to compare: no fill colour, or a
+    /// pattern or shading (many colours; PdfPig throws on its RGB value). The rules then treat the fill as unpainted.
+    /// Separation, DeviceN, Lab, ICC and indexed colours arrive from PdfPig already converted; any other colour it
+    /// cannot convert is skipped the same way rather than failing the whole detection.
+    /// </summary>
+    private static (double R, double G, double B)? FillRgb(UglyToad.PdfPig.Graphics.PdfPath path)
+    {
+        if (path.FillColor is not { } color || color is UglyToad.PdfPig.Graphics.Colors.PatternColor) return null;
+        try { return color.ToRGBValues(); }
+        catch (Exception e) when (e is InvalidOperationException or NotSupportedException) { return null; }
     }
 
     /// <summary>Merges collinear (±1 pt) segments that touch or overlap into single lines.</summary>

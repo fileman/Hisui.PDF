@@ -22,14 +22,48 @@ public class PdfDocumentSessionTests
     }
 
     [Fact]
-    public void AddSource_PushesUndoSnapshot()
+    public void AddSource_FirstSourceIsTheOpenedDocument_NothingToUndo()
     {
+        // Regression: the open (and a restore, and a document made in the app) used to leave one undo step that
+        // emptied the document.
         var session = new PdfDocumentSession();
+        var bytes = PdfFixtureBuilder.Create(2);
+
+        var id = session.AddSource(bytes, 2);
+
         Assert.False(session.CanUndo);
+        Assert.False(session.Undo());
+        Assert.Equal(2, session.Pages.Count);
+        Assert.Same(bytes, session.GetSource(id));
 
-        session.AddSource(PdfFixtureBuilder.Create(1), 1);
+        // The first edit is the first undo step, and undoing it stops at the opened document.
+        session.Rotate(0, PageRotation.Clockwise90);
+        Assert.True(session.Undo());
+        Assert.False(session.CanUndo);
+        Assert.Equal(2, session.Pages.Count);
+        Assert.Same(bytes, session.UnchangedSingleSource());
+    }
 
+    [Fact]
+    public void AddSource_IntoAnOpenDocument_IsOneUndoStep()
+    {
+        // A merge (a file added to the open document) stays undoable.
+        var session = new PdfDocumentSession();
+        var opened = PdfFixtureBuilder.Create(2);
+        session.AddSource(opened, 2);
+        var version = session.Version;
+
+        var added = session.AddSource(PdfFixtureBuilder.Create(1), 1);
+
+        Assert.Equal(3, session.Pages.Count);
         Assert.True(session.CanUndo);
+        Assert.True(session.Undo());
+        Assert.Equal(2, session.Pages.Count);
+        Assert.Equal(version, session.Version);
+        Assert.DoesNotContain(added, session.SourceIds);
+        Assert.False(session.CanUndo);
+        Assert.True(session.Redo());
+        Assert.Equal(3, session.Pages.Count);
     }
 
     // ── UpdateSource ──────────────────────────────────────────────────────────
@@ -234,8 +268,7 @@ public class PdfDocumentSessionTests
     public void BeginTransaction_WithNoMutations_PushesNothing()
     {
         var session = new PdfDocumentSession();
-        session.AddSource(PdfFixtureBuilder.Create(1), 1);
-        session.Undo(); // drain the AddSource snapshot
+        session.AddSource(PdfFixtureBuilder.Create(1), 1); // the opened document: no step
         Assert.False(session.CanUndo);
 
         using (session.BeginTransaction()) { /* no mutations */ }
@@ -317,7 +350,7 @@ public class PdfDocumentSessionTests
         session.UpdateSource(id, v3);
         var afterV3 = session.Version;
 
-        // Keeping v0 too would hold 300 bytes: the steps back to v0 and to the empty session are dropped.
+        // Keeping v0 too would hold 300 bytes: the step back to v0 is dropped.
         Assert.Same(v3, session.GetSource(id));
         Assert.Equal(afterV3, session.Version);
         Assert.True(session.Undo());
@@ -344,8 +377,8 @@ public class PdfDocumentSessionTests
         session.UpdateSource(id, v1);
         for (var i = 0; i < 10; i++) session.Rotate(0, PageRotation.Clockwise90);
 
-        Assert.Equal(12, UndoAll(session));
-        Assert.Equal(0, session.SourceCount);
+        Assert.Equal(11, UndoAll(session)); // the update and the ten rotations; the opened document is no step
+        Assert.Same(v0, session.GetSource(id));
     }
 
     [Fact]
@@ -354,6 +387,7 @@ public class PdfDocumentSessionTests
         var session = new PdfDocumentSession(maxUndoSteps: 50, maxHistoryBytes: 100);
         var v0 = new byte[100];
         var id = session.AddSource(v0, 1);
+        session.Rotate(0, PageRotation.Clockwise90); // a step that holds v0 too
         using (session.BeginTransaction())
         {
             session.UpdateSource(id, new byte[100]);
@@ -365,6 +399,7 @@ public class PdfDocumentSessionTests
         Assert.True(session.Undo());
         Assert.Same(v0, session.GetSource(id));
         Assert.True(session.Undo());
+        Assert.Equal(PageRotation.None, session.Pages[0].Rotation);
         Assert.False(session.CanUndo);
     }
 
@@ -508,8 +543,7 @@ public class PdfDocumentSessionTests
     public void InsertSource_ChosenPages_AtTheEnd_AndInvalidInputRecordsNothing()
     {
         var session = new PdfDocumentSession();
-        session.AddSource([1], 2);
-        session.Undo(); session.Redo(); // history: just the AddSource step
+        session.AddSource([1], 2); // the opened document: no history
         var id = session.InsertSource([2], 5, 2, [4, 0]);
         Assert.Equal([(0, 0), (0, 1), (id, 4), (id, 0)], Refs(session));
 
@@ -624,7 +658,6 @@ public class PdfDocumentSessionTests
     {
         var session = new PdfDocumentSession();
         session.AddSource([1], 6);
-        session.Undo(); session.Redo();
 
         var (order, moved) = session.MovePages([4, 1], 0);
 

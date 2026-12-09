@@ -1,3 +1,4 @@
+using System.Text;
 using Hisui.Pdf.Core.Model;
 using Hisui.Pdf.Core.Services;
 using Hisui.Pdf.Core.Tests.Fixtures;
@@ -264,6 +265,92 @@ public class PdfFormDetectorTests
         Assert.Equal(expected.Top, row.Bounds.Top, 1 / A4H);
         Assert.Equal(expected.Right, row.Bounds.Right, 1 / A4W);
         Assert.Equal(expected.Bottom, row.Bounds.Bottom, 1 / A4H);
+    }
+
+    // ── fills with no single RGB value (pattern) and other colour spaces ────────────
+
+    /// <summary>A one-page A4 PDF (595×842, y up) with <paramref name="content"/> and <paramref name="resources"/>, written as
+    /// is: PDFsharp has no way to paint with a pattern or a special colour space.</summary>
+    private static byte[] RawPage(string content, string resources)
+    {
+        string[] objects =
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources {resources} /Contents 4 0 R >>",
+            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
+        ];
+        var sb = new StringBuilder("%PDF-1.7\n"); // ASCII only: string offsets are byte offsets
+        var offsets = new List<int>();
+        for (var i = 0; i < objects.Length; i++)
+        {
+            offsets.Add(sb.Length);
+            sb.Append($"{i + 1} 0 obj\n{objects[i]}\nendobj\n");
+        }
+        var xref = sb.Length;
+        sb.Append($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+        foreach (var o in offsets) sb.Append($"{o:D10} 00000 n \n");
+        sb.Append($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
+    private const string SpecialColourResources =
+        "<< /Pattern << /P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 30 0] " +
+        "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >> >> " +
+        "/ColorSpace << /Sep [/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>] " +
+        "/DevN [/DeviceN [/Spot] /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >>] " +
+        "/Lab [/Lab << /WhitePoint [0.9505 1 1.089] /Range [-100 100 -100 100] >>] >> >>";
+
+    /// <summary>Operators that set a fill colour of each kind.</summary>
+    public static TheoryData<string> SpecialFills => new()
+    {
+        "/Pattern cs /P0 scn",  // shading pattern: PdfPig's PatternColor has no RGB value and throws on ToRGBValues
+        "/Sep cs 0.4 scn",      // separation
+        "/DevN cs 0.4 scn",     // DeviceN
+        "/Lab cs 70 10 -10 scn", // CIE Lab
+    };
+
+    /// <summary>The 4×4 grid of <see cref="Grid_PaintedWhiteAndBlankCellsBecomeFields_GreyDoNot"/> (8 fields) in raw page
+    /// space, then <paramref name="fill"/> painting a cell-sized box beside it, a page-wide band and one grid cell over again.</summary>
+    private static byte[] GridWithSpecialFill(string fill)
+    {
+        var content = new StringBuilder();
+        for (var row = 0; row < 4; row++)
+            for (var col = 0; col < 4; col++)
+            {
+                var n = row * 4 + col;
+                if (n is 5 or 10) continue;
+                content.Append(FormattableString.Invariant($"{(n is < 5 or 6 ? "1" : "0.5")} g {100 + col * 21} {700 - row * 11} 20 10 re f\n"));
+            }
+        content.Append($"q {fill} 300 700 30 15 re f 0 600 595 40 re f 100 700 20 10 re f Q\n");
+        return RawPage(content.ToString(), SpecialColourResources);
+    }
+
+    [Theory]
+    [MemberData(nameof(SpecialFills))]
+    public async Task Detection_CompletesOverPatternAndSpecialColourFills(string fill)
+    {
+        // Regression: a pattern fill made the whole detection fail with "Cannot call ToRGBValues in a Pattern color.".
+        var specs = await _sut.DetectFieldsAsync(GridWithSpecialFill(fill));
+
+        Assert.Equal(8, specs.Count); // the grid as without the extra fills
+        Assert.Equal(8, specs.Select(s => s.Name).Distinct().Count());
+    }
+
+    [Theory]
+    [MemberData(nameof(SpecialFills))]
+    public async Task CellRow_FoundAmongPatternAndSpecialColourFills(string fill)
+    {
+        // A row of 27 stroked 14×18 boxes at y = 700 (raw space), each also filled with the colour.
+        var content = new StringBuilder($"q {fill}\n");
+        for (var i = 0; i < 27; i++) content.Append(FormattableString.Invariant($"{60 + i * 16} 700 14 18 re B\n"));
+        content.Append("Q\n");
+        var pdf = RawPage(content.ToString(), SpecialColourResources);
+
+        var row = await _sut.FindCellRowAsync(pdf, 0, (60 + 4 * 16 + 7) / 595.0, (842 - 709) / 842.0);
+
+        Assert.NotNull(row);
+        Assert.Equal(27, row.CellCount);
     }
 
     [Theory]
