@@ -14,7 +14,8 @@ namespace Hisui.Pdf.Core.Services;
 /// <remarks>
 /// PDFium is not thread-safe, so every native call in the process runs under <see cref="Gate"/>.
 /// Rendering is CPU-bound and runs on the thread pool to keep the UI thread free. Other Core services (text
-/// extraction) reach PDFium only through <see cref="WithDocument{T}"/>, which holds the same gate. Nothing else in Core
+/// extraction) reach PDFium only through <see cref="WithDocument{T}"/>, which holds the same gate, or the one-off
+/// <see cref="CheckPassword"/> and <see cref="SaveWithoutSecurity"/> (document security). Nothing else in Core
 /// may call PDFium (or PDFtoImage, which wraps the same library) outside this class.
 /// </remarks>
 internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPageBufferRenderer, IDisposable
@@ -173,6 +174,132 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
         }
     }
 
+    /// <summary>What PDFium answers when it opens a file with a password: see <see cref="CheckPassword"/>.</summary>
+    internal enum PasswordCheck
+    {
+        /// <summary>It opens.</summary>
+        Opens,
+
+        /// <summary>It needs another password (<c>FPDF_ERR_PASSWORD</c>).</summary>
+        PasswordRefused,
+
+        /// <summary>It can't be read for another reason (damaged, not a PDF, unsupported security handler).</summary>
+        Failed,
+    }
+
+    /// <summary>
+    /// Whether PDFium opens <paramref name="pdf"/> with <paramref name="password"/> (null: none, PDFium then tries the empty
+    /// open password, so a file with permissions only opens). A one-off open under the gate, outside any document cache,
+    /// closed before returning. The password is passed to PDFium as UTF-8 and the copy is cleared afterwards.
+    /// </summary>
+    internal static PasswordCheck CheckPassword(byte[] pdf, string? password)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        return WithOneOffDocument(pdf, password,
+            static _ => PasswordCheck.Opens,
+            static error => error == PdfiumNative.ErrPassword ? PasswordCheck.PasswordRefused : PasswordCheck.Failed);
+    }
+
+    /// <summary>
+    /// <paramref name="pdf"/> opened with <paramref name="password"/> (the open or the permissions password) and written by
+    /// PDFium without its security handler: every string and stream decrypted, nothing else left out. Null when PDFium
+    /// refuses the password; <see cref="InvalidOperationException"/> when the file can't be read or written.
+    /// </summary>
+    internal static byte[]? SaveWithoutSecurity(byte[] pdf, string password)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        ArgumentNullException.ThrowIfNull(password);
+        return WithOneOffDocument<byte[]?>(pdf, password,
+            static document =>
+            {
+                using var output = new MemoryStream();
+                var handle = GCHandle.Alloc(output);
+                try
+                {
+                    unsafe
+                    {
+                        var writer = new PdfiumNative.FileWrite { Version = 1, WriteBlock = &WriteBlock, Output = GCHandle.ToIntPtr(handle) };
+                        if (PdfiumNative.FPDF_SaveAsCopy(document, &writer, new CULong(PdfiumNative.FpdfRemoveSecurity)) == 0)
+                            throw new InvalidOperationException("PDFium could not write the document without its encryption.");
+                    }
+                }
+                finally
+                {
+                    handle.Free();
+                }
+                return output.ToArray();
+            },
+            static error => error == PdfiumNative.ErrPassword
+                ? null
+                : throw new InvalidOperationException($"PDFium could not open the document ({PdfiumDocument.DescribeError(error)})."));
+    }
+
+    /// <summary><c>FPDF_FILEWRITE.WriteBlock</c>: appends a block to the stream <see cref="PdfiumNative.FileWrite.Output"/>
+    /// holds. Nothing may be thrown back into PDFium: a failure returns 0, which fails the save.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static unsafe int WriteBlock(PdfiumNative.FileWrite* self, void* data, CULong size)
+    {
+        try
+        {
+            var output = (MemoryStream)GCHandle.FromIntPtr(self->Output).Target!;
+            output.Write(new ReadOnlySpan<byte>(data, checked((int)size.Value)));
+            return 1;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>Opens <paramref name="pdf"/> with <paramref name="password"/> under the gate, runs <paramref name="opened"/>
+    /// on the document and closes it, or gives <paramref name="failed"/> PDFium's error code. The buffer is pinned only for
+    /// this call (the document is closed before it is unpinned).</summary>
+    private static T WithOneOffDocument<T>(byte[] pdf, string? password, Func<IntPtr, T> opened, Func<nuint, T> failed)
+    {
+        byte[]? secret = null;
+        if (password is not null)
+        {
+            secret = new byte[System.Text.Encoding.UTF8.GetByteCount(password) + 1]; // NUL-terminated
+            System.Text.Encoding.UTF8.GetBytes(password, secret);
+        }
+        try
+        {
+            lock (Gate)
+            {
+                EnsureLibrary();
+                unsafe
+                {
+                    fixed (byte* data = pdf)
+                    fixed (byte* pw = secret)
+                    {
+                        var document = PdfiumNative.FPDF_LoadMemDocument64((IntPtr)data, (nuint)pdf.Length, (IntPtr)pw);
+                        if (document == IntPtr.Zero) return failed(PdfiumNative.FPDF_GetLastError());
+                        try
+                        {
+                            return opened(document);
+                        }
+                        finally
+                        {
+                            PdfiumNative.FPDF_CloseDocument(document);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (secret is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    /// <summary>Initialises PDFium once per process. Caller holds <see cref="Gate"/>.</summary>
+    private static void EnsureLibrary()
+    {
+        if (_libraryInitialized) return;
+        PdfiumNative.FPDF_InitLibrary();
+        _libraryInitialized = true;
+    }
+
     /// <summary>Returns the cached document for <paramref name="pdf"/>, opening (and evicting) as needed. Caller holds <see cref="Gate"/>.</summary>
     private PdfiumDocument GetDocument(byte[] pdf)
     {
@@ -185,11 +312,7 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
             return node.Value;
         }
 
-        if (!_libraryInitialized)
-        {
-            PdfiumNative.FPDF_InitLibrary();
-            _libraryInitialized = true;
-        }
+        EnsureLibrary();
 
         var doc = PdfiumDocument.Open(pdf);
         _byBuffer[pdf] = _lru.AddFirst(doc);
@@ -406,7 +529,7 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
         private static int ScaleToPixels(float points, int dpi) =>
             Math.Max(1, (int)(Math.Round((double)points) * dpi / 72.0));
 
-        private static string DescribeError(nuint code) => code switch
+        internal static string DescribeError(nuint code) => code switch
         {
             1 => "unknown error",
             2 => "file not found or could not be opened",

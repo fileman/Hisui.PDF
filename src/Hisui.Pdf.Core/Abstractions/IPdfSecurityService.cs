@@ -10,7 +10,9 @@ namespace Hisui.Pdf.Core.Abstractions;
 public interface IPdfSecurityService
 {
     /// <summary>Returns <see langword="true"/> if the PDF byte stream needs a password to open (a file encrypted with an
-    /// empty open password, permissions only, opens without one and counts as not encrypted here).</summary>
+    /// empty open password, permissions only, opens without one and counts as not encrypted here). Also true when PDFsharp
+    /// opens the file without asking but PDFium, which renders it, needs a password (files whose /Encrypt dictionary
+    /// PDFsharp does not apply, as MuPDF writes them).</summary>
     bool IsEncrypted(byte[] pdf);
 
     /// <summary>
@@ -29,6 +31,8 @@ public interface IPdfSecurityService
     /// Removes encryption from <paramref name="pdf"/>. Accepts either the owner or the user password.
     /// When the owner password is provided the document structure is preserved in full; with only
     /// the user password a page-import rebuild is performed (annotations and forms are stripped).
+    /// A file only PDFium sees as needing a password (see <see cref="IsEncrypted"/>) is decrypted by PDFium, with either
+    /// password, and keeps its structure in full. A wrong password throws <see cref="PdfSharp.Pdf.IO.PdfReaderException"/>.
     /// </summary>
     Task<byte[]> DecryptAsync(byte[] pdf, string password, CancellationToken ct = default);
 

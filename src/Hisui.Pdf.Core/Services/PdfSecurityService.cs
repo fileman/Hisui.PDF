@@ -8,25 +8,12 @@ namespace Hisui.Pdf.Core.Services;
 
 internal sealed class PdfSecurityService : IPdfSecurityService
 {
-    public bool IsEncrypted(byte[] pdf)
-    {
-        ArgumentNullException.ThrowIfNull(pdf);
+    /// <summary>What PDFsharp's own error says for a wrong password; a fixed text, never the password.</summary>
+    private const string InvalidPassword = "The specified password is invalid.";
 
-        // Use a password provider that immediately aborts; PDFsharp calls it only when the file
-        // requires a password, so if it fires we know the document is encrypted.
-        var providerInvoked = false;
-        try
-        {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import,
-                args => { providerInvoked = true; args.Abort = true; });
-            return doc.SecuritySettings.IsEncrypted;
-        }
-        catch
-        {
-            return providerInvoked;
-        }
-    }
+    // One decision for every caller: the same answer ReadSecurityInfo gives (PDFsharp, and PDFium when PDFsharp opens the
+    // file without asking).
+    public bool IsEncrypted(byte[] pdf) => ReadSecurityInfo(pdf).RequiresOpenPassword;
 
     public Task<bool> IsEncryptedAsync(byte[] pdf, CancellationToken ct = default)
     {
@@ -78,23 +65,40 @@ internal sealed class PdfSecurityService : IPdfSecurityService
     {
         ArgumentNullException.ThrowIfNull(pdf);
 
-        // First with no password (an aborting provider, as IsEncrypted): a file with an empty user password opens, and
-        // its /Encrypt dictionary is still in the trailer after the open.
+        // First with no password (an aborting provider, which PDFsharp calls only when the file needs a password): a file
+        // with an empty user password opens, and its /Encrypt dictionary is still in the trailer after the open.
         var providerInvoked = false;
+        PdfSecurityInfo? withoutPassword = null;
         try
         {
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import,
                 args => { providerInvoked = true; args.Abort = true; });
-            if (doc is not null) return Describe(doc, requiresOpenPassword: false);
+            if (doc is not null) withoutPassword = Describe(doc, requiresOpenPassword: false);
         }
         catch
         {
-            if (!providerInvoked) return new PdfSecurityInfo { Known = false }; // damaged or unsupported: as IsEncrypted, not encrypted
+            // Damaged or unsupported (withoutPassword stays null), or the provider aborted.
+        }
+
+        var needsPassword = new PdfSecurityInfo { Known = false, IsEncrypted = true, RequiresOpenPassword = true };
+        if (!providerInvoked)
+        {
+            // PDFsharp did not ask. PDFsharp 6.2.4 applies an /Encrypt entry only when it is an indirect reference; other
+            // writers (MuPDF) put the dictionary in the trailer itself, and PDFsharp then opens the file with any password
+            // or none, its strings and streams still encrypted (or fails on its encrypted object streams). PDFium, which
+            // renders the file, decides then: if it opens without a password (or can't read the file either), PDFsharp's
+            // answer stands, as before.
+            if (PdfiumRenderer.CheckPassword(pdf, null) != PdfiumRenderer.PasswordCheck.PasswordRefused)
+                return withoutPassword ?? new PdfSecurityInfo { Known = false }; // damaged or unsupported: not encrypted
+            if (string.IsNullOrEmpty(password)) return needsPassword;
+            if (PdfiumRenderer.CheckPassword(pdf, password) != PdfiumRenderer.PasswordCheck.Opens) throw new PdfReaderException(InvalidPassword);
+            // What PDFsharp read of the /Encrypt dictionary: it reads it, it only does not apply it.
+            return withoutPassword is { IsEncrypted: true } read ? read with { RequiresOpenPassword = true } : needsPassword;
         }
 
         // The open password is needed: without it nothing more can be read through PDFsharp.
-        if (string.IsNullOrEmpty(password)) return new PdfSecurityInfo { Known = false, IsEncrypted = true, RequiresOpenPassword = true };
+        if (string.IsNullOrEmpty(password)) return needsPassword;
         using var s = new MemoryStream(pdf, writable: false);
         using var opened = PdfReader.Open(s, password, PdfDocumentOpenMode.Import); // a wrong password throws
         return Describe(opened, requiresOpenPassword: true);
@@ -211,6 +215,21 @@ internal sealed class PdfSecurityService : IPdfSecurityService
 
         return Task.Run(() =>
         {
+            // A file PDFium needs a password for and PDFsharp opens without asking (see ReadSecurityInfo): PDFsharp would
+            // take any password and write its still-encrypted streams as plain ones, pages that render blank. PDFium
+            // decrypts it (with the open or the permissions password; a wrong one throws as below), and PDFsharp writes
+            // the result as it writes a decrypt with the permissions password. Unreferenced objects (PDFium copies the old
+            // cross-reference stream, /Encrypt dictionary included, as one) are dropped by that save.
+            if (PdfiumRenderer.CheckPassword(pdf, null) == PdfiumRenderer.PasswordCheck.PasswordRefused && !PdfSharpAsksForPassword(pdf))
+            {
+                var plain = PdfiumRenderer.SaveWithoutSecurity(pdf, password) ?? throw new PdfReaderException(InvalidPassword);
+                using var input = new MemoryStream(plain, writable: false);
+                using var rebuilt = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
+                using var output = new MemoryStream();
+                rebuilt.SaveStamped(output);
+                return output.ToArray();
+            }
+
             // Try Modify mode (requires owner password) for a full-fidelity decrypt.
             // Fall back to Import+rebuild if only the user password is available.
             try
@@ -235,5 +254,22 @@ internal sealed class PdfSecurityService : IPdfSecurityService
                 return ms.ToArray();
             }
         }, ct);
+    }
+
+    /// <summary>Whether PDFsharp asks for a password to open <paramref name="pdf"/> (it stops right after the trailer, when
+    /// it does).</summary>
+    private static bool PdfSharpAsksForPassword(byte[] pdf)
+    {
+        var asked = false;
+        try
+        {
+            using var stream = new MemoryStream(pdf, writable: false);
+            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import, args => { asked = true; args.Abort = true; });
+        }
+        catch
+        {
+            // Not readable without a password, or at all: whether it asked is what counts.
+        }
+        return asked;
     }
 }

@@ -42,6 +42,28 @@ internal static partial class PdfiumNative
     [LibraryImport(Lib)]
     public static partial int FPDF_GetPageCount(IntPtr document);
 
+    /// <summary><c>FPDF_ERR_PASSWORD</c>: the password is required or wrong.</summary>
+    public const int ErrPassword = 4;
+
+    /// <summary><c>FPDF_REMOVE_SECURITY</c> (fpdf_save.h): save without the security handler, decrypted.</summary>
+    public const uint FpdfRemoveSecurity = 1 << 2;
+
+    /// <summary>Writes <paramref name="document"/> through <paramref name="fileWrite"/>; non-zero on success.</summary>
+    [LibraryImport(Lib)]
+    public static unsafe partial int FPDF_SaveAsCopy(IntPtr document, FileWrite* fileWrite, CULong flags);
+
+    /// <summary>
+    /// <c>FPDF_FILEWRITE</c> (version 1: <c>version</c>, <c>WriteBlock</c>), then a field of this app's own: PDFium passes
+    /// the struct's address back to <c>WriteBlock</c>, which finds where to write in <see cref="Output"/>.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct FileWrite
+    {
+        public int Version;
+        public delegate* unmanaged[Cdecl]<FileWrite*, void*, CULong, int> WriteBlock;
+        public IntPtr Output;
+    }
+
     [LibraryImport(Lib)]
     public static partial nuint FPDF_GetLastError();
 
