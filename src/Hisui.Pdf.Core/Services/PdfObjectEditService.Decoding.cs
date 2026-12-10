@@ -16,8 +16,8 @@ internal sealed partial class PdfObjectEditService
     /// <summary>Most filters chained on one stream.</summary>
     private const int MaxFilterChain = 8;
 
-    /// <summary>Most a single filter decoded whole by PDFsharp can expand its data (LZW's worst case is about 2700×):
-    /// such a stream is decoded only when even that fits the budget.</summary>
+    /// <summary>Most a single filter decoded whole by PDFsharp (Flate with a predictor) can expand its data (Flate's worst
+    /// case is about 1032×): such a stream is decoded only when even that fits the budget.</summary>
     private const long MaxFilterExpansion = 4096;
 
     /// <summary>Filters a content stream may use that PDFsharp decodes.</summary>
@@ -32,6 +32,13 @@ internal sealed partial class PdfObjectEditService
 
         public long PerStream { get; } = perStream;
 
+        /// <summary>Flate data whose zlib header is valid is inflated without checking its checksum, as PDFsharp and
+        /// PDFium read it (a wrong checksum loses nothing). Set only by <see cref="ContentDecoder"/>.</summary>
+        public bool IgnoreChecksum { get; init; }
+
+        /// <summary>Set when Flate data turned out damaged: what was read is not all PDFium shows.</summary>
+        public bool Damaged { get; set; }
+
         public void Charge(long bytes)
         {
             Remaining -= bytes;
@@ -44,12 +51,39 @@ internal sealed partial class PdfObjectEditService
     {
         private long _used;
 
+        public DecodeBudget Budget => budget;
+
         public void Add(long bytes)
         {
             ct.ThrowIfCancellationRequested();
             _used += bytes;
             if (_used > budget.PerStream) throw new RefusalException(PdfObjectEditStatus.TooComplex, "a content stream is past the work limits");
             budget.Charge(bytes);
+        }
+    }
+
+    /// <summary>
+    /// The decoder here, for the text remover (<see cref="ContentTextRemover"/>: find and replace, and object editing's text
+    /// delete): a stream's decoded bytes within a budget shared by every stream it decodes, or null when they do not fit
+    /// it, a filter can't be read, or Flate data is damaged (a rewrite from what was read would lose the rest). Flate's
+    /// checksum is not checked, as PDFsharp and PDFium don't. Object editing's own decoding is unchanged.
+    /// </summary>
+    internal sealed class ContentDecoder(long total, long perStream, CancellationToken ct)
+    {
+        private readonly DecodeBudget _budget = new(total, perStream) { IgnoreChecksum = true };
+
+        public byte[]? TryDecode(PdfDictionary stream)
+        {
+            _budget.Damaged = false;
+            try
+            {
+                var bytes = Decoded(stream, _budget, ct);
+                return _budget.Damaged ? null : bytes;
+            }
+            catch (RefusalException)
+            {
+                return null;
+            }
         }
     }
 
@@ -68,12 +102,15 @@ internal sealed partial class PdfObjectEditService
     }
 
     /// <summary>All of <paramref name="decoded"/> (disposed after), into a buffer first sized from the encoded length
-    /// (filters here mostly expand) within <paramref name="limit"/>; returned without a copy when it is filled exactly.</summary>
+    /// (filters here mostly expand) within <paramref name="limit"/>; returned without a copy when it is filled exactly.
+    /// The first size is a power of two, so the buffer, doubling as it fills, reaches the per-stream limit (a power of
+    /// two) exactly instead of up to twice it.</summary>
     private static byte[] ReadAll(Stream decoded, long encodedLength, long limit)
     {
         using (decoded)
         {
-            var capacity = (int)Math.Clamp(Math.Min(encodedLength * 2, limit), 4096, Array.MaxLength);
+            var capacity = (int)Math.Clamp(1L << System.Numerics.BitOperations.Log2((ulong)Math.Max(1, Math.Min(encodedLength * 2, limit))),
+                4096, Array.MaxLength);
             using var output = new MemoryStream(capacity);
             decoded.CopyTo(output, 64 * 1024);
             return output.TryGetBuffer(out var buffer) && buffer.Offset == 0 && buffer.Count == buffer.Array!.Length
@@ -84,9 +121,10 @@ internal sealed partial class PdfObjectEditService
 
     /// <summary>Test seam: <paramref name="raw"/> decoded through <paramref name="filters"/> (names, in decoding order)
     /// by the stages here, within <paramref name="limit"/> bytes.</summary>
-    internal static byte[] DecodeForTesting(byte[] raw, IReadOnlyList<string> filters, long limit = 1L << 30)
+    internal static byte[] DecodeForTesting(byte[] raw, IReadOnlyList<string> filters, long limit = 1L << 30,
+        IReadOnlyList<PdfDictionary?>? parms = null)
     {
-        var chain = filters.Select(f => new Filter(f, null)).ToList();
+        var chain = filters.Select((f, i) => new Filter(f, parms?[i])).ToList();
         if (!Streamable(chain)) throw new ArgumentException("a chain not decoded here", nameof(filters));
         return ReadAll(OpenChain(raw, chain, new StreamMeter(new DecodeBudget(limit, limit), CancellationToken.None)), raw.LongLength, limit);
     }
@@ -135,12 +173,12 @@ internal sealed partial class PdfObjectEditService
         return filters;
     }
 
-    /// <summary>Whether every filter is one decoded here, a chunk at a time: Flate without a predictor, ASCIIHex,
+    /// <summary>Whether every filter is one decoded here, a chunk at a time: Flate and LZW without a predictor, ASCIIHex,
     /// ASCII85 and RunLength, at most <see cref="MaxFilterChain"/> of them.</summary>
     private static bool Streamable(List<Filter> filters) =>
         filters.Count <= MaxFilterChain && filters.All(f => f.Name switch
         {
-            "/FlateDecode" => f.Parms is null || f.Parms is PdfDictionary d && Resolve(d.Elements["/Predictor"]) is null or PdfInteger { Value: 1 },
+            "/FlateDecode" or "/LZWDecode" => f.Parms is null || f.Parms is PdfDictionary d && Resolve(d.Elements["/Predictor"]) is null or PdfInteger { Value: 1 },
             "/ASCIIHexDecode" or "/ASCII85Decode" or "/RunLengthDecode" => f.Parms is null or PdfDictionary,
             _ => false,
         });
@@ -158,18 +196,23 @@ internal sealed partial class PdfObjectEditService
             var upstream = open;
             open = filter.Name switch
             {
-                "/FlateDecode" => () => new MeteredStream(new InflateStream(upstream), meter),
+                "/FlateDecode" => () => new MeteredStream(new InflateStream(upstream, meter.Budget), meter),
                 "/ASCIIHexDecode" => () => new MeteredStream(new AsciiHexStream(upstream()), meter),
                 "/ASCII85Decode" => () => new MeteredStream(new Ascii85Stream(upstream()), meter),
+                "/LZWDecode" => () => new MeteredStream(new LzwStream(upstream(), EarlyChange(filter.Parms)), meter),
                 _ => () => new MeteredStream(new RunLengthStream(upstream()), meter),
             };
         }
         return open();
     }
 
+    /// <summary>LZW's /EarlyChange as PDFium reads it: 0 when it is 0, 1 otherwise (and by default).</summary>
+    private static int EarlyChange(PdfItem? parms) =>
+        parms is PdfDictionary d && Resolve(d.Elements["/EarlyChange"]) is PdfInteger { Value: 0 } ? 0 : 1;
+
     /// <summary>
-    /// A single filter not decoded here (LZW, Flate with a predictor), decoded whole by PDFsharp when even its worst
-    /// expansion fits the budget. A filter PDFsharp does not decode, or a chain holding one, is refused: its data would
+    /// A single filter not decoded here (Flate with a predictor), decoded whole by PDFsharp when even its worst expansion
+    /// fits the budget; LZW with a predictor is refused. A filter PDFsharp does not decode, or a chain holding one, is refused: its data would
     /// come back as it is, and be read as operators PDFium never sees.
     /// </summary>
     private static byte[] DecodedByPdfSharp(PdfDictionary stream, List<Filter> filters, DecodeBudget budget, CancellationToken ct)
@@ -179,6 +222,9 @@ internal sealed partial class PdfObjectEditService
             throw new RefusalException(PdfObjectEditStatus.DocumentUnreadable, $"a content stream in {names} cannot be read");
         if (filters.Count != 1)
             throw new RefusalException(PdfObjectEditStatus.TooComplex, $"a content stream in {names} cannot be decoded within the work limits");
+        // PDFsharp's LZW drops a byte at each code defined by the code just read: not the bytes PDFium shows.
+        if (filters[0].Name == "/LZWDecode")
+            throw new RefusalException(PdfObjectEditStatus.DocumentUnreadable, "a content stream in LZW with a predictor cannot be read");
         var raw = stream.Stream?.Value ?? [];
         if (raw.LongLength * MaxFilterExpansion > Math.Min(budget.PerStream, budget.Remaining))
             throw new RefusalException(PdfObjectEditStatus.TooComplex, $"a content stream with {names} too large to decode safely");
@@ -233,12 +279,35 @@ internal sealed partial class PdfObjectEditService
     }
 
     /// <summary>Zlib data inflated as it is read; raw deflate when it is not zlib from its first byte (the input opened
-    /// again); damaged data ends where the damage starts.</summary>
-    private sealed class InflateStream(Func<Stream> open) : ReadOnlyStream
+    /// again); damaged data ends where the damage starts (and <see cref="DecodeBudget.Damaged"/> is set). With
+    /// <see cref="DecodeBudget.IgnoreChecksum"/>, the deflate data past a valid zlib header is read as raw deflate, so the
+    /// checksum after it is not read.</summary>
+    private sealed class InflateStream : ReadOnlyStream
     {
-        private Stream _inflater = new ZLibStream(open(), CompressionMode.Decompress);
+        private readonly Func<Stream> _open;
+        private readonly DecodeBudget _budget;
+        private Stream _inflater;
         private bool _zlib = true, _done;
         private long _produced;
+
+        public InflateStream(Func<Stream> open, DecodeBudget budget)
+        {
+            (_open, _budget) = (open, budget);
+            _inflater = budget.IgnoreChecksum ? PastZlibHeader(open()) : new ZLibStream(open(), CompressionMode.Decompress);
+        }
+
+        /// <summary>Raw deflate past a valid zlib header (deflate, a window PDFium accepts, no preset dictionary); raw
+        /// deflate from the start without one.</summary>
+        private Stream PastZlibHeader(Stream input)
+        {
+            var cmf = input.ReadByte();
+            var flg = input.ReadByte();
+            if (cmf >= 0 && flg >= 0 && (cmf & 0x0F) == 8 && cmf >> 4 <= 7 && (cmf << 8 | flg) % 31 == 0 && (flg & 0x20) == 0)
+                return new DeflateStream(input, CompressionMode.Decompress);
+            input.Dispose();
+            _zlib = false;
+            return new DeflateStream(_open(), CompressionMode.Decompress);
+        }
 
         public override int Read(Span<byte> buffer)
         {
@@ -256,10 +325,11 @@ internal sealed partial class PdfObjectEditService
                     if (_zlib && _produced == 0)
                     {
                         _inflater.Dispose();
-                        _inflater = new DeflateStream(open(), CompressionMode.Decompress);
+                        _inflater = new DeflateStream(_open(), CompressionMode.Decompress);
                         _zlib = false;
                         continue;
                     }
+                    _budget.Damaged = true;
                     _done = true;
                 }
             }
@@ -390,6 +460,111 @@ internal sealed partial class PdfObjectEditService
             for (var i = 0; i < 4; i++) _group[i] = (byte)(_value >> (24 - 8 * i));
             (_groupPos, _groupLength, _value, _count) = (0, bytes, 0, 0);
         }
+    }
+
+    /// <summary>
+    /// LZWDecode, a code at a time, as PDFium reads it: 9- to 12-bit codes, most significant bit first; 256 clears the
+    /// table, 257 (or the end of the data, a last partial code ignored) ends it; the code length grows one code earlier
+    /// with <paramref name="earlyChange"/> 1; a full table stays as it is until cleared. A code the table does not have
+    /// yet (past the one being defined, or a table code right after a clear) is damage PDFium does not read the same way
+    /// everywhere: the stream is refused (<see cref="PdfObjectEditStatus.DocumentUnreadable"/>). It holds the table
+    /// (4096 codes) and one code's bytes (at most 3,840), whatever the data.
+    /// </summary>
+    private sealed class LzwStream(Stream input, int earlyChange) : ByteFilterStream(input)
+    {
+        private const int Clear = 256, End = 257, First = 258, TableSize = 4096;
+
+        private readonly ushort[] _prefix = new ushort[TableSize];
+        private readonly byte[] _suffix = new byte[TableSize];
+
+        /// <summary>The current code's bytes, last first; <see cref="_pending"/> of them still to give.</summary>
+        private readonly byte[] _string = new byte[TableSize];
+        private int _pending;
+
+        private int _next = First, _codeLength = 9, _previous = -1;
+        private uint _bits;
+        private int _bitCount;
+        private bool _done;
+
+        public override int Read(Span<byte> buffer)
+        {
+            var n = 0;
+            while (n < buffer.Length)
+            {
+                if (_pending > 0)
+                {
+                    var k = Math.Min(_pending, buffer.Length - n);
+                    for (var i = 0; i < k; i++) buffer[n++] = _string[--_pending];
+                    continue;
+                }
+                if (_done) break;
+                var code = NextCode();
+                if (code is < 0 or End)
+                {
+                    _done = true;
+                    break;
+                }
+                if (code == Clear)
+                {
+                    (_next, _codeLength, _previous) = (First, 9, -1);
+                    continue;
+                }
+                Decode(code);
+            }
+            return n;
+        }
+
+        /// <summary>The next code, or -1 when the data ends before one is complete.</summary>
+        private int NextCode()
+        {
+            while (_bitCount < _codeLength)
+            {
+                var b = Next();
+                if (b < 0) return -1;
+                _bits = _bits << 8 | (uint)b;
+                _bitCount += 8;
+            }
+            _bitCount -= _codeLength;
+            return (int)(_bits >> _bitCount) & ((1 << _codeLength) - 1);
+        }
+
+        private void Decode(int code)
+        {
+            if (_previous < 0)
+            {
+                if (code >= First) throw Damaged();
+                _string[0] = (byte)code;
+                (_pending, _previous) = (1, code);
+                return;
+            }
+            if (code > _next) throw Damaged();
+            // The code's bytes, last first; the one being defined (code == _next) is the previous code's and its first.
+            var at = 0;
+            if (code == _next) _string[at++] = FirstOf(_previous);
+            for (var c = code == _next ? _previous : code; ; c = _prefix[c])
+            {
+                _string[at++] = c < Clear ? (byte)c : _suffix[c];
+                if (c < Clear) break;
+            }
+            _pending = at;
+            if (_next < TableSize)
+            {
+                _prefix[_next] = (ushort)_previous;
+                _suffix[_next] = _string[at - 1];
+                _next++;
+                _codeLength = _next + earlyChange >= 2048 ? 12 : _next + earlyChange >= 1024 ? 11 : _next + earlyChange >= 512 ? 10 : 9;
+            }
+            _previous = code;
+        }
+
+        private byte FirstOf(int code)
+        {
+            while (code >= Clear) code = _prefix[code];
+            return (byte)code;
+        }
+
+        private static RefusalException Damaged() =>
+            new(PdfObjectEditStatus.DocumentUnreadable, "a content stream's LZW data is damaged");
     }
 
     /// <summary>RunLengthDecode: a length byte below 128 copies that many plus one bytes, above 128 repeats the next

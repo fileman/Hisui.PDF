@@ -20,37 +20,112 @@ namespace Hisui.Pdf.Core.Services;
 /// that loses glyphs is never edited in place: the page gets an edited copy under a new resource name, so the
 /// other pages showing the original form are untouched.
 /// </para>
+/// <para>
+/// The work is bounded, whatever the content holds: content is decoded within <see cref="MaxPageContentBytes"/> (forms
+/// within <see cref="FormWalk"/>'s limits), the tokens kept between two operators, the widths read from fonts and the
+/// rewrite itself are capped, and cancellation is checked as it goes. Past a bound the page keeps its content and every
+/// count is zero, so the callers cover the text (find and replace) or refuse (object editing).
+/// </para>
 /// </summary>
 internal static class ContentTextRemover
 {
+    /// <summary>Most bytes the page's content streams may decode to (every stream, and every stage of their filters,
+    /// together): what object editing reads of a page too.</summary>
+    public const long MaxPageContentBytes = PageContentWalker.MaxContentBytes;
+
+    /// <summary>Test seam: called, in the flow that set it, just before each check of cancellation during the walk.</summary>
+    internal static readonly AsyncLocal<Action?> CheckingForTesting = new();
+
     /// <summary>A region in raw user space (origin bottom-left) and the group it counts towards.</summary>
     public readonly record struct Region(double X1, double Y1, double X2, double Y2, int Group);
 
-    /// <summary>Removes the glyphs centred inside any region; returns how many glyphs each group lost. All counts are
-    /// zero when a form XObject on the page could not be walked (it draws itself, or the page is past the work limits):
-    /// glyphs may remain there, so the callers must cover the text. With <paramref name="walkForms"/> false the page's own
-    /// stream only is edited: form XObjects are left as they are (and not counted as missed). <paramref name="decodedContent"/>,
-    /// when given, is the page's content already decoded (its streams joined), read instead of decoding it again.</summary>
-    public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount, bool walkForms = true,
-        byte[]? decodedContent = null)
-    {
-        var removed = new int[groupCount];
-        if (regions.Count == 0 || page.Contents.Elements.Count == 0) return removed;
+    /// <summary>A page's content streams decoded and joined into one: the bytes, and the line feeds put between two
+    /// streams (their offsets, ascending). PDFium joins them with a space instead: the same white space between two
+    /// tokens, but not inside a comment (a line feed ends it, a space does not) or a literal string (one more byte).</summary>
+    public sealed record JoinedContent(byte[] Bytes, int[] Joins);
 
-        var content = decodedContent ?? page.Contents.CreateSingleContent().Stream?.UnfilteredValue;
-        if (content is null || content.Length == 0) return removed;
+    /// <summary>Removes the glyphs centred inside any region; returns how many glyphs each group lost. All counts are
+    /// zero, and the page keeps its content, when the content can't be decoded within <see cref="MaxPageContentBytes"/>
+    /// (or a stream's Flate data is damaged); all counts are zero too when a form XObject on the page could not be walked
+    /// (it draws itself, or is past the work limits) or the page's walk went past its limits (or met content it does not
+    /// read as PDFium does: a comment or a literal string running from one content stream into the next, a string longer
+    /// than <see cref="Rewriter.MaxStringBytes"/>, a word longer than <see cref="Rewriter.MaxWordBytes"/>): glyphs may
+    /// remain there, so the callers must cover the text. With <paramref name="walkForms"/> false the page's own stream
+    /// only is edited: form XObjects are left as they are (and not counted as missed). <paramref name="decodedContent"/>,
+    /// when given, is the page's content already decoded, read instead of decoding it again.</summary>
+    public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount, bool walkForms = true,
+        JoinedContent? decodedContent = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var removed = new int[groupCount];
+        var streams = ContentStreamsOf(page);
+        if (regions.Count == 0 || streams.Count == 0) return removed;
+
+        var content = decodedContent ?? Joined(streams, ct);
+        if (content is null || content.Bytes.Length == 0) return removed;
 
         var initial = new GraphicsState { Ctm = Matrix.Identity, HScale = 1 };
-        var walk = new FormWalk();
-        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, walk, walkForms).Run();
+        var walk = new FormWalk(page.Owner, ct);
+        var rewritten = new Rewriter(content.Bytes, page.Resources, regions, removed, initial, depth: 0, walk, walkForms)
+            { Joins = content.Joins }.Run();
         if (walk.Incomplete) Array.Clear(removed);
         if (rewritten is null) return removed;
 
-        page.Contents.Elements.Clear();
-        var single = page.Contents.AppendContent();
+        PdfContent single;
+        if (page.Elements["/Contents"] is PdfContents)
+        {
+            // Read through PdfPage.Contents already (its streams decoded there): replaced the same way.
+            page.Contents.Elements.Clear();
+            single = page.Contents.AppendContent();
+        }
+        else
+        {
+            // As PdfPage.Contents would have it, without reading it: that decodes every stream whole (PdfContent's
+            // constructor), past any bound.
+            var contents = new PdfContents(page.Owner);
+            single = contents.AppendContent();
+            page.Elements["/Contents"] = contents;
+        }
         if (single.Stream is null) single.CreateStream(rewritten);
         else single.Stream.Value = rewritten;
         return removed;
+    }
+
+    /// <summary>The page's /Contents entries (what <see cref="PdfPage.Contents"/> would hold), not decoded.</summary>
+    private static List<PdfItem> ContentStreamsOf(PdfPage page) => (page.Elements["/Contents"] is PdfReference r ? r.Value : page.Elements["/Contents"]) switch
+    {
+        null => [],
+        PdfArray array => [.. array.Elements],
+        var single => [single],
+    };
+
+    /// <summary>The streams decoded within <see cref="MaxPageContentBytes"/> and joined as
+    /// <see cref="PdfContents.CreateSingleContent"/> joins them (a line feed before each); null when an entry is not a
+    /// stream, or a stream is not decoded within the limit or is damaged.</summary>
+    private static JoinedContent? Joined(List<PdfItem> streams, CancellationToken ct)
+    {
+        var decoder = new PdfObjectEditService.ContentDecoder(MaxPageContentBytes, MaxPageContentBytes, ct);
+        var parts = new List<byte[]>(streams.Count);
+        long length = 0;
+        foreach (var item in streams)
+        {
+            if ((item is PdfReference r ? r.Value : item) is not PdfDictionary { Stream: not null } stream || decoder.TryDecode(stream) is not { } bytes)
+                return null;
+            parts.Add(bytes);
+            length += bytes.Length + 1;
+        }
+        if (length > Array.MaxLength) return null;
+        var joined = new byte[length];
+        var joins = new int[Math.Max(0, parts.Count - 1)];
+        var at = 0;
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (i > 0) joins[i - 1] = at;
+            joined[at++] = (byte)'\n';
+            parts[i].CopyTo(joined, at);
+            at += parts[i].Length;
+        }
+        return new JoinedContent(joined, joins);
     }
 
     // ── matrices (PDF row-vector convention: p' = p × M) ─────────────────────
@@ -85,7 +160,9 @@ internal static class ContentTextRemover
         public double Width(int code) => width(code);
     }
 
-    private sealed class FontTable(PdfDictionary? fonts)
+    /// <summary>The fonts one stream's resources name; each font dictionary is read once per page
+    /// (<see cref="FormWalk.Font"/>).</summary>
+    private sealed class FontTable(PdfDictionary? fonts, FormWalk walk)
     {
         private readonly Dictionary<string, FontMetrics?> _cache = [];
 
@@ -94,14 +171,52 @@ internal static class ContentTextRemover
             if (name is null || fonts is null) return null;
             if (_cache.TryGetValue(name, out var cached)) return cached;
             FontMetrics? metrics;
-            try { metrics = Load(fonts.Elements.GetDictionary(name)); }
-            catch (Exception) { metrics = null; } // malformed font dictionary: treat as unsupported
+            try { metrics = walk.Font(fonts.Elements.GetDictionary(name)); }
+            catch (Exception ex) when (FontReader.IsMalformed(ex)) { metrics = null; }
             return _cache[name] = metrics;
         }
+    }
 
-        private static FontMetrics? Load(PdfDictionary? font)
+    /// <summary>
+    /// Reads fonts' widths within bounds, checking cancellation as it goes. A CID has 16 bits, so a font never holds more
+    /// than <see cref="MaxWidths"/> distinct widths, nor needs more than half <see cref="MaxFontWork"/> groups read and
+    /// widths written (a complete /W, one "CID [width]" or "CID CID width" per CID, takes 131,072; a full range followed
+    /// by overrides of all of it as many); past either the font is unsupported. A page's fonts together may take <see cref="MaxPageFontWork"/>: sixteen complete tables in that worst
+    /// form, many more as real fonts write them (ranges, and subsets listing only the glyphs used); a font read past it is
+    /// unsupported. An unsupported font's glyphs are not removed: the callers see the shortfall and cover the text.
+    /// </summary>
+    private sealed class FontReader(Action tick)
+    {
+        public const int MaxWidths = 65_536;
+        public const int MaxFontWork = 4 * MaxWidths;
+        public const long MaxPageFontWork = 2L << 20;
+
+        private long _pageWork;
+        private int _fontWork;
+
+        /// <summary>The font's metrics, or null when it is not supported (or malformed, or past the limits).</summary>
+        public FontMetrics? Read(PdfDictionary? font)
         {
             if (font is null) return null;
+            _fontWork = 0;
+            try { return Load(font); }
+            catch (Exception ex) when (IsMalformed(ex)) { return null; }
+        }
+
+        /// <summary>Whatever a malformed font dictionary makes PDFsharp throw (an entry of the wrong type, a missing
+        /// descendant font, ...): the font is unsupported and its text covered. Only running out of memory and
+        /// cancellation are not swallowed.</summary>
+        public static bool IsMalformed(Exception ex) => ex is not (OutOfMemoryException or OperationCanceledException);
+
+        /// <summary>One more item read or width written; false past a limit.</summary>
+        private bool Spend()
+        {
+            tick();
+            return ++_fontWork <= MaxFontWork && ++_pageWork <= MaxPageFontWork;
+        }
+
+        private FontMetrics? Load(PdfDictionary font)
+        {
             switch (font.Elements.GetName("/Subtype"))
             {
                 case "/Type0":
@@ -114,21 +229,31 @@ internal static class ContentTextRemover
                     var widths = new Dictionary<int, double>();
                     if (cid.Elements.GetArray("/W") is { } w)
                     {
-                        var items = w.Elements.Select(Resolve).ToList();
+                        var items = w.Elements;
                         for (var i = 0; i < items.Count;)
                         {
+                            if (!Spend()) return null;
                             var first = (int)Number(items[i]);
-                            if (i + 1 < items.Count && items[i + 1] is PdfArray list)
+                            if (i + 1 < items.Count && Resolve(items[i + 1]) is PdfArray list)
                             {
-                                var values = list.Elements.Select(Resolve).ToList();
-                                for (var k = 0; k < values.Count; k++) widths[first + k] = Number(values[k]);
+                                for (var k = 0; k < list.Elements.Count; k++)
+                                {
+                                    if (!Spend()) return null;
+                                    widths[first + k] = Number(list.Elements[k]);
+                                    if (widths.Count > MaxWidths) return null;
+                                }
                                 i += 2;
                             }
                             else if (i + 2 < items.Count)
                             {
                                 var last = (int)Number(items[i + 1]);
                                 var value = Number(items[i + 2]);
-                                for (var c = first; c <= last && c - first < 65536; c++) widths[c] = value;
+                                for (var c = first; c <= last && c - first < 65536; c++)
+                                {
+                                    if (!Spend()) return null;
+                                    widths[c] = value;
+                                    if (widths.Count > MaxWidths) return null;
+                                }
                                 i += 3;
                             }
                             else break;
@@ -141,7 +266,13 @@ internal static class ContentTextRemover
                     var widthArray = font.Elements.GetArray("/Widths");
                     if (widthArray is null) return null; // standard 14 font without metrics
                     var firstChar = font.Elements.GetInteger("/FirstChar");
-                    var widths = widthArray.Elements.Select(e => Number(Resolve(e))).ToArray();
+                    if (widthArray.Elements.Count > MaxWidths) return null; // one-byte codes: 256 are all a font has
+                    var widths = new double[widthArray.Elements.Count];
+                    for (var i = 0; i < widths.Length; i++)
+                    {
+                        if (!Spend()) return null;
+                        widths[i] = Number(widthArray.Elements[i]);
+                    }
                     var descriptor = font.Elements.GetDictionary("/FontDescriptor");
                     var missing = descriptor is not null && descriptor.Elements.ContainsKey("/MissingWidth")
                         ? Number(descriptor.Elements["/MissingWidth"]) : 0;
@@ -175,28 +306,97 @@ internal static class ContentTextRemover
         public double Number;
         public byte[] Bytes = [];
         public string Text = "";
-        public List<Token> Items = [];
+        /// <summary>An array's items (null for any other token).</summary>
+        public List<Token>? Items;
     }
 
     /// <summary>
-    /// The form XObjects walked for one page. A form already being drawn (on the path from the page to here) is not
-    /// entered again: a form that draws itself is a loop, not content, and would otherwise cost (draws per form)^depth.
-    /// The same form drawn again after it finished (twice on a page, or by two other forms) is walked again, since it
-    /// may sit in another place. The total work is capped. A form not entered (a loop, past the cap or too deep) keeps
-    /// its glyphs where an edited copy may still draw it, so the walk is <see cref="Incomplete"/>: the page's counts are
-    /// then reported as zero and the callers cover the text.
+    /// The walk of one page: the form XObjects walked, the fonts read, the rewrite's size, cancellation. A form already
+    /// being drawn (on the path from the page to here) is not entered again: a form that draws itself is a loop, not
+    /// content, and would otherwise cost (draws per form)^depth. The same form drawn again after it finished (twice on a
+    /// page, or by two other forms) is walked again, since it may sit in another place; its content is decoded once
+    /// (within <see cref="MaxBytes"/> for all forms) and each font dictionary read once. The total work is capped. A form
+    /// not entered (a loop, past the cap, too deep, not decoded within the limit) keeps its glyphs where an edited copy may
+    /// still draw it, so the walk is <see cref="Incomplete"/>: the page's counts are then reported as zero and the callers
+    /// cover the text. So it is when a stream's walk stops past its own limits.
     /// </summary>
-    private sealed class FormWalk
+    private sealed class FormWalk(PdfDocument document, CancellationToken ct)
     {
         private const int MaxForms = 100_000;
         private const long MaxBytes = 128L << 20;
 
-        private readonly HashSet<PdfDictionary> _active = new(ReferenceEqualityComparer.Instance);
-        private int _forms;
-        private long _bytes;
+        /// <summary>Most characters the operators written instead of the old ones may hold, all streams together, each
+        /// counted with <see cref="SpliceOverhead"/>: a find and replace on a page rewrites a few thousand operators of a
+        /// few dozen characters, a deletion one text run.</summary>
+        private const long MaxRewrite = 32L << 20;
 
-        /// <summary>Some form drawn on the page was not walked: glyphs may remain anywhere it draws.</summary>
+        /// <summary>What one rewritten operator costs besides its characters (its place in the list, the string).</summary>
+        public const int SpliceOverhead = 64;
+
+        private readonly HashSet<PdfDictionary> _active = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PdfDictionary, byte[]?> _bodies = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PdfDictionary, FontMetrics?> _fonts = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PdfDictionary, int> _nextName = new(ReferenceEqualityComparer.Instance);
+        private readonly PdfObjectEditService.ContentDecoder _decoder = new(MaxBytes, MaxBytes, ct);
+        private FontReader? _reader;
+        private int _forms;
+        private long _bytes, _rewrite, _ticks;
+
+        public PdfDocument Document => document;
+
+        /// <summary>Some form drawn on the page was not walked, or a stream's walk stopped: glyphs may remain.</summary>
         public bool Incomplete { get; set; }
+
+        /// <summary>One more unit of work (a token, a glyph, a width): cancellation is checked every 4096.</summary>
+        public void Tick()
+        {
+            if ((++_ticks & 4095) != 0) return;
+            CheckingForTesting.Value?.Invoke();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        /// <summary>A form's decoded content, decoded once; null when not within the limit, or not as PDFium reads it.</summary>
+        public byte[]? Body(PdfDictionary form)
+        {
+            if (!_bodies.TryGetValue(form, out var body)) _bodies[form] = body = _decoder.TryDecode(form);
+            return body;
+        }
+
+        /// <summary>A font dictionary's metrics, read once per page.</summary>
+        public FontMetrics? Font(PdfDictionary? font)
+        {
+            if (font is null) return null;
+            if (!_fonts.TryGetValue(font, out var metrics)) _fonts[font] = metrics = (_reader ??= new FontReader(Tick)).Read(font);
+            return metrics;
+        }
+
+        /// <summary>Room for a rewritten operator of <paramref name="length"/> characters; false (and the walk incomplete)
+        /// past <see cref="MaxRewrite"/>.</summary>
+        public bool TryRewrite(int length)
+        {
+            if (_rewrite + length + SpliceOverhead > MaxRewrite)
+            {
+                Incomplete = true;
+                return false;
+            }
+            _rewrite += length + SpliceOverhead;
+            return true;
+        }
+
+        /// <summary>Characters a rewritten operator may still hold.</summary>
+        public long RewriteLeft => MaxRewrite - _rewrite - SpliceOverhead;
+
+        /// <summary>The first /HisuiFm{n} not in <paramref name="dict"/>, looked for from the last one given (names are only
+        /// added while walking, so it is the first free one from 1, found without trying every one before it).</summary>
+        public string FreshName(PdfDictionary dict)
+        {
+            for (var i = _nextName.GetValueOrDefault(dict, 1); ; i++)
+                if (!dict.Elements.ContainsKey($"/HisuiFm{i}"))
+                {
+                    _nextName[dict] = i + 1;
+                    return $"/HisuiFm{i}";
+                }
+        }
 
         public bool TryEnter(PdfDictionary form, int length)
         {
@@ -218,7 +418,7 @@ internal static class ContentTextRemover
     /// from the graphics state in force where it is drawn.
     /// </summary>
     private sealed class Rewriter(
-        byte[] src, PdfDictionary? resources, PdfDocument document, IReadOnlyList<Region> regions, int[] removed,
+        byte[] src, PdfDictionary? resources, IReadOnlyList<Region> regions, int[] removed,
         GraphicsState initial, int depth, FormWalk walk, bool walkForms = true)
     {
         private const int MaxFormDepth = 8; // forms can nest (or, in broken files, loop)
@@ -227,10 +427,34 @@ internal static class ContentTextRemover
         /// is incomplete.</summary>
         private const int MaxArrayNesting = 512;
 
-        private readonly FontTable fonts = new(resources?.Elements.GetDictionary("/Font"));
+        /// <summary>
+        /// Most tokens kept at once: the operands read since the last operator and the items of the arrays among them
+        /// (nested ones too). They are let go at each operator, so this caps what one operator holds, not the stream. PDFium
+        /// keeps 16 operands per operator; the longest real operand is a TJ array, two items per glyph at most, so this
+        /// lets one TJ show 131,000 glyphs (dozens of densely set pages). Past it the read stops and the walk is
+        /// incomplete. Kept, a token takes about 100 bytes: this bounds them to about 26 MB.
+        /// </summary>
+        private const int MaxHeldTokens = 1 << 18;
+
+        /// <summary>Longest string read (decoded bytes): PDFium keeps the first 32,767 bytes of a longer one (literal or
+        /// hex, and shows only those), so past it the read stops. It bounds a string's memory too.</summary>
+        public const int MaxStringBytes = 32_767;
+
+        /// <summary>Longest word read (a name with its '/', a number, an operator): PDFium keeps the first 255 bytes of a
+        /// longer one (a longer number is another number), so past it the read stops.</summary>
+        public const int MaxWordBytes = 255;
+
+        /// <summary>Where the page's content streams were joined (<see cref="JoinedContent.Joins"/>); none in a form.</summary>
+        public int[] Joins { get; init; } = [];
+
+        private readonly FontTable fonts = new(resources?.Elements.GetDictionary("/Font"), walk);
         private int _pos;
         private int _arrays;
-        private bool _tooDeep;
+        private int _held;
+
+        /// <summary>The read stopped before the end (arrays nested too deep, too many tokens held, the rewrite past its
+        /// size): the rest was not looked at, so nothing is rewritten and the walk is incomplete.</summary>
+        private bool _stopped;
 
         /// <summary>What <see cref="Next"/> has open: arrays being read and inline images ("BI") whose "ID" is still to
         /// come, innermost on top.</summary>
@@ -246,13 +470,19 @@ internal static class ContentTextRemover
             var operands = new List<Token>();
             while (Next() is { } token)
             {
-                if (token.Kind != Kind.Operator) { operands.Add(token); continue; }
+                if (token.Kind != Kind.Operator)
+                {
+                    if (!Hold()) break;
+                    operands.Add(token);
+                    continue;
+                }
                 Execute(token, operands);
                 operands.Clear();
+                _held = 0;
             }
-            // Arrays nested past the limit: the rest of the stream was not read, its glyphs not looked at.
-            if (_tooDeep) walk.Incomplete = true;
-            if (_tooDeep || _splices.Count == 0) return null;
+            // Stopped: the rest of the stream was not read, its glyphs not looked at.
+            if (_stopped) walk.Incomplete = true;
+            if (_stopped || _splices.Count == 0) return null;
 
             using var output = new MemoryStream(src.Length + 64);
             var at = 0;
@@ -264,6 +494,29 @@ internal static class ContentTextRemover
             }
             output.Write(src, at, src.Length - at);
             return output.ToArray();
+        }
+
+        /// <summary>One more token kept; past <see cref="MaxHeldTokens"/> the read stops.</summary>
+        private bool Hold()
+        {
+            if (++_held <= MaxHeldTokens) return true;
+            Stop();
+            return false;
+        }
+
+        /// <summary>Stops the read here: nothing more is read, nothing rewritten, the walk is incomplete.</summary>
+        private void Stop()
+        {
+            _stopped = true;
+            _pos = src.Length;
+        }
+
+        /// <summary>Replaces [<paramref name="start"/>, <paramref name="end"/>) with <paramref name="replacement"/>, within
+        /// the page's rewrite budget (past it the read stops).</summary>
+        private void Splice(int start, int end, string replacement)
+        {
+            if (walk.TryRewrite(replacement.Length)) _splices.Add((start, end, replacement));
+            else Stop();
         }
 
         private void Execute(Token op, List<Token> args)
@@ -298,7 +551,7 @@ internal static class ContentTextRemover
                     MoveLine(0, -_gs.Leading);
                     Show(op, args, [args[2]], prefix: $"{Fmt(N(0))} Tw {Fmt(N(1))} Tc T* "); break;
                 case "TJ" when args.Count == 1 && args[0].Kind == Kind.Array:
-                    Show(op, args, args[0].Items, prefix: ""); break;
+                    Show(op, args, args[0].Items!, prefix: ""); break;
                 case "Do" when args.Count == 1 && args[0].Kind == Kind.Name:
                     DrawForm(op, args[0]); break;
             }
@@ -318,7 +571,13 @@ internal static class ContentTextRemover
                 walk.Incomplete = true; // its glyphs were not looked at
                 return;
             }
-            if (form.Stream?.UnfilteredValue is not { Length: > 0 } body) return;
+            if (form.Stream is null) return;
+            if (walk.Body(form) is not { } body)
+            {
+                walk.Incomplete = true; // not decoded within the limit, or not as PDFium reads it: its glyphs not looked at
+                return;
+            }
+            if (body.Length == 0) return;
             if (!walk.TryEnter(form, body.Length)) return; // drawing itself, or past the work cap (marks the walk incomplete)
 
             var state = _gs;
@@ -327,10 +586,15 @@ internal static class ContentTextRemover
             // A form without its own resources uses those of the stream that draws it.
             var formResources = form.Elements.GetDictionary("/Resources") ?? resources;
             byte[]? edited;
-            try { edited = new Rewriter(body, formResources, document, regions, removed, state, depth + 1, walk).Run(); }
+            try { edited = new Rewriter(body, formResources, regions, removed, state, depth + 1, walk).Run(); }
             finally { walk.Leave(form); }
             if (edited is null) return;
 
+            var fresh = walk.FreshName(xobjects);
+            Splice(name.Start, op.End, $"{fresh} Do");
+            if (_stopped) return;
+
+            var document = walk.Document;
             var copy = new PdfDictionary(document);
             foreach (var key in form.Elements.Keys)
                 if (key is not ("/Length" or "/Filter" or "/DecodeParms"))
@@ -339,16 +603,7 @@ internal static class ContentTextRemover
                 copy.Elements["/Resources"] = formResources;
             copy.CreateStream(edited);
             document.Internals.AddObject(copy);
-
-            var fresh = FreshName(xobjects);
             xobjects.Elements[fresh] = copy.Reference;
-            _splices.Add((name.Start, op.End, $"{fresh} Do"));
-        }
-
-        private static string FreshName(PdfDictionary dict)
-        {
-            for (var i = 1; ; i++)
-                if (!dict.Elements.ContainsKey($"/HisuiFm{i}")) return $"/HisuiFm{i}";
         }
 
         private static double Num(PdfArray array, int index) => (array.Elements[index] is PdfReference r ? r.Value : array.Elements[index]) switch
@@ -375,19 +630,33 @@ internal static class ContentTextRemover
             var kept = new List<byte>();
             var any = false;
 
+            // The operator written instead must fit what is left of the rewrite budget; past it the read stops.
+            var over = false;
+
             void FlushKept()
             {
                 if (kept.Count == 0) return;
-                parts.Append('<').Append(Convert.ToHexString(kept.ToArray())).Append('>');
+                if (parts.Length + 2L * kept.Count + 2 > walk.RewriteLeft) over = true;
+                else parts.Append('<').Append(Convert.ToHexString(kept.ToArray())).Append('>');
                 kept.Clear();
+            }
+
+            bool Fits()
+            {
+                if (!over && parts.Length <= walk.RewriteLeft) return true;
+                walk.Incomplete = true;
+                Stop();
+                return false;
             }
 
             foreach (var item in items)
             {
+                walk.Tick();
                 if (item.Kind == Kind.Number)
                 {
                     FlushKept();
                     parts.Append(' ').Append(Fmt(item.Number)).Append(' ');
+                    if (!Fits()) return;
                     _tm = Matrix.Translate(-item.Number / 1000 * fs * th, 0) * _tm;
                     continue;
                 }
@@ -397,6 +666,7 @@ internal static class ContentTextRemover
                 var step = font.TwoByte ? 2 : 1;
                 for (var i = 0; i + step <= bytes.Length; i += step)
                 {
+                    walk.Tick();
                     var code = step == 2 ? (bytes[i] << 8) | bytes[i + 1] : bytes[i];
                     var w0 = font.Width(code) / 1000;
                     var spacing = _gs.CharSpacing + (step == 1 && code == 32 ? _gs.WordSpacing : 0);
@@ -410,6 +680,7 @@ internal static class ContentTextRemover
                         FlushKept();
                         // The same displacement the glyph had, so everything after it stays put.
                         parts.Append(' ').Append(Fmt(-tx * 1000 / (fs * th))).Append(' ');
+                        if (!Fits()) return;
                     }
                     else
                     {
@@ -420,9 +691,9 @@ internal static class ContentTextRemover
             }
             FlushKept();
 
-            if (!any) return;
+            if (!any || !Fits()) return;
             var start = args.Count > 0 ? args[0].Start : op.Start;
-            _splices.Add((start, op.End, $"{prefix}[{parts.ToString().Trim()}] TJ"));
+            Splice(start, op.End, $"{prefix}[{parts.ToString().Trim()}] TJ");
         }
 
         /// <summary>The group of the region holding the glyph about to be shown (centre test), or -1.</summary>
@@ -453,27 +724,28 @@ internal static class ContentTextRemover
         /// "ID" is still to come) is kept on <see cref="_open"/>, innermost last, and each token read goes to the
         /// innermost one (an array keeps it, an inline image's dictionary skips it) or, when nothing is open, is returned.
         /// The end of the stream closes what is open, innermost first. Arrays nested past
-        /// <see cref="MaxArrayNesting"/> stop the read (<see cref="_tooDeep"/>).
+        /// <see cref="MaxArrayNesting"/>, and tokens kept (array items, inline images still open) past
+        /// <see cref="MaxHeldTokens"/>, stop the read (<see cref="_stopped"/>).
         /// </summary>
         private Token? Next()
         {
             while (true)
             {
+                walk.Tick();
                 Token token;
                 if (!SkipWhiteAndComments())
                 {
-                    if (_tooDeep || _open.Count == 0) return null;
+                    if (_stopped || _open.Count == 0) return null;
                     token = Close(_open.Pop());
                 }
                 else if (src[_pos] == '[')
                 {
-                    if (_tooDeep || _arrays >= MaxArrayNesting)
+                    if (_arrays >= MaxArrayNesting)
                     {
-                        _tooDeep = true;
-                        _pos = src.Length;
+                        Stop();
                         return null;
                     }
-                    _open.Push(new Token { Kind = Kind.Array, Start = _pos++ });
+                    _open.Push(new Token { Kind = Kind.Array, Start = _pos++, Items = [] });
                     _arrays++;
                     continue;
                 }
@@ -482,6 +754,7 @@ internal static class ContentTextRemover
                     token = Simple();
                     if (token.Kind == Kind.Operator && token.Text == "BI")
                     {
+                        if (!Hold()) return null;
                         _open.Push(token);
                         continue;
                     }
@@ -499,7 +772,8 @@ internal static class ContentTextRemover
                             token = Close(_open.Pop());
                             continue;
                         }
-                        open.Items.Add(token);
+                        if (!Hold()) return null;
+                        open.Items!.Add(token);
                         break;
                     }
                     if (token.Kind == Kind.Operator && token.Text == "ID")
@@ -523,6 +797,13 @@ internal static class ContentTextRemover
                 if (_pos >= src.Length) return false;
                 if (src[_pos] != '%') return true;
                 while (_pos < src.Length && src[_pos] is not (10 or 13)) _pos++;
+                if (IsJoin(_pos))
+                {
+                    // PDFium reads on into the next stream (joined with a space): what follows is part of the comment
+                    // there, and would show once the streams are written as one.
+                    Stop();
+                    return false;
+                }
             }
         }
 
@@ -554,24 +835,53 @@ internal static class ContentTextRemover
                 case (byte)'/':
                     _pos++;
                     while (_pos < src.Length && !IsWhite(src[_pos]) && !IsDelimiter(src[_pos])) _pos++;
+                    if (_pos - start > MaxWordBytes) return TooLong();
                     return new Token { Kind = Kind.Name, Start = start, End = _pos, Text = Encoding.Latin1.GetString(src, start, _pos - start) };
             }
 
             while (_pos < src.Length && !IsWhite(src[_pos]) && !IsDelimiter(src[_pos])) _pos++;
             if (_pos == start) _pos++; // stray byte: always make progress
+            if (_pos - start > MaxWordBytes) return TooLong();
             var text = Encoding.Latin1.GetString(src, start, _pos - start);
             if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && (char.IsDigit(text[^1]) || text[^1] == '.'))
                 return new Token { Kind = Kind.Number, Start = start, End = _pos, Number = number, Text = text };
             return new Token { Kind = Kind.Operator, Start = start, End = _pos, Text = text };
         }
 
+        /// <summary>A token past <see cref="MaxWordBytes"/> or <see cref="MaxStringBytes"/>: the read stops here.</summary>
+        private Token TooLong()
+        {
+            Stop();
+            return new Token { Kind = Kind.Other, Start = src.Length, End = src.Length };
+        }
+
+        /// <summary>Whether a join between two of the page's streams is at <paramref name="at"/>.</summary>
+        private bool IsJoin(int at) => Joins.Length > 0 && Array.BinarySearch(Joins, at) >= 0;
+
+        /// <summary>Whether a join between two of the page's streams is in [<paramref name="from"/>, <paramref name="to"/>).</summary>
+        private bool JoinIn(int from, int to)
+        {
+            if (Joins.Length == 0) return false;
+            var i = Array.BinarySearch(Joins, from);
+            if (i < 0) i = ~i;
+            return i < Joins.Length && Joins[i] < to;
+        }
+
+        /// <summary>A literal string's bytes; past <see cref="MaxStringBytes"/>, or running from one of the page's streams
+        /// into the next (PDFium reads a space there, the joined content a line feed), the read stops (empty bytes).</summary>
         private byte[] LiteralString()
         {
+            var start = _pos;
             var bytes = new List<byte>();
             var depth = 0;
             _pos++; // (
             while (_pos < src.Length)
             {
+                if (bytes.Count > MaxStringBytes)
+                {
+                    Stop();
+                    return [];
+                }
                 var b = src[_pos++];
                 if (b == '(') { depth++; bytes.Add(b); }
                 else if (b == ')') { if (depth-- == 0) break; bytes.Add(b); }
@@ -600,21 +910,51 @@ internal static class ContentTextRemover
                 }
                 else bytes.Add(b);
             }
+            if (bytes.Count > MaxStringBytes || JoinIn(start, _pos))
+            {
+                Stop();
+                return [];
+            }
             return [.. bytes];
         }
 
+        /// <summary>A hex string's bytes, decoded as they are read (white space and other bytes skipped, an odd last
+        /// digit followed by 0); past <see cref="MaxStringBytes"/> the read stops (empty bytes).</summary>
         private byte[] HexString()
         {
             _pos++; // <
-            var digits = new StringBuilder();
+            var bytes = new List<byte>();
+            var high = -1;
             while (_pos < src.Length && src[_pos] != '>')
             {
-                if (Uri.IsHexDigit((char)src[_pos])) digits.Append((char)src[_pos]);
-                _pos++;
+                var c = src[_pos++];
+                var v = c is >= (byte)'0' and <= (byte)'9' ? c - '0' : c is >= (byte)'a' and <= (byte)'f' ? c - 'a' + 10
+                    : c is >= (byte)'A' and <= (byte)'F' ? c - 'A' + 10 : -1;
+                if (v < 0) continue;
+                if (high < 0)
+                {
+                    high = v;
+                    continue;
+                }
+                if (bytes.Count == MaxStringBytes)
+                {
+                    Stop();
+                    return [];
+                }
+                bytes.Add((byte)(high << 4 | v));
+                high = -1;
             }
             _pos++; // >
-            if (digits.Length % 2 == 1) digits.Append('0');
-            return Convert.FromHexString(digits.ToString());
+            if (high >= 0)
+            {
+                if (bytes.Count == MaxStringBytes)
+                {
+                    Stop();
+                    return [];
+                }
+                bytes.Add((byte)(high << 4));
+            }
+            return [.. bytes];
         }
 
         private void SkipDictionary()

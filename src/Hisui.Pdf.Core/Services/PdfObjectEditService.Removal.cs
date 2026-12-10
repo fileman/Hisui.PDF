@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Hisui.Pdf.Core.Model;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Advanced;
@@ -23,6 +24,12 @@ internal sealed partial class PdfObjectEditService
 
     /// <summary>Most items visited to tell whether removed objects are still referenced.</summary>
     private const int MaxReachabilityItems = 5_000_000;
+
+    /// <summary>Largest removed stream (stored bytes) whose copies are looked for; a larger one may stay in the file.</summary>
+    private const long MaxDigestStreamBytes = 64L << 20;
+
+    /// <summary>Most stored bytes digested to find copies of removed streams (theirs and those of the same length).</summary>
+    private const long MaxDigestBytes = 256L << 20;
 
     /// <summary>
     /// For a deleted or replaced XObject drawing: the objects it drew (the XObject and its masks) and, when the resource
@@ -335,13 +342,35 @@ internal sealed partial class PdfObjectEditService
     /// Whether any of <paramref name="objects"/>, or any indirect object they refer to directly (from their own
     /// entries, through direct dictionaries and arrays only), is still reachable from the document's catalog or
     /// information dictionary (what PDFsharp writes; it leaves out objects nothing refers to): an object the removed ones
-    /// share with anything else stays in the file. True too when the document is too large to tell.
+    /// share with anything else stays in the file. So does an identical copy of a removed stream under another object
+    /// number (pages imported or merged twice keep one each): a reachable stream with the same stored bytes (length and
+    /// SHA-256) is one, whatever its dictionary holds: the bytes, not the keys around them, are what stays in the file.
+    /// True too when the document is too large to tell, a removed stream is larger than
+    /// <see cref="MaxDigestStreamBytes"/>, or the bytes to compare pass <see cref="MaxDigestBytes"/>.
     /// </summary>
     private static bool StillReferenced(PdfDocument doc, List<PdfObject> objects, CancellationToken ct)
     {
         if (objects.Count == 0) return false;
         var targets = new HashSet<PdfObject>(objects, ReferenceEqualityComparer.Instance);
         var visits = 0;
+
+        // The removed streams' digests, by stored length.
+        var copies = new Dictionary<long, List<byte[]>>();
+        long digested = 0;
+        byte[]? Digest(byte[] raw)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (raw.LongLength > MaxDigestStreamBytes || (digested += raw.LongLength) > MaxDigestBytes) return null;
+            return SHA256.HashData(raw);
+        }
+        foreach (var o in objects)
+        {
+            if (o is not PdfDictionary { Stream: not null } removedStream) continue;
+            var raw = removedStream.Stream.Value ?? [];
+            if (Digest(raw) is not { } digest) return true;
+            if (!copies.TryGetValue(raw.LongLength, out var list)) copies[raw.LongLength] = list = [];
+            list.Add(digest);
+        }
 
         // What the removed objects refer to directly.
         var direct = new Stack<PdfItem>();
@@ -382,6 +411,11 @@ internal sealed partial class PdfObjectEditService
             if ((visits & 4095) == 0) ct.ThrowIfCancellationRequested();
             if (Resolve(pending.Pop()) is not PdfObject item || !seen.Add(item)) continue;
             if (targets.Contains(item)) return true;
+            if (item is PdfDictionary { Stream.Value: { } stored } && copies.TryGetValue(stored.LongLength, out var candidates))
+            {
+                if (Digest(stored) is not { } digest) return true;
+                if (candidates.Any(c => c.AsSpan().SequenceEqual(digest))) return true;
+            }
             switch (item)
             {
                 case PdfDictionary d:

@@ -481,6 +481,7 @@ public sealed partial class PdfObjectEditServiceTests
     [InlineData("/Filter /LZWDecode")]
     [InlineData("/Filter /Foo")]
     [InlineData("/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>")]
+    [InlineData("/Filter /LZWDecode /DecodeParms << /Predictor 12 /Columns 1 >>")]
     public async Task ContentInFiltersThatCannotBeRead_GivesATypedResult(string filter)
     {
         var pdf = Common(new RawPdf()
@@ -543,10 +544,10 @@ public sealed partial class PdfObjectEditServiceTests
 
     /// <summary>The glyphs <see cref="ContentTextRemover"/> takes out of <see cref="PlainText"/> on a page holding it and
     /// then <paramref name="after"/>.</summary>
-    private static int RemovedFromPlainText(string after)
+    private static int RemovedFromPlainText(string after, CancellationToken ct = default)
     {
         using var doc = PdfReader.Open(new MemoryStream(PageWith(PlainText + after)), PdfDocumentOpenMode.Modify);
-        return ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1)[0];
+        return ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1, ct: ct)[0];
     }
 
     [Theory]
@@ -575,6 +576,281 @@ public sealed partial class PdfObjectEditServiceTests
         // Text after an inline image whose data looks like a string is still read.
         using var doc = PdfReader.Open(new MemoryStream(PageWith("BI /W 3 /H 1 /CS /G /BPC 8 ID (a) EI\n" + PlainText)), PdfDocumentOpenMode.Modify);
         Assert.Equal(11, ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1)[0]);
+    }
+
+    // ── text remover: exact output and bounds ────────────────────────────────
+
+    /// <summary>A page whose two content streams mix what the text remover must copy unchanged around the glyphs it takes
+    /// out: marked content with a property list holding a string with "&gt;&gt;", a TJ holding a nested array, hex and
+    /// escaped strings, "BI"/"EI" in a comment and in a string, an inline image whose dictionary holds arrays, ' and ".</summary>
+    private static byte[] GoldenPage() => PageWith(
+        "/Span << /MCID 0 /Alt (a \\) [x] >> ) >> BDC\n" +
+        "BT /F2 12 Tf 20 120 Td [(pla) -20 [(in) 5] <20776F> (r\\\\ds\\051) (tail words) 30] TJ ET EMC\n" +
+        "% BI /W 1 /H 1 ID x EI inside a comment\n" +
+        "q 10 0 0 10 300 300 cm BI /W 1 /H 1 /CS /G /BPC 8 /D [1 0] /DP << /K [-1] >> ID a EI Q\n",
+        more: raw => raw
+            .Obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents [4 0 R 11 0 R] " +
+                    "/Resources << /Font << /F1 5 0 R /F2 10 0 R >> /XObject << /Im1 6 0 R >> /Shading << /Sh0 7 0 R >> >> >>")
+            .Stream(11, "", "BT /F2 12 Tf 20 200 Td (keep BI and EI) Tj ET\nBT /F2 12 Tf 14 TL 20 134 Td (pl\\(ain\\)) ' 1 0.5 (ab) \" ET\n"));
+
+    /// <summary>What the text remover wrote for <see cref="GoldenPage"/> before its work was bounded: the streams joined
+    /// (a line feed before each), only the text-showing operators that lost glyphs rewritten.</summary>
+    private const string GoldenRewrite =
+        "\nq 100 0 0 80 50 250 cm /Im1 Do Q\n" +
+        "/Span << /MCID 0 /Alt (a \\) [x] >> ) >> BDC\n" +
+        "BT /F2 12 Tf 20 120 Td [-500  -500  -500  -20  -500  -500  -500  -500  -500  -500  -500  -500  -500  -500 <696C20776F726473> 30] TJ ET EMC\n" +
+        "% BI /W 1 /H 1 ID x EI inside a comment\n" +
+        "q 10 0 0 10 300 300 cm BI /W 1 /H 1 /CS /G /BPC 8 /D [1 0] /DP << /K [-1] >> ID a EI Q\n" +
+        "\nBT /F2 12 Tf 20 200 Td (keep BI and EI) Tj ET\n" +
+        "BT /F2 12 Tf 14 TL 20 134 Td T* [-500  -500  -500  -500  -500  -500  -500] TJ 1 Tw 0.5 Tc T* [-541.667  -541.667] TJ ET\n";
+
+    [Fact]
+    public void TextRemover_RewritesAMixedPageByteForByte()
+    {
+        using var doc = PdfReader.Open(new MemoryStream(GoldenPage()), PdfDocumentOpenMode.Modify);
+        var page = doc.Pages[0];
+
+        var removed = ContentTextRemover.Remove(page, [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1);
+
+        Assert.Equal(22, removed[0]);
+        var single = Assert.Single(page.Contents.Elements);
+        Assert.Equal(GoldenRewrite, Encoding.Latin1.GetString(((PdfDictionary)((PdfReference)single).Value).Stream.Value));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task TextRemover_ALongTJ_IsRewritten_AndOnePastTheHeldTokenCap_IsNot()
+    {
+        await Task.Yield();
+        var ct = TestContext.Current.CancellationToken;
+        // 13 glyphs fall in the region: "plain words" and the first two "a". 100,000 glyphs with an adjustment after each
+        // (200,002 items) is far past any real line, and under the cap; 150,000 (300,002 items) is past it: nothing removed.
+        Assert.Equal(13, RemovedFromPlainText("BT /F2 12 Tf 20 120 Td [(plain words) " + Repeat("(a) 0 ", 100_000) + "] TJ ET\n", ct) - 11);
+        Assert.Equal(0, RemovedFromPlainText("BT /F2 12 Tf 20 120 Td [(plain words) " + Repeat("(a) 0 ", 150_000) + "] TJ ET\n", ct));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task TextRemover_ARewritePastItsBudget_RemovesNothing()
+    {
+        await Task.Yield();
+        var ct = TestContext.Current.CancellationToken;
+        // Every glyph shown on one spot (-6 Tc undoes the 6 pt advance) and in the region: each becomes " 0 " in the TJ
+        // written instead. A million of them (40 strings of 25,000) fit the budget; 12 million (36 million characters) do
+        // not, and the walk stops with nothing removed, so the callers cover the text.
+        var show = "BT /F2 12 Tf -6 Tc 20 120 Td (" + new string('a', 25_000) + ") Tj ET\n";
+        Assert.Equal(11 + 1_000_000, RemovedFromPlainText(Repeat(show, 40), ct));
+        Assert.Equal(0, RemovedFromPlainText(Repeat(show, 480), ct));
+    }
+
+    /// <summary>A Type0 font (Identity-H, object 21, its CID font 22 and descriptor 23) whose /W is <paramref name="widths"/>.</summary>
+    internal static RawPdf Type0Font(RawPdf raw, string widths) => raw
+        .Obj(21, "<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [22 0 R] >>")
+        .Obj(22, "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> " +
+                 $"/FontDescriptor 23 0 R /DW 1000 /W [{widths}] >>")
+        .Obj(23, "<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>");
+
+    [Fact(Timeout = 60_000)]
+    public async Task TextRemover_AFormDrawnManyTimes_IsWalkedInLinearTime()
+    {
+        await Task.Yield();
+        // Fm1 shows text in a Type0 font whose /W gives 65,536 widths, and loses a glyph on each of 50,000 drawings. Each
+        // drawing loaded the font again (3.3 billion writes), and named its edited copy by trying /HisuiFm1, /HisuiFm2, …
+        // from the first (1.25 billion tries).
+        const int drawings = 50_000;
+        var pdf = PageWith(Repeat("/Fm1 Do ", drawings) + "\n", "/Fm1 20 0 R", more: raw => Type0Font(raw, "0 65535 500")
+            .Stream(20, FormDict + " /Resources << /Font << /F0 21 0 R /F2 10 0 R >> >>",
+                "BT /F0 12 Tf 20 300 Td <00410042> Tj ET BT /F2 12 Tf 20 120 Td (a) Tj ET"));
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+
+        var removed = ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1,
+            ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(drawings, removed[0]);
+        var xobjects = doc.Pages[0].Resources.Elements.GetDictionary("/XObject")!;
+        Assert.True(xobjects.Elements.ContainsKey($"/HisuiFm{drawings}"));
+        Assert.False(xobjects.Elements.ContainsKey($"/HisuiFm{drawings + 1}"));
+    }
+
+    [Theory]
+    [InlineData("0 65535 500 65 [700] 66 [700]", 4)]    // a width for every CID, two of them overridden
+    [InlineData("0 65535 500 0 65535 600 65 66 700", 4)] // the same CIDs written again: still 65,536 widths
+    [InlineData("0 65535 500 65536 [700]", 0)]          // a 65,537th CID: not a font
+    public void TextRemover_AWidthTable_IsBoundedByTheCidsItGivesWidthsTo(string widths, int expected)
+    {
+        // F2 is a Type0 font here; both shows of <00410042> fall in the region, two glyphs each.
+        var pdf = PageWith("BT /F2 12 Tf 20 120 Td <00410042> Tj ET BT /F2 12 Tf 20 125 Td <00410042> Tj ET\n",
+            more: raw => Type0Font(raw, widths)
+                .Obj(10, "<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [22 0 R] >>"));
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+
+        Assert.Equal(expected, ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1,
+            ct: TestContext.Current.CancellationToken)[0]);
+    }
+
+    [Theory]
+    [InlineData("/Subtype 5")]                                               // GetName: not a name
+    [InlineData("/Subtype /Type1 /FirstChar (x) /Widths [500]")]               // GetInteger: not an integer
+    [InlineData("/Subtype /Type0 /Encoding /Identity-H /DescendantFonts []")] // no descendant font
+    public void TextRemover_AFontOfWrongTypes_IsUnsupported(string entries)
+    {
+        // Text in it is left where it is (the callers cover it); the exception does not leave the remover.
+        var pdf = PageWith(PlainText, more: raw => raw.Obj(10, $"<< /Type /Font {entries} >>"));
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+
+        Assert.Equal(0, ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1)[0]);
+    }
+
+    /// <summary>Removes "plain words" from a page whose only content stream is <paramref name="stored"/>, Flate-filtered.</summary>
+    private static (int Removed, string? Content) RemovedFromFlate(byte[] stored)
+    {
+        var pdf = PageWith("", more: raw => raw.Stream(4, "/Filter /FlateDecode", stored, flate: false));
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+        var page = doc.Pages[0];
+        var removed = ContentTextRemover.Remove(page, [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1, ct: TestContext.Current.CancellationToken)[0];
+        return (removed, page.Elements["/Contents"] is PdfContents contents
+            ? Encoding.Latin1.GetString(((PdfDictionary)((PdfReference)contents.Elements[0]).Value).Stream.Value)
+            : null);
+    }
+
+    [Fact]
+    public void TextRemover_FlateWithAWrongChecksum_IsReadWhole()
+    {
+        // As PDFsharp (and PDFium) read it: a zlib checksum check would lose the last chunk inflated, and the rewrite with it.
+        var content = PlainText + Repeat("q Q\n", 25_000) + "BT /F2 12 Tf 20 300 Td (the last words) Tj ET\n";
+        using var output = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            z.Write(Encoding.Latin1.GetBytes(content));
+        var stored = output.ToArray();
+        stored[^1] ^= 0xFF;
+
+        var (removed, rewritten) = RemovedFromFlate(stored);
+
+        Assert.Equal(11, removed);
+        Assert.EndsWith("(the last words) Tj ET\n", rewritten);
+    }
+
+    [Fact]
+    public void TextRemover_DamagedFlateData_LeavesThePage()
+    {
+        // A zlib header, a stored block holding the text and 100 kB more, then a block of a type that does not exist: what
+        // was read is not all there is (PDFium shows what precedes the damage; the last chunk read is lost here).
+        var data = Encoding.Latin1.GetBytes(PlainText + Repeat("q Q\n", 25_000));
+        var stored = new List<byte> { 0x78, 0x01 };
+        for (var at = 0; at < data.Length; at += 65_535)
+        {
+            var n = Math.Min(65_535, data.Length - at);
+            stored.AddRange([0x00, (byte)n, (byte)(n >> 8), (byte)~n, (byte)(~n >> 8)]);
+            stored.AddRange(data.AsSpan(at, n).ToArray());
+        }
+        stored.AddRange([0x06, 0, 0, 0, 0]);
+
+        var (removed, rewritten) = RemovedFromFlate([.. stored]);
+
+        Assert.Equal(0, removed);
+        Assert.Null(rewritten);
+    }
+
+    [Fact]
+    public void TextRemover_ACancelledToken_StopsIt()
+    {
+        using var doc = PdfReader.Open(new MemoryStream(PageWith(PlainText)), PdfDocumentOpenMode.Modify);
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1, ct: new CancellationToken(true)));
+    }
+
+    // ── tokens as PDFium reads them ──────────────────────────────────────────
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TextRemover_AStringPastPdfiumsLength_StopsTheWalk(bool hex)
+    {
+        // PDFium keeps the first 32,767 bytes of a string (literal or hex) and shows only those (rendered: the 32,768th
+        // glyph is not drawn). -6 Tc shows every glyph on one spot, in the region: a string that long loses them all;
+        // one byte more stops the walk, so nothing is taken out and the callers cover the text.
+        string Show(int n) => "BT /F2 12 Tf -6 Tc 20 120 Td " + (hex ? $"<{Repeat("61", n)}>" : $"({new string('a', n)})") + " Tj ET\n";
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.Equal(11 + 32_767, RemovedFromPlainText(Show(32_767), ct));
+        Assert.Equal(0, RemovedFromPlainText(Show(32_768), ct));
+    }
+
+    [Theory]
+    [InlineData("BT /F2 12 Tf {0} 200 Td (more) Tj ET\n")]         // a number
+    [InlineData("/Span{0} BMC EMC\n")]                              // a name
+    [InlineData("{0} q Q\n")]                                       // an operator
+    public void TextRemover_AWordPastPdfiumsLength_StopsTheWalk(string content)
+    {
+        // PDFium keeps the first 255 bytes of a word: 255 zeros and "20" are 0 to it (rendered at x = 0, not 20).
+        var ct = TestContext.Current.CancellationToken;
+        string Word(int length) => content.StartsWith('{')
+            ? new string('x', length)
+            : content.StartsWith("/Span") ? new string('x', length - 5) : new string('0', length - 2) + "20";
+        Assert.Equal(11, RemovedFromPlainText(string.Format(content, Word(255)), ct));
+        Assert.Equal(0, RemovedFromPlainText(string.Format(content, Word(256)), ct));
+    }
+
+    /// <summary>Removes "plain words" from a page whose content streams are <paramref name="streams"/>; the counts, and
+    /// whether the page's content was rewritten.</summary>
+    private static (int Removed, bool Rewritten) RemovedFromStreams(params string[] streams)
+    {
+        var raw = Common(new RawPdf()
+            .Obj(10, $"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{Repeat("500 ", 95)}] >>")
+            .Obj(1, Catalog)
+            .Obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .Obj(3, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents [{string.Join(' ', streams.Select((_, i) => $"{40 + i} 0 R"))}] " +
+                    "/Resources << /Font << /F2 10 0 R >> /XObject << /Im1 6 0 R >> >> >>"));
+        for (var i = 0; i < streams.Length; i++) raw = raw.Stream(40 + i, "", streams[i]);
+        using var doc = PdfReader.Open(new MemoryStream(raw.BuildClassic(1)), PdfDocumentOpenMode.Modify);
+        var page = doc.Pages[0];
+        var removed = ContentTextRemover.Remove(page, [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1,
+            ct: TestContext.Current.CancellationToken)[0];
+        return (removed, page.Elements["/Contents"] is PdfContents);
+    }
+
+    [Fact]
+    public void TextRemover_ACommentRunningIntoTheNextStream_LeavesThePage()
+    {
+        // PDFium joins a page's content streams with a space: a comment ending one stream goes on through the first line
+        // of the next ("hidden" is not drawn). Joined with a line feed and written as one, that line would show.
+        Assert.Equal((0, false), RemovedFromStreams(ImageDo + "% a comment", "BT /F2 12 Tf 20 200 Td (hidden) Tj ET\n" + PlainText));
+        // Ended in its own stream (a line feed, or a carriage return): read as it is.
+        Assert.Equal((11, true), RemovedFromStreams(ImageDo + "% a comment\r", "BT /F2 12 Tf 20 200 Td (shown) Tj ET\n" + PlainText));
+        Assert.Equal((11, true), RemovedFromStreams(ImageDo + "% a comment\n", PlainText));
+    }
+
+    [Fact]
+    public void TextRemover_AStringRunningIntoTheNextStream_LeavesThePage()
+    {
+        // PDFium reads "plain  words" (a space between the streams); joined with a line feed it would hold another byte.
+        Assert.Equal((0, false), RemovedFromStreams("BT /F2 12 Tf 20 120 Td (plain", " words) Tj ET\n"));
+        // A hex string skips white space: read as PDFium reads it.
+        Assert.Equal((11, true), RemovedFromStreams("BT /F2 12 Tf 20 120 Td <706C61696E", "20776F726473> Tj ET\n"));
+    }
+
+    [Fact]
+    public async Task TextDelete_OnAPageWhoseFlateDataIsDamaged_IsRefused()
+    {
+        // The text, 100 kB more, an invisible OCR layer (Tr 3), then damage: PDFium shows all that precedes the damage; the
+        // decoding here loses its last chunk read, with the invisible layer. A rewrite from it would drop that layer, and
+        // the check of the rendered result can't see it.
+        var ct = TestContext.Current.CancellationToken;
+        var data = Encoding.Latin1.GetBytes(PlainText + Repeat("q Q\n", 25_000) + "BT 3 Tr /F2 12 Tf 20 300 Td (invisible words) Tj ET\n");
+        var stored = new List<byte> { 0x78, 0x01 };
+        for (var at = 0; at < data.Length; at += 65_535)
+        {
+            var n = Math.Min(65_535, data.Length - at);
+            stored.AddRange([0x00, (byte)n, (byte)(n >> 8), (byte)~n, (byte)(~n >> 8)]);
+            stored.AddRange(data.AsSpan(at, n).ToArray());
+        }
+        stored.AddRange([0x06, 0, 0, 0, 0]);
+        var pdf = PageWith("", more: raw => raw.Stream(4, "/Filter /FlateDecode", [.. stored], flate: false));
+        Assert.Contains("invisible words", await new PdfTextExtractor().ExtractTextAsync(pdf, 0, ct)); // PDFium reads it
+        var text = (await _sut.ListObjectsAsync(pdf, 0, ct)).Objects.First(o => o.Kind == PdfPageObjectKind.Text && o.PageBounds.Bottom < 200);
+
+        var result = await _sut.DeleteAsync(pdf, text.Ref(0), ct);
+
+        Assert.Equal(PdfObjectEditStatus.TextNotRemovable, result.Status);
     }
 
     [Fact(Timeout = 60_000)]
@@ -755,7 +1031,7 @@ public sealed partial class PdfObjectEditServiceTests
 
     // ── content in filters decoded here ──────────────────────────────────────
 
-    private static byte[] Ascii85(byte[] data)
+    internal static byte[] Ascii85(byte[] data)
     {
         var text = new StringBuilder();
         for (var i = 0; i < data.Length; i += 4)
@@ -804,6 +1080,56 @@ public sealed partial class PdfObjectEditServiceTests
         using var output = new MemoryStream();
         using (var z = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true)) z.Write(data);
         return output.ToArray();
+    }
+
+    /// <summary>LZW as PDF writers encode it: a clear code first, codes of 9 to 12 bits (one code earlier with
+    /// <paramref name="earlyChange"/> 1), the table cleared when <paramref name="clearAt"/> codes are defined, 257 last.</summary>
+    internal static byte[] Lzw(byte[] data, int earlyChange = 1, int clearAt = 4093)
+    {
+        var output = new List<byte>();
+        ulong bits = 0;
+        int count = 0, next = 258, length = 9;
+        var table = new Dictionary<int, int>();
+        void Put(int code)
+        {
+            length = next + earlyChange > 2048 ? 12 : next + earlyChange > 1024 ? 11 : next + earlyChange > 512 ? 10 : 9;
+            bits = bits << length | (uint)code;
+            count += length;
+            for (; count >= 8; count -= 8) output.Add((byte)(bits >> (count - 8)));
+            bits &= (1UL << count) - 1;
+        }
+        Put(256);
+        var w = -1;
+        foreach (var b in data)
+        {
+            if (w < 0)
+            {
+                w = b;
+                continue;
+            }
+            if (table.TryGetValue(w << 8 | b, out var code))
+            {
+                w = code;
+                continue;
+            }
+            Put(w);
+            if (next < 4096) table[w << 8 | b] = next++;
+            if (next == clearAt)
+            {
+                Put(256);
+                next = 258;
+                table.Clear();
+            }
+            w = b;
+        }
+        if (w >= 0)
+        {
+            Put(w);
+            next++; // read after the last code, as if it had defined one
+        }
+        Put(257);
+        if (count > 0) output.Add((byte)(bits << (8 - count)));
+        return [.. output];
     }
 
     public static TheoryData<string> ChainedFilters => ["/ASCII85Decode /FlateDecode", "/ASCIIHexDecode", "/RunLengthDecode",
@@ -908,6 +1234,159 @@ public sealed partial class PdfObjectEditServiceTests
         // A chain, decoded stage by stage.
         var chained = Encoding.ASCII.GetBytes(Convert.ToHexString(Ascii85(Zlib(data))) + ">");
         Assert.Equal(data, PdfObjectEditService.DecodeForTesting(chained, ["/ASCIIHexDecode", "/ASCII85Decode", "/FlateDecode"]));
+    }
+
+    // ── LZW ──────────────────────────────────────────────────────────────────
+
+    /// <summary>Random bytes (with runs of zeros), and data that compresses well: codes defined by the code just read,
+    /// every code length, tables filled and cleared.</summary>
+    public static TheoryData<string, int> LzwData()
+    {
+        var data = new TheoryData<string, int>();
+        foreach (var kind in new[] { "empty", "one", "random", "zeros", "content" })
+            foreach (var early in new[] { 0, 1 })
+                data.Add(kind, early);
+        return data;
+    }
+
+    private static byte[] LzwSample(string kind)
+    {
+        var random = new Random(kind.Length);
+        switch (kind)
+        {
+            case "empty": return [];
+            case "one": return [42];
+            case "random":
+                var bytes = new byte[60_001];
+                random.NextBytes(bytes);
+                for (var i = 0; i < bytes.Length; i += random.Next(1, 64))
+                    bytes.AsSpan(i, Math.Min(random.Next(0, 24), bytes.Length - i)).Clear();
+                return bytes;
+            case "zeros": return new byte[200_000];
+            default: return Encoding.ASCII.GetBytes(string.Concat(Enumerable.Range(0, 4000).Select(i => $"BT /F2 12 Tf {i % 400} {i % 97} Td ({i}) Tj ET\n")));
+        }
+    }
+
+    private static PdfDictionary EarlyChangeParms(int early)
+    {
+        var parms = new PdfDictionary();
+        parms.Elements["/EarlyChange"] = new PdfInteger(early);
+        return parms;
+    }
+
+    [Theory]
+    [MemberData(nameof(LzwData))]
+    public void Lzw_RoundTrips_WithEitherEarlyChange_AndATableLeftFull(string kind, int early)
+    {
+        var data = LzwSample(kind);
+
+        Assert.Equal(data, PdfObjectEditService.DecodeForTesting(Lzw(data, early), ["/LZWDecode"], parms: [EarlyChangeParms(early)]));
+        Assert.Equal(data, PdfObjectEditService.DecodeForTesting(Lzw(data, early, clearAt: 0), ["/LZWDecode"], parms: [EarlyChangeParms(early)]));
+        // In a chain, a stage among others.
+        Assert.Equal(data, PdfObjectEditService.DecodeForTesting(Ascii85(Lzw(data, early)), ["/ASCII85Decode", "/LZWDecode"],
+            parms: [null, EarlyChangeParms(early)]));
+        if (early == 1) Assert.Equal(data, PdfObjectEditService.DecodeForTesting(Lzw(data), ["/LZWDecode"])); // the default
+    }
+
+    [Fact]
+    public void Lzw_ReadsTheCodeBeingDefinedAsPdfiumDoes_WherePdfSharpLosesAByte()
+    {
+        // "aaaa…" is all codes defined by the code just read (the previous code's bytes and their first again). PDFsharp
+        // writes only the previous code's bytes for them (it decoded find and replace's LZW content): 4,902 bytes of 5,000.
+        var data = new byte[5000];
+        Array.Fill(data, (byte)'a');
+        var encoded = Lzw(data);
+
+        Assert.Equal(data, PdfObjectEditService.DecodeForTesting(encoded, ["/LZWDecode"]));
+        Assert.NotEqual(data.Length, new PdfSharp.Pdf.Filters.LzwDecode().Decode(encoded, (PdfSharp.Pdf.Filters.FilterParms?)null).Length);
+    }
+
+    /// <summary>A page whose one content stream is <paramref name="content"/> LZW-encoded (with
+    /// <paramref name="early"/>, the table never cleared with <paramref name="neverCleared"/>).</summary>
+    private static byte[] LzwPage(string content, int early = 1, bool neverCleared = false) => PageWith("", more: raw =>
+        raw.Stream(4, $"/Filter /LZWDecode /DecodeParms << /EarlyChange {early} >>",
+            Lzw(Encoding.Latin1.GetBytes(content), early, neverCleared ? 0 : 4093), flate: false));
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    public async Task Lzw_ContentIsReadAsPdfiumReadsIt(int early, bool neverCleared)
+    {
+        // Text everywhere in 150 kB of content (every code length, the table filled): PDFium shows each piece, and the
+        // remover finds the glyphs where PDFium has them.
+        var ct = TestContext.Current.CancellationToken;
+        var content = PlainText + string.Concat(Enumerable.Range(0, 3000).Select(i => $"BT /F2 1 Tf {150 + i % 20 * 12} {10 + i / 20 * 2} Td (w{i}) Tj ET\n"));
+        var pdf = LzwPage(content, early, neverCleared);
+
+        var text = await new PdfTextExtractor().ExtractTextAsync(pdf, 0, ct);
+        Assert.Contains("plain words", text);
+        Assert.Contains("w2999", text);
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+        Assert.Equal(11, ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1, ct: ct)[0]);
+    }
+
+    [Fact]
+    public async Task Lzw_ContentOfAnySize_IsEdited()
+    {
+        // Over 64 kB stored: refused before (decoded whole by PDFsharp only within 4096 times its size).
+        var ct = TestContext.Current.CancellationToken;
+        var random = new Random(7);
+        var pdf = LzwPage(PlainText + string.Concat(Enumerable.Range(0, 20_000).Select(_ => $"{random.Next()} {random.Next()} m\n")) + "n\n");
+        var listing = await _sut.ListObjectsAsync(pdf, 0, ct);
+        Assert.Equal(PdfObjectEditStatus.Ok, listing.Status);
+
+        var result = await _sut.DeleteAsync(pdf, listing.Objects.Single(o => o.Kind == PdfPageObjectKind.Text).Ref(0), ct);
+
+        AssertOk(result);
+        Assert.DoesNotContain("plain words", await new PdfTextExtractor().ExtractTextAsync(result.Pdf!, 0, ct));
+    }
+
+    /// <summary>Zeros LZW-encoded as tightly as LZW goes: each code the one being defined, so the n-th after a clear
+    /// stands for n + 1 zeros; <paramref name="tables"/> tables filled (7,370,880 zeros each, from about 5 kB).</summary>
+    internal static byte[] LzwZeros(int tables)
+    {
+        var output = new List<byte>();
+        ulong bits = 0;
+        var count = 0;
+        void Put(int code, int length)
+        {
+            bits = bits << length | (uint)code;
+            count += length;
+            for (; count >= 8; count -= 8) output.Add((byte)(bits >> (count - 8)));
+            bits &= (1UL << count) - 1;
+        }
+        static int Length(int next) => next + 1 > 2048 ? 12 : next + 1 > 1024 ? 11 : next + 1 > 512 ? 10 : 9;
+        for (var t = 0; t < tables; t++)
+        {
+            Put(256, t == 0 ? 9 : 12);
+            Put(0, 9);
+            for (var m = 1; m <= 3838; m++) Put(257 + m, Length(258 + m));
+        }
+        Put(257, tables == 0 ? 9 : 12);
+        if (count > 0) output.Add((byte)(bits << (8 - count)));
+        return [.. output];
+    }
+
+    [Fact]
+    public void Lzw_ABomb_StopsAtTheLimit()
+    {
+        var one = PdfObjectEditService.DecodeForTesting(LzwZeros(1), ["/LZWDecode"]);
+        Assert.Equal(7_370_880, one.Length);
+        Assert.DoesNotContain(one, b => b != 0);
+
+        var ex = Assert.ThrowsAny<Exception>(() => PdfObjectEditService.DecodeForTesting(LzwZeros(40), ["/LZWDecode"], limit: 64L << 20));
+        Assert.Contains("past the work limits", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 0x80, 0x40, 0x80 })] // a clear, then a table code (258) with no previous code
+    [InlineData(new byte[] { 0x80, 0x10, 0x60, 0x80 })] // a clear, 'A', then 260 with only 258 to be defined
+    public void Lzw_CodesNotYetDefined_AreRefused(byte[] encoded)
+    {
+        var ex = Assert.ThrowsAny<Exception>(() => PdfObjectEditService.DecodeForTesting(encoded, ["/LZWDecode"]));
+        Assert.Contains("LZW data is damaged", ex.Message);
     }
 
     // ── JPEG colour spaces ───────────────────────────────────────────────────
@@ -1174,5 +1653,266 @@ public sealed class PdfObjectEditBudgetTests : IDisposable
         Assert.Equal(PdfObjectEditStatus.TooComplex, listing.Status);
         var allocated = GC.GetTotalAllocatedBytes(true) - before;
         Assert.True(allocated < 900L << 20, $"{allocated >> 20} MB"); // inflated whole: over 1280 MB
+    }
+
+    // ── the text remover, through object editing's text delete and through find and replace ──
+
+    private const string PlainText = "BT /F2 12 Tf 20 120 Td (plain words) Tj ET\n";
+
+    private static string Repeat(string s, int times) => string.Concat(Enumerable.Repeat(s, times));
+
+    /// <summary>One 400x400 page showing <paramref name="content"/> (stream 4, and stream 7 when given, in
+    /// <paramref name="filters"/>), with <paramref name="resources"/>: /F2 is Helvetica with widths (object 10).</summary>
+    private static byte[] TextPage(string content, Func<RawPdf, RawPdf>? more = null, byte[]? second = null, string filters = "",
+        string resources = "/Font << /F2 10 0 R >>")
+    {
+        var raw = new RawPdf()
+            .Obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+            .Obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .Obj(3, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents [4 0 R{(second is null ? "" : " 7 0 R")}] " +
+                    $"/Resources << {resources} >> >>")
+            .Stream(4, "", content)
+            .Obj(10, $"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{Repeat("500 ", 95)}] >>");
+        if (second is not null) raw.Stream(7, $"/Filter [{filters}]", second, flate: false);
+        return (more is null ? raw : more(raw)).BuildClassic(1);
+    }
+
+    /// <summary>Replaces "plain words" of <see cref="PlainText"/> by "other".</summary>
+    private static readonly TextReplacement PlainWords = new()
+    {
+        PageIndex = 0,
+        Covers = [new PdfRect(18 / 400.0, 266 / 400.0, 88 / 400.0, 282 / 400.0)],
+        NewText = "other",
+        OriginalText = "plain words",
+    };
+
+    private static async Task<byte[]> FindAndReplace(byte[] pdf, CancellationToken ct)
+    {
+        PdfSharp.Fonts.GlobalFontSettings.FontResolver ??= new BundledFontResolver(); // the new text is typed in Arial
+        return await new PdfTextEditService().ApplyReplacementsAsync(pdf, [PlainWords], ct);
+    }
+
+    /// <summary>The first content stream of page 0, decoded (the last one with <paramref name="last"/>).</summary>
+    private static string FirstContent(byte[] pdf, bool last = false)
+    {
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Import);
+        var elements = doc.Pages[0].Contents.Elements;
+        return Encoding.Latin1.GetString(((PdfDictionary)((PdfReference)elements[last ? elements.Count - 1 : 0]).Value).Stream.UnfilteredValue);
+    }
+
+    /// <summary>8 million operands with no operator after them, or as many items of an array: kept as tokens, about
+    /// 100 bytes each, 800 MB from 16 MB of content.</summary>
+    public static TheoryData<string> PilingUp => ["] ", "0 ", "[ 0 "];
+
+    private static string PiledUp(string unit) => PlainText + (unit == "[ 0 " ? "[ " + Repeat("0 ", 8_000_000) : Repeat(unit, 8_000_000));
+
+    [Theory(Timeout = 120_000)]
+    [MemberData(nameof(PilingUp))]
+    public async Task TextDelete_OperandsPilingUp_AreRefusedWithinMemory(string unit)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = TextPage(PiledUp(unit));
+        var text = (await _sut.ListObjectsAsync(pdf, 0, ct)).Objects.Single(o => o.Kind == PdfPageObjectKind.Text);
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await _sut.DeleteAsync(pdf, text.Ref(0), ct);
+
+        Assert.Equal(PdfObjectEditStatus.TextNotRemovable, result.Status);
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 256L << 20, $"{allocated >> 20} MB");
+    }
+
+    [Theory(Timeout = 120_000)]
+    [MemberData(nameof(PilingUp))]
+    public async Task FindAndReplace_OperandsPilingUp_CoverTheTextWithinMemory(string unit)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = TextPage(PiledUp(unit));
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await FindAndReplace(pdf, ct);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 256L << 20, $"{allocated >> 20} MB");
+        Assert.Contains(PlainText, FirstContent(result)); // not taken out: painted over
+        Assert.Matches(@"\sre\s", FirstContent(result, last: true));
+    }
+
+    /// <summary>/W making a font take a long time (the same 65,536 CIDs 200,000 times: 13 billion writes) or much memory
+    /// (256 ranges of 65,536 CIDs: 16.7 million widths, about 800 MB) to read.</summary>
+    public static TheoryData<string> WidthBombs => [Repeat("0 65535 1 ", 200_000), string.Concat(Enumerable.Range(0, 256).Select(k => $"{k << 16} {(k << 16) + 65535} 1 "))];
+
+    private static byte[] Type0TextPage(string widths) =>
+        TextPage(PlainText + "BT /F0 12 Tf 200 300 Td <00410042> Tj ET\n", raw => PdfObjectEditServiceTests.Type0Font(raw, widths),
+            resources: "/Font << /F0 21 0 R /F2 10 0 R >>");
+
+    [Theory(Timeout = 60_000)]
+    [MemberData(nameof(WidthBombs))]
+    public async Task TextDelete_AWidthTableBomb_IsRefusedInTimeAndMemory(string widths)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = Type0TextPage(widths);
+        var text = (await _sut.ListObjectsAsync(pdf, 0, ct)).Objects.Single(o => o.Kind == PdfPageObjectKind.Text && o.PageBounds.Left > 150);
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await _sut.DeleteAsync(pdf, text.Ref(0), ct);
+
+        Assert.Equal(PdfObjectEditStatus.TextNotRemovable, result.Status); // a font it can't read is one it can't edit
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 128L << 20, $"{allocated >> 20} MB");
+    }
+
+    [Theory(Timeout = 60_000)]
+    [MemberData(nameof(WidthBombs))]
+    public async Task FindAndReplace_AWidthTableBomb_IsReadInTimeAndMemory(string widths)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = Type0TextPage(widths);
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await FindAndReplace(pdf, ct);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 256L << 20, $"{allocated >> 20} MB");
+        Assert.DoesNotContain("plain words", FirstContent(result)); // its own font is read: taken out
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task TextRemover_AsFindAndReplaceCallsIt_StopsAContentBombAtTheBudget_AndLeavesThePage()
+    {
+        await Task.Yield();
+        // 400 MB of spaces in a few kilobytes: PDFsharp inflated it whole (reading PdfPage.Contents), then copied it to
+        // join the page's streams. (Find and replace's own cover step, through XGraphics, still reads PdfPage.Contents.)
+        var pdf = TextPage(PlainText, second: SpacesDeflatedTwice(400), filters: "/FlateDecode /FlateDecode");
+        using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Modify);
+        var page = doc.Pages[0];
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var removed = ContentTextRemover.Remove(page, [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1,
+            ct: TestContext.Current.CancellationToken);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 640L << 20, $"{allocated >> 20} MB");
+        Assert.Equal(0, removed[0]);
+        Assert.IsNotType<PdfContents>(page.Elements["/Contents"]); // not read through PDFsharp, not rewritten
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task FindAndReplace_AFormBomb_StopsAtTheBudget_AndCoversTheText()
+    {
+        // The same 400 MB in a form XObject the page draws.
+        var pdf = TextPage(PlainText + "/Fm1 Do\n", raw => raw.Stream(20,
+            "/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Filter [/FlateDecode /FlateDecode]", SpacesDeflatedTwice(400), flate: false),
+            resources: "/Font << /F2 10 0 R >> /XObject << /Fm1 20 0 R >>");
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await FindAndReplace(pdf, TestContext.Current.CancellationToken);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 384L << 20, $"{allocated >> 20} MB");
+        // The form was not read whole, so the walk is incomplete: the page's own glyphs are taken out, and all of the
+        // text is painted over too (zero counts), as for a form that draws itself.
+        Assert.DoesNotContain("plain words", FirstContent(result));
+        Assert.Matches(@"\sre\s", FirstContent(result, last: true));
+    }
+
+    /// <summary>LZW from before compression went Flate: alone, or under ASCII85.</summary>
+    public static TheoryData<string> LzwChains => ["/LZWDecode", "/ASCII85Decode /LZWDecode"];
+
+    private static byte[] InChain(string filters, byte[] lzw) => filters.StartsWith("/ASCII85") ? PdfObjectEditServiceTests.Ascii85(lzw) : lzw;
+
+    [Theory(Timeout = 120_000)]
+    [MemberData(nameof(LzwChains))]
+    public async Task FindAndReplace_AnLzwFormBomb_StopsAtTheBudget_AndCoversTheText(string filters)
+    {
+        // 147 MB of zeros from 100 kB: the form's walk stops at its budget (128 MB), and the text is painted over.
+        var pdf = TextPage(PlainText + "/Fm1 Do\n", raw => raw.Stream(20,
+            $"/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Filter [{filters}]", InChain(filters, PdfObjectEditServiceTests.LzwZeros(20)), flate: false),
+            resources: "/Font << /F2 10 0 R >> /XObject << /Fm1 20 0 R >>");
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        var result = await FindAndReplace(pdf, TestContext.Current.CancellationToken);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 384L << 20, $"{allocated >> 20} MB");
+        Assert.Matches(@"\sre\s", FirstContent(result, last: true));
+    }
+
+    [Theory(Timeout = 120_000)]
+    [MemberData(nameof(LzwChains))]
+    public async Task AnLzwContentBomb_StopsAtTheBudget(string filters)
+    {
+        // 295 MB of zeros from 200 kB, past a page's 256 MB: object editing refuses the page, the remover leaves it.
+        var ct = TestContext.Current.CancellationToken;
+        var bomb = InChain(filters, PdfObjectEditServiceTests.LzwZeros(40));
+        var pdf = PageWithContent(filters, bomb);
+        using var doc = PdfReader.Open(new MemoryStream(TextPage(PlainText, second: bomb, filters: filters)), PdfDocumentOpenMode.Modify);
+        var before = GC.GetTotalAllocatedBytes(true);
+
+        Assert.Equal(PdfObjectEditStatus.TooComplex, (await _sut.ListObjectsAsync(pdf, 0, ct)).Status);
+
+        var allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 640L << 20, $"{allocated >> 20} MB");
+        before = GC.GetTotalAllocatedBytes(true);
+
+        Assert.Equal(0, ContentTextRemover.Remove(doc.Pages[0], [new ContentTextRemover.Region(15, 110, 95, 140, 0)], 1, ct: ct)[0]);
+
+        allocated = GC.GetTotalAllocatedBytes(true) - before;
+        Assert.True(allocated < 640L << 20, $"{allocated >> 20} MB");
+        Assert.IsNotType<PdfContents>(doc.Pages[0].Elements["/Contents"]);
+    }
+
+    [Theory(Timeout = 120_000)]
+    [MemberData(nameof(LzwChains))]
+    public async Task FindAndReplace_LzwContentOfAnySize_IsTakenOut(string filters)
+    {
+        // Over 64 kB stored: find and replace painted the text over instead (decoded here only within 4096 times its size).
+        var random = new Random(11);
+        var content = PlainText + string.Concat(Enumerable.Range(0, 20_000).Select(_ => $"{random.Next()} {random.Next()} m\n")) + "n\n";
+        var stored = InChain(filters, PdfObjectEditServiceTests.Lzw(Encoding.Latin1.GetBytes(content)));
+        Assert.True(stored.Length > 64 << 10, $"{stored.Length} bytes");
+
+        var result = await FindAndReplace(TextPage("", second: stored, filters: filters), TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain("plain words", FirstContent(result));
+        Assert.DoesNotMatch(@"\sre\s", FirstContent(result, last: true)); // taken out, not painted over
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task FindAndReplace_ACommentRunningIntoTheNextStream_KeepsWhatItHides()
+    {
+        // PDFium joins the streams with a space: "hidden" is in the comment. Written as one stream joined with a line feed,
+        // it would show.
+        var ct = TestContext.Current.CancellationToken;
+        var pdf = TextPage(PlainText + "% a comment", second: Encoding.ASCII.GetBytes("BT /F2 12 Tf 20 200 Td (hidden) Tj ET\n"));
+        Assert.DoesNotContain("hidden", await new PdfTextExtractor().ExtractTextAsync(pdf, 0, ct));
+
+        var result = await FindAndReplace(pdf, ct);
+
+        Assert.DoesNotContain("hidden", await new PdfTextExtractor().ExtractTextAsync(result, 0, ct));
+        Assert.Matches(@"\sre\s", FirstContent(result, last: true)); // painted over instead
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task FindAndReplace_Cancelled_StopsInsideTheTextRemover()
+    {
+        // 2 million tokens after the text (about 500 checks of the token); cancelled at the 100th check, from inside the
+        // remover's walk: it stops at that very check. Before, it went on to the end once started.
+        var pdf = TextPage(PlainText + Repeat("0 n ", 1_000_000));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var checks = 0;
+        ContentTextRemover.CheckingForTesting.Value = () =>
+        {
+            if (++checks == 100) cts.Cancel();
+        };
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FindAndReplace(pdf, cts.Token));
+        }
+        finally
+        {
+            ContentTextRemover.CheckingForTesting.Value = null;
+        }
+        Assert.Equal(100, checks);
     }
 }

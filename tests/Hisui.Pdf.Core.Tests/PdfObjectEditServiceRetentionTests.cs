@@ -258,6 +258,14 @@ public sealed partial class PdfObjectEditServiceTests
         Assert.True(result.MayRetainRemovedData);
     }
 
+    /// <summary>Green8x8 with one byte changed: stored unlike Im1, so that no copy of the deleted image stays.</summary>
+    private static byte[] OneByteOffGreen8x8()
+    {
+        var img = Green8x8();
+        img[0] ^= 1;
+        return img;
+    }
+
     /// <summary>Deletes Im2 (green, at (250,250)-(350,330)), image XObject 30 with <paramref name="imageEntries"/>, on a page
     /// with <paramref name="pageEntries"/> and <paramref name="catalog"/>; objects 31 to 34 exist for them to refer to.</summary>
     private async Task<PdfObjectEditResult> DeleteImageWith(string imageEntries, string pageEntries = "", string catalog = Catalog,
@@ -266,7 +274,7 @@ public sealed partial class PdfObjectEditServiceTests
         var ct = TestContext.Current.CancellationToken;
         var pdf = PageWith("q 100 0 0 80 250 250 cm /Im2 Do Q\n", "/Im2 30 0 R", pageEntries: pageEntries, catalog: catalog,
             more: raw => raw
-                .Stream(30, ImageDict + " " + imageEntries, Green8x8())
+                .Stream(30, ImageDict + " " + imageEntries, OneByteOffGreen8x8())
                 .Obj(31, object31)
                 .Stream(32, "/Type /Metadata /Subtype /XML", "<x:xmpmeta>the photo's location</x:xmpmeta>")
                 .Obj(33, "<< /Type /Filespec /F (source.psd) /EF << /F 32 0 R >> /AFRelationship /Source >>")
@@ -304,6 +312,28 @@ public sealed partial class PdfObjectEditServiceTests
             .MayRetainRemovedData);
         // Referred to by the image only, it leaves with it.
         Assert.False((await DeleteImageWith(entries, object31: shared)).MayRetainRemovedData);
+    }
+
+    [Theory(Timeout = 60_000)]
+    [InlineData(true, "")]
+    [InlineData(true, " /Name /Copy /Interpolate true")] // other keys around the same bytes: they stay all the same
+    [InlineData(true, " /Filter /ASCIIHexDecode")]       // even a filter reading them as something else
+    [InlineData(false, "")]
+    public async Task Delete_OfAnImageWhoseIdenticalCopyStaysUnderAnotherNumber_SaysDataMayStay(bool identical, string copyEntries)
+    {
+        // Object 35 is stored as the deleted Im2 is, byte for byte (pages imported or merged twice keep a copy each): its
+        // data stays in the file. A stream of the same length holding other bytes is no copy.
+        var ct = TestContext.Current.CancellationToken;
+        var copy = Green8x8();
+        if (!identical) copy[0] = 1;
+        var pdf = PageWith("q 100 0 0 80 250 250 cm /Im2 Do Q\n", "/Im2 30 0 R", catalog: "<< /Type /Catalog /Pages 2 0 R /Other 35 0 R >>",
+            more: raw => raw.Stream(30, ImageDict, Green8x8(), flate: false).Stream(35, ImageDict + copyEntries, copy, flate: false));
+        var image = (await _sut.ListObjectsAsync(pdf, 0, ct)).Objects.Single(o => o.Kind == PdfPageObjectKind.Image && o.PageBounds.Left > 200);
+
+        var result = await _sut.DeleteAsync(pdf, image.Ref(0), ct);
+
+        AssertOk(result);
+        Assert.Equal(identical, result.MayRetainRemovedData);
     }
 
     [Fact(Timeout = 60_000)]

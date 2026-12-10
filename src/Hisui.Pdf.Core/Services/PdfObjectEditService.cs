@@ -166,7 +166,7 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
                 var applied = edit.Kind switch
                 {
                     EditKind.SetMatrix => ApplyMatrix(doc, page, inventory, classification, subject, edit.Matrix),
-                    EditKind.Delete when subject.Object.Kind == PdfPageObjectKind.Text => DeleteText(doc, page, classification, subject),
+                    EditKind.Delete when subject.Object.Kind == PdfPageObjectKind.Text => DeleteText(doc, page, classification, subject, ct),
                     EditKind.Delete => ApplyDelete(doc, page, classification, subject, ct),
                     _ => ApplyReplacement(doc, page, classification, subject, replacement!, ct),
                 };
@@ -275,12 +275,18 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
 
     /// <summary>Takes the text run's glyphs out of the content stream (keeping every other glyph where it was; the page's
     /// content streams are merged into one and written again by <see cref="ContentTextRemover"/>). It reads the content
-    /// as decoded for the classification, within its budget, not decoded again.</summary>
-    private static Applied DeleteText(PdfDocument doc, PdfPage page, PageClassification classification, Classified subject)
+    /// as decoded for the classification, within its budget, not decoded again; the remover's own bounds (tokens held,
+    /// fonts' widths, the rewrite's size) and cancellation apply.</summary>
+    private static Applied DeleteText(PdfDocument doc, PdfPage page, PageClassification classification, Classified subject,
+        CancellationToken ct)
     {
+        // What follows the damage is not in the bytes read: a rewrite from them would drop it, unseen when it is invisible
+        // (an OCR layer) and so not caught by the check of the rendered result.
+        if (classification.Content.Damaged)
+            return Applied.Fail(PdfObjectEditStatus.TextNotRemovable, "a content stream of the page is damaged");
         var b = subject.Object.PageBounds;
         var removed = ContentTextRemover.Remove(page, [new ContentTextRemover.Region(b.Left, b.Bottom, b.Right, b.Top, 0)], 1,
-            walkForms: false, decodedContent: Joined(classification.Content.Bytes));
+            walkForms: false, decodedContent: Joined(classification.Content.Bytes), ct: ct);
         if (removed[0] == 0)
             return Applied.Fail(PdfObjectEditStatus.TextNotRemovable, "the text's glyphs cannot be taken out of the content stream");
         // The old content streams held the text: they stay in the file only if something else still refers to them. Its
@@ -289,17 +295,20 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
         return new Applied(new Expectation(true, default, 0, 0), null, new Removal(old, TextCopiesMayStay(doc, page, classification.Content)));
     }
 
-    /// <summary>A page's decoded content streams as one, a line break between them (PDF reads them as one stream with
-    /// white space between).</summary>
-    private static byte[] Joined(List<byte[]> streams)
+    /// <summary>A page's decoded content streams as one, a line break after each (PDF reads them as one stream with
+    /// white space between), and where those between two streams are.</summary>
+    private static ContentTextRemover.JoinedContent Joined(List<byte[]> streams)
     {
         using var joined = new MemoryStream(streams.Sum(s => s.Length + 1));
+        var joins = new List<int>(streams.Count);
         foreach (var s in streams)
         {
             joined.Write(s);
+            joins.Add((int)joined.Length);
             joined.WriteByte((byte)'\n');
         }
-        return joined.ToArray();
+        if (joins.Count > 0) joins.RemoveAt(joins.Count - 1); // the last one ends the content
+        return new ContentTextRemover.JoinedContent(joined.ToArray(), [.. joins]);
     }
 
     /// <summary>Adds the new image as an XObject of its own under a fresh name in a copy of the page's resources (the
@@ -364,8 +373,12 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
     // ── content streams ──────────────────────────────────────────────────────
 
     /// <summary>A page's content streams: each stream dictionary (null for an entry that is not a stream) and its
-    /// decoded bytes, and whether /Contents is an array.</summary>
-    private sealed record PageContent(List<PdfDictionary?> Streams, List<byte[]> Bytes, bool IsArray);
+    /// decoded bytes, and whether /Contents is an array. <see cref="Damaged"/>: a stream's Flate data ended in damage (or a
+    /// checksum that does not match), so its bytes may lack what PDFium reads past where they end.</summary>
+    private sealed record PageContent(List<PdfDictionary?> Streams, List<byte[]> Bytes, bool IsArray)
+    {
+        public bool Damaged { get; init; }
+    }
 
     /// <summary>The page's content, decoded within <see cref="PageContentWalker.MaxContentBytes"/> (all its streams, and
     /// every stage of their filters, together).</summary>
@@ -375,7 +388,7 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
         var (streams, isArray) = ContentStreamsOf(page);
         var bytes = new List<byte[]>(streams.Count);
         foreach (var d in streams) bytes.Add(d is null ? [] : Decoded(d, budget, ct));
-        return new PageContent(streams, bytes, isArray);
+        return new PageContent(streams, bytes, isArray) { Damaged = budget.Damaged };
     }
 
     /// <summary>The page's content streams (null for an entry that is not a stream), and whether /Contents is an array.</summary>
