@@ -35,6 +35,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfCommentService _commentService;
     private readonly IPdfNavigationService _navigation;
     private readonly IPdfCompareService _compare;
+    private readonly IPdfVisualComparer _visualComparer;
     private readonly IPdfRedactionService _redaction;
     private readonly IPdfConformanceService _conformance;
     private readonly IPdfSignatureService _signatures;
@@ -48,6 +49,11 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfWordExporter _wordExporter;
     private readonly IPdfMetadataService _metadata;
     private readonly IPdfSecurityService _security;
+    private readonly IPdfImageImporter _imageImporter;
+    private readonly IPdfPageImageExporter _pageImageExporter;
+    private readonly IPdfTextExporter _textExporter;
+    private readonly IPdfAttachmentService _attachments;
+    private readonly IPdfSanitizer _sanitizer;
     private readonly IPrintService _print;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
@@ -81,12 +87,14 @@ public partial class MainViewModel : ObservableObject
         IPdfCommentService commentService,
         IPdfNavigationService navigation,
         IPdfCompareService compare,
+        IPdfVisualComparer visualComparer,
         IPdfRedactionService redaction,
         IPdfConformanceService conformance,
         IPdfSignatureService signatures,
         IPdfOfficeExporter office,
         IOcrLanguageStore ocrLanguages,
         IPdfTextEditService textEdit,
+        IPdfObjectEditService objectEdit,
         IPdfTextExtractor textExtractor,
         IPdfOcrService ocr,
         IPdfOptimizer optimizer,
@@ -94,16 +102,25 @@ public partial class MainViewModel : ObservableObject
         IPdfWordExporter wordExporter,
         IPdfMetadataService metadata,
         IPdfSecurityService security,
+        IPdfImageImporter imageImporter,
+        IPdfPageImageExporter pageImageExporter,
+        IPdfTextExporter textExporter,
+        IPdfAttachmentService attachments,
+        IPdfSanitizer sanitizer,
         IPrintService print,
         IWindowService windows,
         ILocalizer localizer,
         Microsoft.Extensions.Logging.ILogger<MainViewModel> log)
     {
+        StartupMarks.Mark("vm.ctor"); // its services are built
         _pageService = pageService;
         _renderer = renderer;
         _dialogs = dialogs;
         _settings = settings;
         _isContinuousView = settings.Settings.ContinuousScroll;
+        _isSpreadView = settings.Settings.TwoPageSpread;
+        _isCoverAlone = settings.Settings.SpreadCoverAlone;
+        _fitMode = Enum.TryParse<PageFitMode>(settings.Settings.FitMode, ignoreCase: true, out var fit) && Enum.IsDefined(fit) ? fit : PageFitMode.None;
         _alignToLast = settings.Settings.AlignToLastSelected;
         _annotations = annotations;
         _forms = forms;
@@ -111,12 +128,14 @@ public partial class MainViewModel : ObservableObject
         _commentService = commentService;
         _navigation = navigation;
         _compare = compare;
+        _visualComparer = visualComparer;
         _redaction = redaction;
         _conformance = conformance;
         _signatures = signatures;
         _office = office;
         _ocrLanguages = ocrLanguages;
         _textEdit = textEdit;
+        _objectEdit = objectEdit;
         _textExtractor = textExtractor;
         _ocr = ocr;
         _optimizer = optimizer;
@@ -124,12 +143,18 @@ public partial class MainViewModel : ObservableObject
         _wordExporter = wordExporter;
         _metadata = metadata;
         _security = security;
+        _imageImporter = imageImporter;
+        _pageImageExporter = pageImageExporter;
+        _textExporter = textExporter;
+        _attachments = attachments;
+        _sanitizer = sanitizer;
         _print = print;
         _windows = windows;
         _loc = localizer;
         _log = log;
 
         StatusMessage = _loc["Status.Ready"];
+        LoadPageColors();
 
         // When the language changes, refresh the labels the view model computes itself. StatusMessage
         // holds a resolved snapshot, so re-resolve the idle text too (transient operation messages are
@@ -140,15 +165,18 @@ public partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(PageInfo));
             OnPropertyChanged(nameof(PageCountLabel));
             OnPropertyChanged(nameof(SignatureBarText));
+            RaiseObjectEditTextsChanged();
             if (!IsBusy) StatusMessage = _loc["Status.Ready"];
         };
         _loc.PropertyChanged += _onLanguageChanged;
         Live.RemoveAll(r => !r.TryGetTarget(out _));
         Live.Add(new WeakReference<MainViewModel>(this));
 
-        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); InvalidateSearch(); };
+        Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); OnPagesChangedForSpreads(); };
+        InitObjectEdit();
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
+        StartupMarks.Mark("vm.end");
     }
 
     private readonly System.ComponentModel.PropertyChangedEventHandler _onLanguageChanged;
@@ -167,6 +195,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (_closed) return;
         _closed = true;
+        _refitTimer?.Stop();
         Live.RemoveAll(r => !r.TryGetTarget(out var vm) || ReferenceEquals(vm, this));
         _loc.PropertyChanged -= _onLanguageChanged;
         // A save/export/OCR running when the tab closes finishes and writes its output; only an open in progress (nothing
@@ -174,13 +203,18 @@ public partial class MainViewModel : ObservableObject
         // when not busy).
         if (OpeningPath is not null) _cts?.Cancel();
         _thumbCts?.Cancel();
+        _thumbnailsCts?.Cancel(); // the start screen's: a waiting one would hold the process-wide thumbnail turn
         _signatureCts?.Cancel();
         _selectionCts?.Cancel();
+        _objectListCts?.Cancel();
+        CloseRecovery();
         var buffers = OpenBuffers().ToList();
         _previewCache.Clear();
         _thumbCache.Clear();
         _pageSizes.Clear();
+        _pageGeometry.Clear();
         ClearPageDataCaches();
+        _sourcePasswords.Clear(); // a write still running took what it needs when it started
         ReleaseBuffers(buffers);
     }
 
@@ -189,7 +223,7 @@ public partial class MainViewModel : ObservableObject
     private IEnumerable<byte[]> OpenBuffers()
     {
         if (_session is { } session)
-            for (var id = 0; id < session.SourceCount; id++) yield return session.GetSource(id);
+            foreach (var id in session.SourceIds.ToList()) yield return session.GetSource(id);
         foreach (var known in _pageSizes.Values) yield return known.Bytes;
         foreach (var page in Pages)
             if (page.OverlaySource is { } overlay) yield return overlay;
@@ -211,7 +245,8 @@ public partial class MainViewModel : ObservableObject
         });
     }
 
-    public ObservableCollection<PageItemViewModel> Pages { get; } = [];
+    private readonly PageList _pages = new();
+    public ObservableCollection<PageItemViewModel> Pages => _pages;
 
     [ObservableProperty] private string _title = "Hisui PDF";
     [ObservableProperty] private string _statusMessage = "Pronto";
@@ -239,6 +274,8 @@ public partial class MainViewModel : ObservableObject
     {
         Pending = null; // a box placed on the previous page must not land on this one
         RaisePageInfoChanged();
+        RaisePageToolsCanExecute();
+        UpdateCurrentSpread(); // the single-spread view follows the selection by spread
         _ = UpdatePreviewAsync(value);
         RecomputeHighlights(); // refreshed again by the preview-size push once the new page lays out
     }
@@ -250,8 +287,18 @@ public partial class MainViewModel : ObservableObject
     {
         var paths = await _dialogs.OpenPdfsAsync();
         if (paths.Count == 0) return;
-        if (!_windows.ActivateExisting(paths[0])) await OpenPathAsync(paths[0]);
+        await OpenHereOrInNewTabAsync(paths[0]);
         foreach (var extra in paths.Skip(1)) _windows.OpenWindow(extra); // one window per additional file
+    }
+
+    /// <summary>Opens <paramref name="path"/> (or selects the tab that has it) in this tab, unless this tab holds unsaved
+    /// changes: replacing the document would silently lose them (and its recovery copy), so it opens in a new tab.</summary>
+    private async Task OpenHereOrInNewTabAsync(string path)
+    {
+        if (_windows.ActivateExisting(path)) return;
+        await FlushFieldEditAsync(); // field text still being typed counts as unsaved
+        if (HasUnsavedChanges) _windows.OpenWindow(path);
+        else await OpenPathAsync(path);
     }
 
     /// <summary>Opens a new, empty document window (multi-window).</summary>
@@ -292,42 +339,90 @@ public partial class MainViewModel : ObservableObject
 
     private async Task OpenPathCoreAsync(string path)
     {
+        StartupMarks.Mark("open");
         await RunBusyAsync(_loc["Status.Opening"], async ct =>
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
+            StartupMarks.Mark("open.read");
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted) = loaded.Value;
+            var (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes, password) = loaded.Value;
+            var decrypted = wasEncrypted || restrictionsRemoved;
 
-            var count = await _pageService.GetPageCountAsync(bytes, ct);
-
-            _thumbCts?.Cancel();
-            var superseded = OpenBuffers().ToList(); // the document this tab showed until now
-            _session = new PdfDocumentSession();
-            _session.AddSource(bytes, count);
-            _savedVersion = _session.Version;
-            _thumbCache.Clear();
-            _previewCache.Clear();
-            _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
-            _pageSizes.Clear();
-            ClearPageDataCaches();
-            ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
-            // In the background, started now so an open cancelled from here on still leaves the session checked (a
-            // save must know about its signatures). A decrypted copy is not the bytes that were signed.
-            CheckSignatures(bytes, decrypted: wasEncrypted);
-            ReleaseBuffers(superseded);
-            await LoadPageSizesAsync(ct);
-
-            SyncPagesFromSession();
-            SetOpenedFromEncrypted(wasEncrypted); // enables "remove password" only for once-encrypted files
-            _currentPath = path; // before Title: the tab tooltip reads it when Title changes
-            Title = $"Hisui PDF — {Path.GetFileName(path)}";
+            await ShowNewDocumentAsync(bytes, () =>
+            {
+                // A decrypted copy is not the bytes that were signed: its signatures are checked against the file as read
+                // (kept in memory for that, while the document is that copy unchanged), and a save asks before losing them.
+                if (decrypted) _decryptedFrom = (bytes, fileBytes);
+                CheckSignatures(bytes, decrypted, decrypted ? fileBytes : null);
+                // Save goes to Save As: never write the unrestricted copy over the restricted file unasked.
+                _restrictionsRemoved = restrictionsRemoved;
+                // With the swap, not after the awaits below: an open cancelled or failing from here on must not leave
+                // decrypted content marked as plain (recovery copies would write it to disk). Also enables "remove
+                // password" only for once-encrypted files.
+                SetOpenedFromEncrypted(wasEncrypted);
+                _sourcePasswords[_firstSourceId] = password; // the PDFs written from it get the same open password
+                _openedSecurity = new(path, stamp, security, restrictionsRemoved); // what the Security view shows, while the file stays as read
+                // Also with the swap: an open cancelled from here on must not leave the previous file's path (a plain
+                // Save would write this document over it).
+                _currentPath = path; // before Title: the tab tooltip reads it when Title changes
+                _originalStamp = stamp; // the file as read: what a restore of this tab's copies compares with
+                Title = $"Hisui PDF — {Path.GetFileName(path)}";
+            }, ct, new SourceZone(zone));
+            StartupMarks.Mark("open.shown");
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
             // Show the first page right away; thumbnails fill in behind it.
             SelectedPage = Pages.FirstOrDefault();
             await RenderThumbnailsAsync(ct);
+            // Once, on open: the file on disk keeps its restrictions, what is saved from here has none.
+            if (restrictionsRemoved) StatusMessage = _loc["Status.OpenedWithoutRestrictions"];
         });
+        if (!IsDocumentLoaded) StartupMarks.PageAbandoned(); // failed or cancelled: no startup page line to wait for
+    }
+
+    /// <summary>
+    /// Replaces this tab's document with <paramref name="bytes"/> (a new session, no unsaved changes) and lays its pages
+    /// out. <paramref name="afterSwap"/> runs synchronously right after the new session replaces the old one (and the
+    /// previous document's signature check is dropped): what must hold for the new session even when the open is
+    /// cancelled from there on, such as its signature check (a save must know about its signatures) and its encrypted
+    /// flag.
+    /// </summary>
+    /// <param name="zone">The Mark of the Web of the file <paramref name="bytes"/> were read from (a null
+    /// <see cref="SourceZone.Zone"/>: the file had none), or for a restored recovery copy the zone its entry recorded (the
+    /// original's, merged in later by VerifyOriginal). Null when unknown: made in the app, or a copy that recorded none.</param>
+    private async Task ShowNewDocumentAsync(byte[] bytes, Action afterSwap, CancellationToken ct, SourceZone? zone = null)
+    {
+        var (count, labels) = await _pageService.ReadPageCountAndLabelsAsync(bytes, ct);
+
+        _thumbCts?.Cancel();
+        var superseded = OpenBuffers().ToList(); // the document this tab showed until now
+        _session = new PdfDocumentSession();
+        var sourceId = _session.AddSource(bytes, count);
+        _session.SetInitialPageLabels(sourceId, labels); // the file's own: no edit, and a save keeps its /PageLabels
+        _sourceZones.Clear(); // the previous document's sources
+        _sourcePasswords.Clear(); // likewise: their files' open passwords go with them
+        _firstSourceId = sourceId;
+        if (zone is { } z) _sourceZones[sourceId] = z.Zone;
+        _savedVersion = _session.Version;
+        _pageGeometry.Clear();
+        _thumbCache.Clear();
+        _previewCache.Clear();
+        _shownKey = null; // page keys restart at (0, 0): the previous document's page 1 is not this one's
+        _refitOnShow = true; // a saved fit applies to the new document's first page, in continuous view too
+        _pageSizes.Clear();
+        ClearPageDataCaches();
+        ResetSignatureBar(); // the previous document's signatures (and a check still running for them)
+        ForgetRecoveryEntry(); // its recovery copy was of the document this tab showed until now; before afterSwap,
+                               // which may set the new document's (a restore)
+        _openedSecurity = null; // the previous file's; an open sets the new one's in afterSwap
+        _decryptedFrom = null; // likewise
+        _restrictionsRemoved = false;
+        afterSwap();
+        ReleaseBuffers(superseded);
+        // Pages show even when the open is cancelled during the size read: the swap already happened.
+        try { await LoadPageSizesAsync(ct); }
+        finally { SyncPagesFromSession(); }
     }
 
     /// <summary>Handles files dropped onto the main window. Opens first file; merges the rest.</summary>
@@ -360,22 +455,27 @@ public partial class MainViewModel : ObservableObject
 
         var path = await _dialogs.OpenPdfAsync();
         if (path is null) return;
-        await AddExistingPathAsync(path);
+        await InsertFromPathAsync(path); // asks where (and which of its pages); a file dropped on the window is appended
     }
 
     /// <summary>Path of the file the document was opened from or last saved to; null for a new/merged document.</summary>
     private string? _currentPath;
 
+    /// <summary>The document is PDFium's decrypted copy of a file with permission restrictions, not saved yet: Save asks
+    /// for a name (see <see cref="SaveAsync"/>).</summary>
+    private bool _restrictionsRemoved;
+
     /// <summary>Full path of the open file (null for a new/merged document).</summary>
     public string? CurrentPath => _currentPath;
 
     /// <summary>Saves over the current file. Falls back to Save As when there is no file yet, or when the
-    /// original was password-protected (overwriting it would silently strip the protection).</summary>
+    /// original was password-protected or had permission restrictions the working copy no longer has (overwriting it
+    /// would silently strip the protection).</summary>
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private async Task SaveAsync()
     {
         if (!HasDocument) return;
-        if (_currentPath is null || _openedFromEncrypted)
+        if (_currentPath is null || _openedFromEncrypted || _restrictionsRemoved)
         {
             await SaveAsAsync();
             return;
@@ -388,7 +488,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!HasDocument) return;
 
-        var path = await _dialogs.SavePdfAsync(_currentPath is null ? "documento.pdf" : Path.GetFileName(_currentPath));
+        var path = await _dialogs.SavePdfAsync(SaveAsName);
         if (path is null) return;
         await SaveToAsync(path);
     }
@@ -398,30 +498,37 @@ public partial class MainViewModel : ObservableObject
         if (IsBusy) return; // RunBusyAsync would skip it anyway; don't ask about signatures for a save that won't run
         await FlushFieldEditAsync(); // part of what is saved, so part of "was the signed document changed?"
         if (await ConfirmSignatureLossAsync() is not { } lossAccepted) return;
+        // The Mark of the Web the file gets: the most restrictive of its sources' (taken here, on the UI thread) and, over
+        // the same file, of its own (the move below would drop that).
+        var sourcesZone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
             var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
-            // Write beside the target and swap, so a failure mid-write never leaves a truncated original.
-            await Task.Run(() =>
+            var sameFile = SamePath(_currentPath, path);
+            // Write beside the target (a temporary file of its own) and swap, so a failure mid-write never leaves a
+            // truncated original; an error names the target.
+            var stamp = await Task.Run(() =>
             {
-                var temp = path + ".tmp";
-                try
+                FileStamp? written = null;
+                ReplacingFile.Write(path, bytes, temp =>
                 {
-                    File.WriteAllBytes(temp, bytes);
-                    File.Move(temp, path, overwrite: true);
-                }
-                finally
-                {
-                    if (File.Exists(temp)) File.Delete(temp);
-                }
+                    MarkFile(temp, sameFile ? ZoneIdentifier.MostRestrictive([ReadZone(path), sourcesZone]) : sourcesZone);
+                    written = FileStamp.TryOf(temp); // after the mark: writing the stream may touch the file's times
+                });
+                // The move keeps the stamp; a file that no longer has it (written again already) gets none: unknown.
+                return written is { } w && FileStamp.TryOf(path) == w ? w : (FileStamp?)null;
             }, ct);
             FileProbe.Shared.Forget(path); // size and write time changed
 
             _currentPath = path;
+            _originalStamp = stamp; // the file as written: what a restore of this tab's later copies compares with
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
             _savedVersion = _session!.Version;
+            DeleteRecoveryEntry(); // saved: nothing left to recover
             _signatureBarDismissed = false; // a new file on disk: its signatures are worth showing again
             NoteSignatureLoss(lossAccepted); // written: don't ask again for this document
+            _decryptedFrom = null; // the file is now these bytes: the encrypted one read at open no longer counts
+            _restrictionsRemoved = false; // the file written is unrestricted already: Save may write over it
             CheckSignatures(bytes, decrypted: false); // describe the signatures of the file as written
             OnPropertyChanged(nameof(HasUnsavedChanges));
             StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
@@ -448,31 +555,33 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void RotateLeft() => Rotate(PageRotation.CounterClockwise90);
 
+    /// <summary>Rotates every selected page (one undo step).</summary>
     private void Rotate(PageRotation delta)
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        if (index < 0) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.Rotate(index, delta);
-        var angle = (int)_session.Pages[index].Rotation;
-        SelectedPage.RotationAngle = angle;
-        PreviewRotationAngle = angle;
+        using (_session.BeginTransaction())
+            foreach (var index in indices) _session.Rotate(index, delta);
+        foreach (var index in indices) Pages[index].RotationAngle = (int)_session.Pages[index].Rotation;
+        PreviewRotationAngle = SelectedPage.RotationAngle;
         RefitIfSticky(); // fit width/height now measure the page's other side (issue 75)
         RaiseCanExecute(); // undo stack changed; no Pages/selection event to piggyback on
     }
 
+    /// <summary>Deletes every selected page (one undo step).</summary>
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void DeleteSelected()
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        if (index < 0) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.RemoveAt(index);
-        Pages.RemoveAt(index);
+        _session.RemoveAt(indices);
+        foreach (var index in indices.Reverse()) Pages.RemoveAt(index);
         Renumber();
-        SelectedPage = Pages.Count == 0 ? null : Pages[Math.Min(index, Pages.Count - 1)];
+        SelectedPage = Pages.Count == 0 ? null : Pages[Math.Min(indices[0], Pages.Count - 1)];
     }
 
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
@@ -481,16 +590,15 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private void MoveDown() => MoveSelected(+1);
 
+    /// <summary>Moves every selected page one place (one undo step); the selection follows.</summary>
     private void MoveSelected(int offset)
     {
         if (_session is null || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
-        var target = index + offset;
-        if (index < 0 || target < 0 || target >= Pages.Count) return;
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        _session.Move(index, target);
-        Pages.Move(index, target);
-        Renumber();
+        var (order, moved) = _session.ShiftPages(indices, offset);
+        ApplyPageOrder(order, moved);
     }
 
     [RelayCommand(CanExecute = nameof(CanUndo))]
@@ -517,21 +625,25 @@ public partial class MainViewModel : ObservableObject
         await RenderThumbnailsAsync();
     }
 
+    /// <summary>Saves the selected pages, in document order, as a new PDF.</summary>
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private async Task ExtractSelectedAsync()
     {
         if (!HasDocument || SelectedPage is null) return;
-        var index = Pages.IndexOf(SelectedPage);
+        var indices = TargetIndices();
+        if (indices.Count == 0) return;
 
-        var path = await _dialogs.SavePdfAsync($"pagina-{index + 1}.pdf");
+        var path = await _dialogs.SavePdfAsync(indices.Count == 1 ? $"pagina-{indices[0] + 1}.pdf" : $"pagine-{indices[0] + 1}-{indices[^1] + 1}.pdf");
         if (path is null) return;
 
+        var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Extracting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            var extracted = await _pageService.ExtractPagesAsync(current, [index], ct);
-            await Task.Run(() => File.WriteAllBytes(path, extracted), ct);
-            StatusMessage = _loc.Format("Status.PageExtracted", Path.GetFileName(path));
+            var extracted = await _pageService.ExtractPagesAsync(current, indices, ct);
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, extracted, ct);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.PageExtracted", Path.GetFileName(path)), outcome);
         });
     }
 
@@ -543,18 +655,21 @@ public partial class MainViewModel : ObservableObject
         var folder = await _dialogs.PickFolderAsync();
         if (folder is null) return;
 
+        var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Splitting"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
             var chunks = await _pageService.SplitEveryAsync(current, 1, ct);
+            var outcome = OutputProtection.AsBefore;
             for (var i = 0; i < chunks.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var file = Path.Combine(folder, $"pagina-{i + 1:D3}.pdf");
                 var bytes = chunks[i];
-                await Task.Run(() => File.WriteAllBytes(file, bytes), ct);
+                outcome = await WriteOutputAsync(file, zone, password, OutputKind.Pdf, bytes, ct);
             }
-            StatusMessage = _loc.Format("Status.Split", chunks.Count, folder);
+            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome);
         });
     }
 
@@ -567,6 +682,8 @@ public partial class MainViewModel : ObservableObject
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Ocr"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -582,9 +699,9 @@ public partial class MainViewModel : ObservableObject
             try
             {
                 var searchable = await _ocr.MakeSearchableAsync(current, CurrentOcrOptions(), ct);
-                await Task.Run(() => File.WriteAllBytes(path, searchable), ct);
+                var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, searchable, ct);
                 NoteSignatureLoss(lossAccepted);
-                StatusMessage = _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path));
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path)), outcome);
             }
             catch (OcrUnavailableException ex)
             {
@@ -604,11 +721,16 @@ public partial class MainViewModel : ObservableObject
     {
         if (!HasDocument) return;
 
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Printing"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            // A temporary copy for the system's print handler, written unencrypted: a viewer would ask for the password
+            // again, and the lp fallback can't print an encrypted file at all.
             var launched = await _print.PrintViaShellAsync(current, ct);
-            StatusMessage = _loc[launched ? "Status.PrintSent" : "Status.PrintFailed"];
+            StatusMessage = launched
+                ? OutputProtections.Notice(_loc, _loc["Status.PrintSent"], OutputProtections.Of(password, OutputKind.PdfUnencrypted))
+                : _loc["Status.PrintFailed"];
         });
     }
 
@@ -651,6 +773,8 @@ public partial class MainViewModel : ObservableObject
         if (path is null) return;
         if (await ConfirmOverwriteSignedAsync(path) is not { } lossAccepted) return;
 
+        var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Compressing"], async ct =>
         {
             var current = await _pageService.BuildFromSessionAsync(_session!, ct);
@@ -660,19 +784,19 @@ public partial class MainViewModel : ObservableObject
             // save the original bytes and say so plainly instead of writing an identical-or-larger copy.
             var gained = compressed.Length < current.Length;
             var output = gained ? compressed : current;
-            await Task.Run(() => File.WriteAllBytes(path, output), ct);
+            var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, output, ct);
             NoteSignatureLoss(lossAccepted);
 
             if (gained)
             {
                 var percent = (int)Math.Round(100.0 * compressed.Length / current.Length);
-                StatusMessage = _loc.Format("Status.Compressed",
-                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent);
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Compressed",
+                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent), outcome);
             }
             else
             {
-                StatusMessage = _loc.Format("Status.CompressedNoGain",
-                    Path.GetFileName(path), FormatSize(current.Length));
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.CompressedNoGain",
+                    Path.GetFileName(path), FormatSize(current.Length)), outcome);
             }
         });
     }
@@ -731,10 +855,12 @@ public partial class MainViewModel : ObservableObject
         {
             var loaded = await ReadAndDecryptAsync(path, ct);
             if (loaded is null) { StatusMessage = _loc["Status.OpenCancelledEncrypted"]; return; }
-            var (bytes, wasEncrypted) = loaded.Value;
+            var (bytes, wasEncrypted, _, zone, _, _, _, password) = loaded.Value;
 
             var count = await _pageService.GetPageCountAsync(bytes, ct);
-            _session.AddSource(bytes, count);
+            var sourceId = _session.AddSource(bytes, count);
+            _sourceZones[sourceId] = zone;
+            _sourcePasswords[sourceId] = password;
             if (wasEncrypted) SetOpenedFromEncrypted(true); // a merged encrypted source enables "remove password"
             await LoadPageSizesAsync(ct);
             SyncPagesFromSession();
@@ -744,43 +870,73 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// Reads a PDF and, if it is encrypted, prompts (via the view) for a password and decrypts it so any
-    /// library can read it. Returns the readable bytes plus whether the file was encrypted, or null if the
-    /// user cancelled the password prompt.
+    /// library can read it. Returns the readable bytes plus whether the file was encrypted and the file's stamp as read,
+    /// or null if the user cancelled the password prompt. With them, the file's Mark of the Web (null: none), read in the
+    /// same trip off the UI thread, and its encryption and permission state as on disk (read with the password while it
+    /// is at hand). A file with permissions only (an empty open
+    /// password) is not prompted for and is kept as it is (see <see cref="PdfSecurityInfo"/>), unless PDFsharp would read
+    /// it still encrypted (its /Encrypt written as another producer writes it): then the bytes are PDFium's decrypted copy,
+    /// without the file's restrictions (<c>RestrictionsRemoved</c>), so edits and saves keep its pages. Last, the bytes
+    /// as read (the same array when nothing was decrypted): what the file's signatures cover. And the open password as
+    /// typed, with the permissions the file states (null when it needed none): for the PDFs written from its content
+    /// (<see cref="_sourcePasswords"/>); a caller that writes none drops it.
     /// </summary>
-    private async Task<(byte[] Bytes, bool WasEncrypted)?> ReadAndDecryptAsync(string path, CancellationToken ct)
+    private async Task<(byte[] Bytes, bool WasEncrypted, FileStamp Stamp, int? Zone, PdfSecurityInfo Security, bool RestrictionsRemoved, byte[] FileBytes, SourcePassword? Password)?> ReadAndDecryptAsync(string path, CancellationToken ct)
     {
-        var bytes = await Task.Run(() => File.ReadAllBytes(path), ct);
+        var (bytes, stamp, zone) = await Task.Run(() =>
+        {
+            var (b, s) = FileStamp.Read(path);
+            return (b, s, ReadZone(path));
+        }, ct);
 
-        var wasEncrypted = await _security.IsEncryptedAsync(bytes, ct); // a full parse: never on the UI thread
+        // A full parse: never on the UI thread. RequiresOpenPassword is what IsEncrypted answered here before.
+        var fileBytes = bytes;
+        var security = await _security.ReadSecurityInfoAsync(bytes, null, ct);
+        var wasEncrypted = security.RequiresOpenPassword;
+        SourcePassword? sourcePassword = null;
         if (wasEncrypted)
         {
             var password = RequestPasswordAsync is null ? null : await RequestPasswordAsync();
             if (password is null) return null;
-            bytes = await _security.DecryptAsync(bytes, password, ct);
+            var encrypted = bytes;
+            bytes = await _security.DecryptAsync(encrypted, password, ct);
+            security = await _security.ReadSecurityInfoAsync(encrypted, password, ct);
+            // Accepted (a wrong one threw above). Permissions not readable: all granted, as Protect writes by default.
+            if (password.Length > 0) sourcePassword = new SourcePassword(password, security.Permissions);
         }
-        return (bytes, wasEncrypted);
+        var restrictionsRemoved = false;
+        if (!wasEncrypted && await _security.DecryptPermissionsOnlyAsync(bytes, ct) is { } readable)
+            (bytes, restrictionsRemoved) = (readable, true);
+        return (bytes, wasEncrypted, stamp, zone, security, restrictionsRemoved, fileBytes, sourcePassword);
     }
 
     private void SyncPagesFromSession()
     {
         var previousIndex = SelectedPage is null ? (int?)null : Pages.IndexOf(SelectedPage);
 
-        Pages.Clear();
-        if (_session is null) return;
+        if (_session is null)
+        {
+            _pages.ReplaceAll([]);
+            return;
+        }
 
+        var items = new List<PageItemViewModel>(_session.Pages.Count);
         for (var i = 0; i < _session.Pages.Count; i++)
         {
             var pageRef = _session.Pages[i];
             var item = new PageItemViewModel(pageRef.SourceDocumentId, pageRef.SourcePageIndex)
             {
                 PageNumber = i + 1,
+                Label = _session.PageLabel(i),
                 RotationAngle = (int)pageRef.Rotation,
             };
             if (_thumbCache.TryGetValue((pageRef.SourceDocumentId, pageRef.SourcePageIndex), out var thumb))
                 item.Thumbnail = thumb;
             PreparePage(item);
-            Pages.Add(item);
+            items.Add(item);
         }
+        _pages.ReplaceAll(items); // one notification, not one per page
+        UpdateCropOverlays();
 
         if (Pages.Count == 0)
             SelectedPage = null; // undo emptied the document — clear the dangling selection + preview
@@ -823,6 +979,7 @@ public partial class MainViewModel : ObservableObject
 
     private async Task RenderThumbnailsCoreAsync(CancellationToken ct)
     {
+        using var foreground = Hisui.Pdf.Core.Services.ForegroundWork.Shared.Enter(); // start-screen thumbnails wait for these
         try
         {
             await Task.Yield(); // let the caller finish (e.g. select the first page) before the first render
@@ -932,6 +1089,7 @@ public partial class MainViewModel : ObservableObject
 
     private async Task<IImage?> RenderPreviewAsync(PageItemViewModel item, (int Source, int Page) key, CancellationToken ct)
     {
+        using var foreground = Hisui.Pdf.Core.Services.ForegroundWork.Shared.Enter(); // start-screen thumbnails wait for it
         _previewRendersPending++;
         try
         {
@@ -941,7 +1099,7 @@ public partial class MainViewModel : ObservableObject
             {
                 if (_previewCache.TryGetValue(key, out var done)) return done; // rendered by an earlier turn
                 if (_closed || _session is not { } session) return null;
-                if (!ReferenceEquals(item, SelectedPage) && !(ShowContinuousPages && _nearPages.Contains(item))) return null;
+                if (!ReferenceEquals(item, SelectedPage) && !(UsesPageStack && _nearPages.Contains(item))) return null;
                 RenderedPage page;
                 byte[] source;
                 do // edited while rendering: that render is out of date, so render the new bytes instead of caching it
@@ -974,7 +1132,7 @@ public partial class MainViewModel : ObservableObject
     /// never the selected page's or the one on screen. Continuous view trims around its viewport instead.</summary>
     private void TrimSinglePagePreviews()
     {
-        if (ShowContinuousPages || _previewCache.Count <= MaxSinglePagePreviews) return;
+        if (UsesPageStack || _previewCache.Count <= MaxSinglePagePreviews) return;
         var selected = SelectedPage is { } s ? (s.SourceDocumentId, s.SourcePageIndex) : ((int, int)?)null;
         var dropped = _previewCache.TrimTo(MaxSinglePagePreviews, (key, image) => key == selected || ReferenceEquals(image, PreviewImage));
         if (dropped.Count == 0) return;
@@ -1042,8 +1200,8 @@ public partial class MainViewModel : ObservableObject
                 _shownKey = key;
                 ShowPreview(item.Thumbnail, item.BaseSize);
             }
-            // Continuous view shares its renders with the stack, which skips pages scrolled away on its own.
-            var cts = ShowContinuousPages ? null : _selectionCts = new CancellationTokenSource();
+            // Continuous and two-page views share their renders with the page items, which skip pages gone from view.
+            var cts = UsesPageStack ? null : _selectionCts = new CancellationTokenSource();
             try { preview = await GetPreviewAsync(item, onlyIfNear: false, cts?.Token ?? CancellationToken.None); }
             catch (Exception ex)
             {
@@ -1061,6 +1219,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>A stand-in image (a thumbnail, or none) and the size the page is laid out at meanwhile: its full
     /// render's, so the view doesn't jump when the render replaces it.</summary>
     private (IImage? Image, Avalonia.Size Size)? _placeholder;
+    private bool _refitOnShow;
 
     private void ShowPreview(IImage? image, Avalonia.Size? placeholderSize)
     {
@@ -1074,15 +1233,23 @@ public partial class MainViewModel : ObservableObject
         {
             PreviewImage = image;
         }
-        // Single-page view: a page of another size or orientation keeps fit width/height. Continuous view selects
-        // pages as it scrolls, where re-zooming the whole stack would jump.
-        if (!ShowContinuousPages) RefitIfSticky();
+        // Single-page view: a page of another size or orientation keeps fit width/height/page. Continuous view selects
+        // pages as it scrolls, where re-zooming the whole stack would jump; it fits only the first page shown.
+        if (!ShowContinuousPages || _refitOnShow)
+        {
+            if (NativeW > 0) _refitOnShow = false;
+            RefitIfSticky();
+        }
     }
 
     private void Renumber()
     {
         for (var i = 0; i < Pages.Count; i++)
+        {
             Pages[i].PageNumber = i + 1;
+            Pages[i].Label = _session is { } session && i < session.Pages.Count ? session.PageLabel(i) : (i + 1).ToString();
+        }
+        RaisePageNavigationChanged(); // the page box shows the selected page's label
     }
 
     private Task RunBusyAsync(string status, Func<Task> action) =>
@@ -1108,6 +1275,10 @@ public partial class MainViewModel : ObservableObject
         catch (OperationCanceledException)
         {
             StatusMessage = _loc["Status.Canceled"];
+        }
+        catch (AttachmentException ex)
+        {
+            StatusMessage = AttachmentErrorText(ex);
         }
         catch (Exception ex)
         {

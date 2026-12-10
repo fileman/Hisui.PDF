@@ -20,9 +20,13 @@ internal static class PdfDocumentInfo
     /// <summary>
     /// Saves with this application as /Producer. PDFsharp always prefixes its own name, giving
     /// "PDFsharp x.y.z (Original: Hisui PDF x.y.z)"; that prefix is added by the library, not required by its MIT license.
+    /// The document's XMP packet is unlinked first: PDFsharp 6.2.4 writes a fresh one from /Info on every save, but only
+    /// after it has dropped the unreachable objects, so the packet the catalog had (old author, title, edit history)
+    /// would still be written, as an object nothing refers to.
     /// </summary>
     public static void SaveStamped(this PdfDocument doc, Stream stream)
     {
+        doc.Internals.Catalog.Elements.Remove("/Metadata");
         doc.Info.Elements.SetString("/Producer", ProducerName);
         doc.Save(stream);
     }

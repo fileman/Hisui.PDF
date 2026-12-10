@@ -11,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Reactive;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Hisui.Pdf.App.Localization;
 using Hisui.Pdf.App.Services;
 using Hisui.Pdf.App.ViewModels;
@@ -33,7 +34,9 @@ public partial class DocumentView : UserControl
     public DocumentView(MainViewModel viewModel, ISignatureService signatures, IPrintService print, IPdfRenderer renderer,
         IUpdateService updates, ISettingsService settings)
     {
+        StartupMarks.Mark("dv.ctor"); // its view model and services are built
         InitializeComponent();
+        StartupMarks.Mark("dv.xaml");
         DataContext = viewModel;
         _signatures = signatures;
         _print = print;
@@ -48,7 +51,7 @@ public partial class DocumentView : UserControl
             return await dialog.ShowDialog<bool>(Owner) ? dialog.Password : null;
         };
 
-        viewModel.ShowFieldPropertiesDialog = (props, count) => FieldPropertiesDialog.ShowAsync(Owner, props, count);
+        viewModel.ShowFieldPropertiesDialog = (props, count, operands) => FieldPropertiesDialog.ShowAsync(Owner, props, count, operands);
         viewModel.PromptTextAsync = async (title, initial, multiline) =>
         {
             var dialog = new FormDialog(title);
@@ -62,12 +65,31 @@ public partial class DocumentView : UserControl
         viewModel.PromptLinkAsync = () => NavigationDialogs.PromptLinkAsync(Owner);
         viewModel.PromptHeaderFooterAsync = () => NavigationDialogs.PromptHeaderFooterAsync(Owner);
         viewModel.ShowReportAsync = (title, text) => NavigationDialogs.ShowReportAsync(Owner, title, text);
+        viewModel.PromptCompareAsync = prompt => CompareDialogs.SetupAsync(Owner, prompt);
+        viewModel.ShowVisualComparisonAsync = async model =>
+        {
+            var window = new VisualCompareWindow(model);
+            await window.ShowDialog(Owner);
+            await window.WhenIdleAsync(); // before the compared documents are released
+        };
         viewModel.PromptRedactionPatternsAsync = () => NavigationDialogs.PromptRedactionPatternsAsync(Owner);
         viewModel.PromptProfileAsync = (initial, title, check) => ConformanceDialog.ShowAsync(Owner, initial, title, check);
-        viewModel.PromptSignatureAsync = invisible => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible);
+        viewModel.PromptSignatureAsync = (invisible, certifyRefusal) => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible, certifyRefusal);
         viewModel.PromptOcrLanguagesAsync = (store, current) => ToolDialogs.PromptOcrLanguagesAsync(Owner, store, current);
         viewModel.PromptBatchAsync = () => ToolDialogs.PromptBatchAsync(Owner);
+        viewModel.PromptProtectAsync = () => SecurityDialogs.PromptProtectAsync(Owner);
+        viewModel.ShowSecurityAsync = summary => SecurityDialogs.ShowSecurityAsync(Owner, summary);
+        viewModel.PromptSanitizeAsync = (report, encrypted) => SecurityDialogs.PromptSanitizeAsync(Owner, report, encrypted);
+        viewModel.ShowSanitizeResultAsync = result => SecurityDialogs.ShowSanitizeResultAsync(Owner, result);
         viewModel.ChooseAsync = (message, choices) => FormDialog.ChooseAsync(Owner, "Hisui PDF", message, choices);
+        viewModel.PromptCropAsync = prompt => PageToolDialogs.CropAsync(Owner, prompt);
+        viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
+        viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
+        viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
+        viewModel.PromptImageImportAsync = title => CreateExportDialogs.ImageImportAsync(Owner, title);
+        viewModel.PromptPageImageExportAsync = prompt => CreateExportDialogs.PageImageExportAsync(Owner, prompt);
+        viewModel.PromptPageColorsAsync = (paper, ink) => PromptPageColorsAsync(Owner, paper, ink);
+        viewModel.FullScreenToggleRequested += () => (TopLevel.GetTopLevel(this) as MainWindow)?.ToggleFullScreen();
         viewModel.PickSignatureImageAsync = async () =>
         {
             var picker = new SignatureManagerDialog(_signatures);
@@ -75,13 +97,19 @@ public partial class DocumentView : UserControl
         };
 
         AddHandler(DragDrop.DragEnterEvent, OnDragEnter);
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
         AddHandler(DragDrop.DropEvent, OnDrop);
         DragDrop.SetAllowDrop(this, true);
 
         // Keyboard shortcuts that target the view (not a VM command): print dialog, find, match nav, clear.
         KeyDown += OnWindowKeyDown;
+        // Presentation takes every key first (no editing shortcut may run behind the black screen).
+        AddHandler(KeyDownEvent, OnPresentationKey, RoutingStrategies.Tunnel);
+        // Full screen: the page bar shows while the pointer moves; presentation: the cursor shows while it moves.
+        AddHandler(PointerMovedEvent, (_, _) => OnPointerActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
 
+        _shownZoom = viewModel.ZoomLevel;
         // Collapse/restore the side-panel columns with the VM flags.
         viewModel.PropertyChanged += (_, e) =>
         {
@@ -90,16 +118,28 @@ public partial class DocumentView : UserControl
                 case nameof(MainViewModel.IsToolPanelOpen) or nameof(MainViewModel.IsThumbnailPanelOpen):
                     ApplyPanelLayout();
                     break;
+                case nameof(MainViewModel.IsFullScreen):
+                    ApplyPanelLayout();
+                    UpdateIdleTimer();
+                    break;
+                case nameof(MainViewModel.IsPresenting):
+                    OnPresentingChanged(viewModel);
+                    break;
                 case nameof(MainViewModel.SelectedPage) when !_followingScroll:
                     ScrollToSelectedPage();
                     break;
-                case nameof(MainViewModel.ShowContinuousPages) or nameof(MainViewModel.ZoomLevel):
+                case nameof(MainViewModel.ZoomLevel):
+                    OnStackZoomChanged(viewModel);
+                    break;
+                case nameof(MainViewModel.ShowContinuousPages) or nameof(MainViewModel.StackItems):
                     Avalonia.Threading.Dispatcher.UIThread.Post(ScrollToSelectedPage, Avalonia.Threading.DispatcherPriority.Loaded);
                     break;
                 case nameof(MainViewModel.PreviewImage): // a cache invalidation re-rendered the page: refresh the stack too
+                    if (viewModel.PreviewImage is not null && StartupMarks.IsActive) MarkFirstPage();
                     QueueContinuousUpdate(select: false);
+                    viewModel.RefreshSpreadPreviews();
                     break;
-                case nameof(MainViewModel.PreviewDisplayHeight):
+                case nameof(MainViewModel.PreviewDisplayHeight) or nameof(MainViewModel.CurrentSpreadPages):
                     ApplyPendingEdge();
                     break;
             }
@@ -107,13 +147,26 @@ public partial class DocumentView : UserControl
         ApplyPanelLayout();
 
         // The recent list is shared by every tab and window: re-read it whenever this tab comes into view.
-        AttachedToVisualTree += (_, _) => viewModel.RefreshRecentFiles();
+        AttachedToVisualTree += (_, _) =>
+        {
+            StartupMarks.Mark("dv.attached");
+            viewModel.RefreshRecentFiles();
+        };
 
         // Wire annotation canvas pointer events after layout is complete.
         Loaded += OnLoaded;
+        StartupMarks.Mark("dv.end");
     }
 
     private Window Owner => (Window)TopLevel.GetTopLevel(this)!;
+
+    // Startup with a file: when its first page is drawn, log how long each step took (see StartupMarks).
+    private void MarkFirstPage()
+    {
+        if (Program.Startup.ElapsedMilliseconds > 60_000) { StartupMarks.Stop(); return; } // the startup file never opened
+        StartupMarks.Mark("page.image");
+        StartupMarks.MarkWhenRendered("page", this, StartupMarks.PageRendered);
+    }
 
     // Item height: 130 thumbnail + 6 gap + ~16 label + 10 padding + 4 selection border.
     private const double ThumbItemHeight = 166;
@@ -121,22 +174,47 @@ public partial class DocumentView : UserControl
     private void UpdateThumbLayout()
     {
         if (DataContext is not MainViewModel vm || this.FindControl<ListBox>("ThumbList") is not { } list) return;
-        if (list.ItemsPanelRoot is not WrapPanel wrap || list.Bounds.Width <= 0) return;
+        if (list.ItemsPanelRoot is not VirtualizingWrapPanel wrap) return;
+        // A thumbnail item is its box plus a fixed label and padding: rows are exact without a container per page.
+        wrap.ItemHeightHintPropertyName ??= nameof(PageItemViewModel.ThumbHeight);
+        wrap.ItemHeightHint ??= static item => item is PageItemViewModel page ? page.ThumbHeight : double.NaN;
+        if (list.Bounds.Width <= 0) return;
 
         var fits = vm.Pages.Count * ThumbItemHeight <= list.Bounds.Height;
         wrap.ItemWidth = Math.Floor(list.Bounds.Width / (fits ? 1 : 2));
     }
 
-    // BodyGrid columns: 0 rail | 1 tool panel | 2 thumbnails | 3 splitter | 4 preview.
+    // BodyGrid columns: 0 rail | 1 tool panel | 2 thumbnails | 3 splitter | 4 preview. Full screen hides all but the preview.
     private void ApplyPanelLayout()
     {
         if (DataContext is not MainViewModel vm) return;
         var cols = BodyGrid.ColumnDefinitions;
-        cols[1].Width = new GridLength(vm.IsToolPanelOpen ? 220 : 0);
-        cols[2].MinWidth = vm.IsThumbnailPanelOpen ? 200 : 0;
-        cols[2].Width = new GridLength(vm.IsThumbnailPanelOpen ? 266 : 0);
-        cols[3].Width = new GridLength(vm.IsThumbnailPanelOpen ? 5 : 0);
+        var chrome = vm.ShowChrome;
+        var thumbs = chrome && vm.IsThumbnailPanelOpen;
+        var thumbWidth = 266.0;
+        if (!chrome && !_chromeHidden)
+        {
+            _chromeHidden = true;
+            _thumbColumnWidth = cols[2].Width.Value; // as the splitter left it: it comes back after full screen
+        }
+        else if (chrome && _chromeHidden)
+        {
+            _chromeHidden = false;
+            if (_thumbColumnWidth > 0) thumbWidth = _thumbColumnWidth;
+        }
+        cols[0].Width = new GridLength(chrome ? 56 : 0);
+        cols[1].Width = new GridLength(chrome && vm.IsToolPanelOpen ? 220 : 0);
+        // Built on first open. A Control child (not templated content) is kept when the view is detached and re-attached
+        // (tab switch, split pane, other window); its DataContext is inherited from the view.
+        if (vm.IsToolPanelOpen)
+            ToolPanelHost.Child ??= ((Avalonia.Controls.Templates.IDataTemplate)ToolPanelHost.Resources["ToolPanelTemplate"]!).Build(vm);
+        cols[2].MinWidth = thumbs ? 200 : 0;
+        cols[2].Width = new GridLength(thumbs ? thumbWidth : 0);
+        cols[3].Width = new GridLength(thumbs ? 5 : 0);
     }
+
+    private double _thumbColumnWidth;
+    private bool _chromeHidden;
 
     private bool _wired;
 
@@ -145,6 +223,7 @@ public partial class DocumentView : UserControl
         // Loaded fires again each time the tab is re-attached; wire up only once.
         if (_wired) return;
         _wired = true;
+        StartupMarks.Mark("dv.loaded");
 
         // Push the preview image's size to the VM so it can place search highlights in pixel space.
         if (this.FindControl<Image>("PreviewImageControl") is { } preview)
@@ -158,11 +237,17 @@ public partial class DocumentView : UserControl
         {
             thumbs.GetObservable(Visual.BoundsProperty).Subscribe(new AnonymousObserver<Rect>(_ => UpdateThumbLayout()));
             if (DataContext is MainViewModel tvm)
+            {
                 tvm.Pages.CollectionChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(UpdateThumbLayout);
+                // The page commands act on the whole selection; edits that rebuild or move the pages select them again.
+                thumbs.SelectionChanged += (_, _) => tvm.SetPageSelection(thumbs.SelectedItems?.OfType<PageItemViewModel>() ?? []);
+                tvm.PageSelectionRequested += pages => SelectThumbs(thumbs, pages);
+            }
+            WireThumbDrag(thumbs);
         }
 
         // Track the scroll viewport (for fit-width/height) and handle the wheel (Ctrl = zoom, edge = page flip).
-        foreach (var scroll in new[] { PreviewScroll, ContinuousScroll })
+        foreach (var scroll in new[] { PreviewScroll, ContinuousScroll, SpreadScroll })
         {
             scroll.GetObservable(Visual.BoundsProperty).Subscribe(new AnonymousObserver<Rect>(b =>
             {
@@ -171,6 +256,11 @@ public partial class DocumentView : UserControl
             scroll.AddHandler(PointerWheelChangedEvent, OnPreviewWheel, RoutingStrategies.Tunnel);
         }
         PreviewScroll.ScrollChanged += (_, _) => _lastScrollTick = Environment.TickCount64;
+        SpreadScroll.ScrollChanged += (_, _) => _lastScrollTick = Environment.TickCount64;
+        // In the two-page views a click on a page makes it the selected one (tools and page commands act on it).
+        ContinuousItems.AddHandler(PointerPressedEvent, OnStackPagePressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        SpreadItems.AddHandler(PointerPressedEvent, OnStackPagePressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        WirePresentationPointer();
         ContinuousScroll.ScrollChanged += (_, e) => QueueContinuousUpdate(select: e.OffsetDelta.Y != 0 && !_suppressSelect);
         // Pages realized without a scroll (first show, zoom, resize) need their previews too.
         ContinuousItems.ContainerPrepared += (_, _) => QueueContinuousUpdate(select: false);
@@ -181,6 +271,8 @@ public partial class DocumentView : UserControl
         _annotCanvas.AddHandler(PointerPressedEvent,  OnAnnotationPressed,  RoutingStrategies.Tunnel);
         _annotCanvas.AddHandler(PointerMovedEvent,    OnAnnotationMoved,    RoutingStrategies.Tunnel);
         _annotCanvas.AddHandler(PointerReleasedEvent, OnAnnotationReleased, RoutingStrategies.Tunnel);
+        // Enter / Esc for a polygon or ink in progress, before a focused tool button takes Enter as a click.
+        AddHandler(KeyDownEvent, (_, e) => HandleSketchKey(e), RoutingStrategies.Tunnel);
 
         // A placed-but-not-yet-applied annotation shows as a movable box over the page.
         if (DataContext is not MainViewModel viewModel) return;
@@ -235,6 +327,7 @@ public partial class DocumentView : UserControl
         flyout.Items.Add(recent);
         flyout.Items.Add(MakeItem(loc["Menu.OpenInNewWindow"], vm.OpenInNewWindowCommand));
         flyout.Items.Add(MakeItem(loc["Menu.NewWindow"], vm.NewWindowCommand));
+        flyout.Items.Add(MakeItem(loc["Menu.CreateFromImages"], vm.CreatePdfFromImagesCommand, "IconImage"));
         flyout.Items.Add(new Separator());
 
         flyout.Items.Add(MakeItem(loc["Menu.Save"], vm.SaveCommand, "IconSave", new KeyGesture(Key.S, KeyModifiers.Control)));
@@ -244,8 +337,9 @@ public partial class DocumentView : UserControl
         saveOther.Items.Add(MakeItem(loc["Menu.ReducedSize"], vm.CompressCommand));
         flyout.Items.Add(saveOther);
         var convert = new MenuItem { Header = loc["Menu.Convert"], IsEnabled = vm.IsDocumentLoaded, Icon = Glyph("IconExport") };
-        foreach (var (key, format) in new[] { ("Menu.ConvertWord", "docx"), ("Menu.ConvertExcel", "xlsx"), ("Menu.ConvertPowerPoint", "pptx"), ("Menu.ConvertText", "txt"), ("Menu.ConvertImages", "png") })
+        foreach (var (key, format) in new[] { ("Menu.ConvertWord", "docx"), ("Menu.ConvertExcel", "xlsx"), ("Menu.ConvertPowerPoint", "pptx"), ("Menu.ConvertText", "txt"), ("Menu.ConvertHtml", "html") })
             convert.Items.Add(new MenuItem { Header = loc[key], Command = vm.ConvertCommand, CommandParameter = format });
+        convert.Items.Add(MakeItem(loc["Menu.ConvertImages"], vm.ExportPageImagesCommand));
         convert.Items.Add(new Separator());
         convert.Items.Add(MakeItem(loc["Menu.ExtractImages"], vm.ExtractImagesCommand));
         flyout.Items.Add(convert);
@@ -261,6 +355,8 @@ public partial class DocumentView : UserControl
         protectItem.Click += OnProtectClick;
         security.Items.Add(protectItem);
         security.Items.Add(MakeItem(loc["Menu.RemovePassword"], vm.RemovePasswordCommand));
+        security.Items.Add(MakeItem(loc["Menu.SecurityProperties"], vm.ShowSecurityPropertiesCommand));
+        security.Items.Add(MakeItem(loc["Menu.RemoveHidden"], vm.RemoveHiddenInformationCommand));
         security.Items.Add(new Separator());
         security.Items.Add(MakeItem(loc["Menu.SignInvisible"], vm.SignInvisibleCommand));
         security.Items.Add(MakeItem(loc["Menu.VerifySignatures"], vm.VerifySignaturesCommand));
@@ -314,6 +410,33 @@ public partial class DocumentView : UserControl
             _settings.Save();
         };
         preferences.Items.Add(confirmClose);
+
+        // Crash-recovery copies: how often, or off; the note says which documents are never copied.
+        var autoSave = new MenuItem { Header = loc["Menu.AutoSave"] };
+        foreach (var minutes in new[] { 0, 1, 2, 5, 10 })
+        {
+            var item = new MenuItem
+            {
+                Header = minutes == 0 ? loc["Menu.AutoSaveOff"] : loc.Format("Menu.AutoSaveEvery", minutes),
+                Icon = _settings.Settings.AutoSaveMinutes == minutes ? new TextBlock { Text = "✓" } : null,
+            };
+            item.Click += (_, _) =>
+            {
+                _settings.Settings.AutoSaveMinutes = minutes;
+                _settings.Save();
+                MainViewModel.SetRecoveryInterval(minutes);
+            };
+            autoSave.Items.Add(item);
+        }
+        autoSave.Items.Add(new Separator());
+        autoSave.Items.Add(new MenuItem
+        {
+            Header = new TextBlock { Text = loc["Menu.AutoSaveHelp"], TextWrapping = TextWrapping.Wrap, MaxWidth = 320 },
+            IsEnabled = false,
+        });
+        ToolTip.SetTip(autoSave, loc["Menu.AutoSaveHelp"]);
+        preferences.Items.Add(autoSave);
+        preferences.Items.Add(BuildPageColorsMenu(vm)); // display only: never the document, printing or export
         flyout.Items.Add(preferences);
 
         var help = new MenuItem { Header = loc["Menu.Help"] };
@@ -356,6 +479,8 @@ public partial class DocumentView : UserControl
     /// an edit, a deleted item) or sits outside any document (a tab header). True when the key was consumed.</summary>
     internal bool HandleShortcut(KeyEventArgs e)
     {
+        OnPresentationKey(this, e);
+        if (e.Handled) return true;
         foreach (var binding in KeyBindings)
         {
             binding.TryHandle(e);
@@ -368,6 +493,7 @@ public partial class DocumentView : UserControl
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
         if (DataContext is not MainViewModel vm) return;
+        if (HandleSketchKey(e)) return;
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
 
         switch (e.Key)
@@ -401,6 +527,19 @@ public partial class DocumentView : UserControl
                 vm.ActiveTool = AnnotationTool.None;
                 e.Handled = true;
                 break;
+            case Key.Escape when vm.IsObjectEditMode:
+                vm.IsObjectEditMode = false;
+                e.Handled = true;
+                break;
+            // The object layer handles Del while focused; this covers focus lost to the busy overlay after an edit (the
+            // window routes keys with no focus here). Not while typing, and the page list's own Del binding comes first.
+            // Not from an open menu (Del there is the menu's own key), and an object that cannot be deleted is explained
+            // as the layer's own handler does.
+            case Key.Delete when vm.IsObjectEditMode && e.KeyModifiers == KeyModifiers.None && !InTextInput(e) && !InMenu(e):
+                if (!vm.DeleteSelectedObjectCommand.CanExecute(null) && vm.SelectedObject is { } undeletable && !vm.IsBusy)
+                    vm.ExplainNotDeletable(undeletable);
+                RunShortcut(vm.DeleteSelectedObjectCommand, e);
+                break;
             case Key.PageDown or Key.PageUp or Key.Home or Key.End when !vm.IsAnnotationActive && e.Source is not TextBox && !ctrl:
                 // Page navigation; in continuous view the scroll viewer already pages itself.
                 if (vm.ShowContinuousPages) break;
@@ -414,6 +553,25 @@ public partial class DocumentView : UserControl
                 if (nav.CanExecute(null)) nav.Execute(null);
                 e.Handled = true;
                 break;
+            // View modes: not while typing (search box, form field, annotation text), where they would act on the
+            // document behind the text being typed.
+            case Key.D1 or Key.D2 or Key.D3 or Key.D4 or Key.D5 when e.KeyModifiers == KeyModifiers.Control && !InTextInput(e):
+                RunShortcut(e.Key switch
+                {
+                    Key.D1 => vm.FitPageCommand,
+                    Key.D2 => vm.FitWidthCommand,
+                    Key.D3 => vm.FitHeightCommand,
+                    Key.D4 => vm.ToggleSpreadCommand,
+                    _ => vm.ToggleCoverAloneCommand,
+                }, e);
+                break;
+            case Key.N when e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && !InTextInput(e):
+                RunShortcut(vm.CyclePageColorsCommand, e);
+                break;
+            case Key.F5 when e.KeyModifiers == KeyModifiers.None && !InTextInput(e):
+            case Key.L when e.KeyModifiers == KeyModifiers.Control && !InTextInput(e):
+                RunShortcut(vm.StartPresentationCommand, e);
+                break;
             case Key.F3:
                 var prev = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
                 var cmd = prev ? vm.PrevMatchCommand : vm.NextMatchCommand;
@@ -424,7 +582,29 @@ public partial class DocumentView : UserControl
                 vm.CloseFindCommand.Execute(null);
                 e.Handled = true;
                 break;
+            case Key.Escape when vm.IsFullScreen && !vm.IsPresenting: // last: a box, tool or find widget closes first
+                vm.ToggleFullScreenCommand.Execute(null);
+                e.Handled = true;
+                break;
         }
+    }
+
+    /// <summary>Focus is in a text input (or a control built on one, e.g. a numeric box).</summary>
+    private static bool InTextInput(KeyEventArgs e) => (e.Source as Visual)?.FindAncestorOfType<TextBox>(includeSelf: true) is not null;
+
+    /// <summary>The key comes from a menu item or from inside a context menu / popup.</summary>
+    private static bool InMenu(KeyEventArgs e) =>
+        e.Source is MenuItem
+        || (e.Source as Visual) is { } v
+           && (v.FindAncestorOfType<MenuItem>(includeSelf: true) is not null
+               || v.FindAncestorOfType<ContextMenu>(includeSelf: true) is not null
+               || v.FindAncestorOfType<Avalonia.Controls.Primitives.PopupRoot>(includeSelf: true) is not null);
+
+    /// <summary>A shortcut's gesture is consumed even when its command can't run (the KeyBinding contract).</summary>
+    private static void RunShortcut(ICommand command, KeyEventArgs e)
+    {
+        if (command.CanExecute(null)) command.Execute(null);
+        e.Handled = true;
     }
 
     private void OnFindClick(object? sender, RoutedEventArgs e)
@@ -465,8 +645,8 @@ public partial class DocumentView : UserControl
         if (DataContext is not MainViewModel vm) return;
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
-            // Plain wheel scrolls as usual; in single-page view it also flips pages at the scroll edges.
-            if (ReferenceEquals(sender, PreviewScroll)) FlipPageAtEdge(vm, e);
+            // Plain wheel scrolls as usual; in single-page (or single-spread) view it also flips pages at the scroll edges.
+            if (sender is ScrollViewer scroll && !ReferenceEquals(scroll, ContinuousScroll)) FlipPageAtEdge(vm, e, scroll);
             return;
         }
         if (e.Delta.Y > 0) vm.ZoomInCommand.Execute(null);
@@ -481,21 +661,22 @@ public partial class DocumentView : UserControl
     private long _lastScrollTick;
     private Edge _pendingEdge;
 
-    private void FlipPageAtEdge(MainViewModel vm, PointerWheelEventArgs e)
+    private void FlipPageAtEdge(MainViewModel vm, PointerWheelEventArgs e, ScrollViewer scroll)
     {
         if (e.Delta.Y == 0 || vm.SelectedPage is null) return;
         var down = e.Delta.Y < 0;
         var atEdge = down
-            ? PreviewScroll.Offset.Y + PreviewScroll.Viewport.Height >= PreviewScroll.Extent.Height - 1
-            : PreviewScroll.Offset.Y <= 1;
+            ? scroll.Offset.Y + scroll.Viewport.Height >= scroll.Extent.Height - 1
+            : scroll.Offset.Y <= 1;
         // The notch must arrive already at the edge, and not right after the scroll that got there.
         if (!atEdge || Environment.TickCount64 - _lastScrollTick < 250) return;
 
-        var index = vm.Pages.IndexOf(vm.SelectedPage) + (down ? 1 : -1);
-        if (index < 0 || index >= vm.Pages.Count) return;
+        // Next / previous page, or spread in the two-page view.
+        var flip = down ? vm.NextPageCommand : vm.PreviousPageCommand;
+        if (!flip.CanExecute(null)) return;
         _pendingEdge = down ? Edge.Top : Edge.Bottom;
         _lastScrollTick = Environment.TickCount64;
-        vm.SelectedPage = vm.Pages[index];
+        flip.Execute(null);
         e.Handled = true;
     }
 
@@ -505,32 +686,45 @@ public partial class DocumentView : UserControl
         var edge = _pendingEdge;
         if (edge == Edge.None) return;
         _pendingEdge = Edge.None;
+        var scroll = DataContext is MainViewModel { ShowSpreadPage: true } ? SpreadScroll : PreviewScroll;
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            if (edge == Edge.Top) PreviewScroll.ScrollToHome();
-            else PreviewScroll.ScrollToEnd();
+            if (edge == Edge.Top) scroll.ScrollToHome();
+            else scroll.ScrollToEnd();
         }, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     // ── Continuous view ───────────────────────────────────────────────────────
 
-    private const double ContinuousMargin = 16, PageGap = 12;
+    private const double ContinuousMargin = 16, PageGap = MainViewModel.PageGap;
 
     private bool _followingScroll, _suppressSelect;
 
     // Rotation is a layout transform, so a sideways page takes its width as slot height.
-    private static double SlotHeight(PageItemViewModel p) =>
-        (Math.Abs(p.RotationAngle) % 180 > 1 ? p.DisplayWidth : p.DisplayHeight) + PageGap;
+    private static double ShownHeight(PageItemViewModel p) => Math.Abs(p.RotationAngle) % 180 > 1 ? p.DisplayWidth : p.DisplayHeight;
 
-    /// <summary>Scrolls the stack so the selected page is at the top (thumbnail click, mode/zoom change).</summary>
+    private static double SlotHeight(PageItemViewModel p) => ShownHeight(p) + PageGap;
+
+    /// <summary>Scrolls the stack so the selected page (or its two-page row) is at the top (thumbnail click, mode/zoom change).</summary>
     private void ScrollToSelectedPage()
     {
         if (DataContext is not MainViewModel { ShowContinuousPages: true, SelectedPage: { } selected } vm) return;
         var y = ContinuousMargin;
-        foreach (var page in vm.Pages)
+        if (!vm.IsSpreadView)
+            foreach (var page in vm.Pages)
+            {
+                if (ReferenceEquals(page, selected)) break;
+                y += SlotHeight(page);
+            }
+        else
         {
-            if (ReferenceEquals(page, selected)) break;
-            y += SlotHeight(page);
+            var row = vm.StackIndexOf(selected);
+            if (row < 0) return; // rows not rebuilt yet: the rebuild scrolls again
+            for (var i = 0; i < row; i++)
+            {
+                var pages = vm.StackPagesAt(i);
+                y += (pages.Count == 0 ? 0 : pages.Max(ShownHeight)) + PageGap;
+            }
         }
         _suppressSelect = true;
         ContinuousScroll.Offset = new Vector(ContinuousScroll.Offset.X, y);
@@ -538,7 +732,7 @@ public partial class DocumentView : UserControl
         {
             // The virtualizing panel only estimates pages it has not laid out: with mixed page sizes the computed
             // offset can miss, so align on the selected page's real container once it is realized.
-            var index = vm.Pages.IndexOf(selected);
+            var index = vm.StackIndexOf(selected);
             if (index >= 0 && ReferenceEquals(vm.SelectedPage, selected))
             {
                 if (ContinuousItems.ContainerFromIndex(index) is null) ContinuousItems.ScrollIntoView(index);
@@ -551,6 +745,92 @@ public partial class DocumentView : UserControl
                 UpdateContinuousPages(select: false);
             }, Avalonia.Threading.DispatcherPriority.Background);
         }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    // The zoom the stack was last laid out at: a zoom change reports the new value only.
+    private double _shownZoom = 1;
+
+    /// <summary>A zoom change in the stack. A re-fit from a resize (or one a pending annotation held back) keeps what
+    /// is at the top of the viewport; any other zoom change (the user's, a fit command, a mode change) brings the
+    /// selected page to the top as before.</summary>
+    private void OnStackZoomChanged(MainViewModel vm)
+    {
+        var oldZoom = _shownZoom;
+        _shownZoom = vm.ZoomLevel;
+        if (vm.ZoomKeepsPosition && vm.ShowContinuousPages && oldZoom > 0 && CaptureStackAnchor(vm, oldZoom) is { } anchor)
+            KeepStackAnchor(vm, anchor);
+        else
+            Avalonia.Threading.Dispatcher.UIThread.Post(ScrollToSelectedPage, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
+    // Unzoomed height of a stack item: a page as shown (rotation swaps its sides), or the taller page of a row.
+    private static double[] StackBaseHeights(MainViewModel vm)
+    {
+        var heights = new double[vm.StackCount];
+        for (var i = 0; i < heights.Length; i++)
+        {
+            var pages = vm.StackPagesAt(i);
+            heights[i] = pages.Count == 0 ? 0 : pages.Max(p => Math.Abs(p.RotationAngle) % 180 > 1 ? p.BaseSize.Width : p.BaseSize.Height);
+        }
+        return heights;
+    }
+
+    /// <summary>What sits at the top of the viewport, still laid out at <paramref name="oldZoom"/>: read off the
+    /// realized containers (exact with mixed page sizes), else worked out from the page sizes.</summary>
+    private StackAnchor? CaptureStackAnchor(MainViewModel vm, double oldZoom)
+    {
+        var heights = StackBaseHeights(vm);
+        if (heights.Length == 0) return null;
+        if (ContinuousItems.ItemsPanelRoot is { } panel)
+            foreach (var child in panel.Children)
+            {
+                if (!child.IsVisible || child.DataContext is not (PageItemViewModel or SpreadRow)) continue;
+                if (child.TranslatePoint(default, ContinuousScroll) is not { } p) continue;
+                var index = ContinuousItems.IndexFromContainer(child);
+                if (index < 0) continue;
+                var below = -p.Y; // how far the viewport top lies below the item's top
+                if (index == 0 && below < 0) return new StackAnchor(-1, ContinuousScroll.Offset.Y, false);
+                if (below < 0 || below >= child.Bounds.Height) continue;
+                var height = Math.Max(0, child.Bounds.Height - PageGap);
+                return below < height
+                    ? new StackAnchor(index, height > 0 ? below / height : 0, false)
+                    : new StackAnchor(index, below - height, true);
+            }
+        return StackScroll.Find(ContinuousScroll.Offset.Y, oldZoom, heights, ContinuousMargin, PageGap);
+    }
+
+    /// <summary>Puts <paramref name="anchor"/> back at the top of the viewport once the stack is laid out at the new
+    /// zoom: the offset worked out from the page sizes first, then aligned on the anchor item's real container (the
+    /// virtualizing panel only estimates the items it has not laid out). The selection does not follow the scroll.</summary>
+    private void KeepStackAnchor(MainViewModel vm, StackAnchor anchor)
+    {
+        _suppressSelect = true;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            var heights = StackBaseHeights(vm);
+            var y = StackScroll.OffsetOf(anchor, vm.ZoomLevel, heights, ContinuousMargin, PageGap);
+            ContinuousScroll.Offset = new Vector(ContinuousScroll.Offset.X, y);
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (vm.ShowContinuousPages && anchor.Index >= 0 && anchor.Index < vm.StackCount)
+                {
+                    if (ContinuousItems.ContainerFromIndex(anchor.Index) is null) ContinuousItems.ScrollIntoView(anchor.Index);
+                    if (ContinuousItems.ContainerFromIndex(anchor.Index) is { } container
+                        && container.TranslatePoint(default, ContinuousScroll) is { } p)
+                    {
+                        var inItem = StackScroll.OffsetInItem(anchor, Math.Max(0, container.Bounds.Height - PageGap), 1);
+                        var miss = p.Y + inItem; // 0 when the anchor is at the viewport top
+                        if (Math.Abs(miss) > 1)
+                            ContinuousScroll.Offset = new Vector(ContinuousScroll.Offset.X, ContinuousScroll.Offset.Y + miss);
+                    }
+                }
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    _suppressSelect = false;
+                    UpdateContinuousPages(select: false);
+                }, Avalonia.Threading.DispatcherPriority.Background);
+            }, Avalonia.Threading.DispatcherPriority.Background);
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     private bool _continuousUpdateQueued, _continuousUpdateSelects;
@@ -581,12 +861,13 @@ public partial class DocumentView : UserControl
         if (DataContext is not MainViewModel { ShowContinuousPages: true } vm) return;
         var viewport = ContinuousScroll.Viewport.Height;
         if (viewport <= 0 || ContinuousItems.ItemsPanelRoot is not { } panel) return; // not laid out yet (or collapsed)
-        PageItemViewModel? best = null;
+        // An item of the stack is a page, or a row of one or two pages in the two-page view.
+        var bestIndex = -1;
         var bestVisible = 0.0;
         int first = int.MaxValue, last = -1;
         foreach (var child in panel.Children)
         {
-            if (!child.IsVisible || child.DataContext is not PageItemViewModel page) continue;
+            if (!child.IsVisible || child.DataContext is not (PageItemViewModel or SpreadRow)) continue;
             if (child.TranslatePoint(default, ContinuousScroll) is not { } p) continue;
             var visible = Math.Min(p.Y + child.Bounds.Height - PageGap, viewport) - Math.Max(p.Y, 0);
             if (visible <= 0) continue;
@@ -594,18 +875,22 @@ public partial class DocumentView : UserControl
             if (index < 0) continue;
             first = Math.Min(first, index);
             last = Math.Max(last, index);
-            if (visible > bestVisible) { bestVisible = visible; best = page; }
+            if (visible > bestVisible) { bestVisible = visible; bestIndex = index; }
         }
         if (last < 0) return;
 
         // On screen first, then the next screenful (the usual scroll direction), then the previous one.
         var ahead = last - first + 1;
+        var count = vm.StackCount;
         var near = new List<PageItemViewModel>();
-        for (var i = first; i <= Math.Min(last + ahead, vm.Pages.Count - 1); i++) near.Add(vm.Pages[i]);
-        for (var i = first - 1; i >= Math.Max(0, first - ahead); i--) near.Add(vm.Pages[i]);
+        for (var i = first; i <= Math.Min(last + ahead, count - 1); i++) near.AddRange(vm.StackPagesAt(i));
+        for (var i = first - 1; i >= Math.Max(0, first - ahead); i--) near.AddRange(vm.StackPagesAt(i));
         vm.TrimPagePreviews(near); // before rendering: renders queued for pages no longer near are skipped
         foreach (var page in near) vm.EnsurePagePreview(page);
 
+        // The most visible item's page; a row keeps the selection when it holds the selected page.
+        var bestPages = vm.StackPagesAt(bestIndex);
+        var best = bestPages.Contains(vm.SelectedPage!) ? vm.SelectedPage : bestPages.FirstOrDefault();
         if (!select || best is null || ReferenceEquals(best, vm.SelectedPage)) return;
         _followingScroll = true;
         vm.SelectedPage = best;
@@ -613,11 +898,200 @@ public partial class DocumentView : UserControl
         ThumbList.ScrollIntoView(best);
     }
 
+    // ── View modes: options menu, two-page click, full screen, presentation, page colours ─────────────
+
+    /// <summary>The view toolbar's options: fits, page layout, full screen, presentation and page colours. Built on
+    /// click (like the File menu) so its check marks are current.</summary>
+    private void OnViewOptionsClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || sender is not Control anchor) return;
+        var loc = Localizer.Instance;
+        var flyout = new MenuFlyout { Placement = PlacementMode.Top };
+        flyout.Items.Add(Item(loc["Zoom.FitPage"], vm.FitPageCommand, new KeyGesture(Key.D1, KeyModifiers.Control)));
+        flyout.Items.Add(Item(loc["Zoom.FitWidth"], vm.FitWidthCommand, new KeyGesture(Key.D2, KeyModifiers.Control)));
+        flyout.Items.Add(Item(loc["Zoom.FitHeight"], vm.FitHeightCommand, new KeyGesture(Key.D3, KeyModifiers.Control)));
+        flyout.Items.Add(new Separator());
+        flyout.Items.Add(Item(loc["View.Continuous"], vm.ToggleContinuousCommand, null, vm.IsContinuousView));
+        flyout.Items.Add(Item(loc["View.TwoPage"], vm.ToggleSpreadCommand, new KeyGesture(Key.D4, KeyModifiers.Control), vm.IsSpreadView));
+        var cover = Item(loc["View.CoverAlone"], vm.ToggleCoverAloneCommand, new KeyGesture(Key.D5, KeyModifiers.Control), vm.IsCoverAlone);
+        cover.IsEnabled = vm.IsSpreadView;
+        flyout.Items.Add(cover);
+        flyout.Items.Add(new Separator());
+        flyout.Items.Add(Item(loc["View.FullScreen"], vm.ToggleFullScreenCommand, new KeyGesture(Key.F11), vm.IsFullScreen));
+        flyout.Items.Add(Item(loc["View.Presentation"], vm.StartPresentationCommand, new KeyGesture(Key.F5)));
+        flyout.Items.Add(new Separator());
+        flyout.Items.Add(BuildPageColorsMenu(vm));
+        flyout.ShowAt(anchor);
+
+        static MenuItem Item(string header, ICommand command, KeyGesture? gesture, bool? check = null) => new()
+        {
+            Header = header,
+            Command = command,
+            InputGesture = gesture,
+            Icon = check == true ? new TextBlock { Text = "✓" } : null,
+        };
+    }
+
+    /// <summary>Page colours submenu (view options and File › Preferences): the modes, then the custom colours.</summary>
+    private static MenuItem BuildPageColorsMenu(MainViewModel vm)
+    {
+        var loc = Localizer.Instance;
+        var menu = new MenuItem { Header = loc["PageColors.Title"] };
+        ToolTip.SetTip(menu, loc["PageColors.Hint"]);
+        foreach (var (mode, key) in new[]
+                 {
+                     (PageColorMode.Off, "PageColors.Off"), (PageColorMode.Night, "PageColors.Night"),
+                     (PageColorMode.Sepia, "PageColors.Sepia"), (PageColorMode.Custom, "PageColors.Custom"),
+                 })
+            menu.Items.Add(new MenuItem
+            {
+                Header = loc[key],
+                Command = vm.SetPageColorsCommand,
+                CommandParameter = mode.ToString(),
+                Icon = vm.CurrentPageColors == mode ? new TextBlock { Text = "✓" } : null,
+            });
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = loc["PageColors.Choose"], Command = vm.ChooseCustomPageColorsCommand });
+        menu.Items.Add(new MenuItem { Header = loc["PageColors.Cycle"], Command = vm.CyclePageColorsCommand,
+                                      InputGesture = new KeyGesture(Key.N, KeyModifiers.Control | KeyModifiers.Shift) });
+        return menu;
+    }
+
+    /// <summary>Asks for the custom paper and ink colours (#RRGGBB); null when cancelled.</summary>
+    private static async Task<(Rgb Paper, Rgb Ink)?> PromptPageColorsAsync(Window owner, Rgb paper, Rgb ink)
+    {
+        var loc = Localizer.Instance;
+        var dialog = new FormDialog(loc["PageColors.Choose"]);
+        var paperBox = dialog.Add(loc["PageColors.Paper"], new TextBox { Text = paper.ToHex(), MaxLength = 7 });
+        var inkBox = dialog.Add(loc["PageColors.Ink"], new TextBox { Text = ink.ToHex(), MaxLength = 7 });
+        dialog.AddText(loc["PageColors.Hint"], hint: true);
+        var error = dialog.AddText("", hint: true);
+        if (!await dialog.ShowAsync(owner, validate: () =>
+            {
+                var ok = Rgb.TryParse(paperBox.Text, out _) && Rgb.TryParse(inkBox.Text, out _);
+                error.Text = ok ? "" : loc["PageColors.Invalid"];
+                return ok;
+            }))
+            return null;
+        Rgb.TryParse(paperBox.Text, out var newPaper);
+        Rgb.TryParse(inkBox.Text, out var newInk);
+        return (newPaper, newInk);
+    }
+
+    /// <summary>Two-page views: a press on a page selects it (without scrolling the stack to it). The press goes on to the
+    /// page's layers (text selection, links, fields).</summary>
+    private void OnStackPagePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainViewModel { IsSpreadView: true } vm) return;
+        if ((e.Source as Visual)?.FindAncestorOfType<LayoutTransformControl>(includeSelf: true)?.DataContext is not PageItemViewModel page) return;
+        _followingScroll = true;
+        try { vm.SelectClickedPage(page); }
+        finally { _followingScroll = false; }
+    }
+
+    // Full screen hides the page bar, and presentation the cursor, after this long without the pointer moving.
+    private static readonly TimeSpan IdleDelay = TimeSpan.FromSeconds(2.5);
+    private static readonly Cursor NoCursor = new(StandardCursorType.None);
+    private DispatcherTimer? _idleTimer;
+
+    private void OnPointerActivity()
+    {
+        if (DataContext is not MainViewModel vm || !(vm.IsFullScreen || vm.IsPresenting)) return;
+        ShowIdleHidden(true);
+        _idleTimer?.Stop();
+        _idleTimer?.Start();
+    }
+
+    /// <summary>Starts the idle timer in full screen and presentation, stops it (all shown) otherwise.</summary>
+    private void UpdateIdleTimer()
+    {
+        var on = DataContext is MainViewModel vm && (vm.IsFullScreen || vm.IsPresenting);
+        if (_idleTimer is null && on)
+        {
+            _idleTimer = new DispatcherTimer { Interval = IdleDelay };
+            _idleTimer.Tick += (_, _) =>
+            {
+                _idleTimer?.Stop();
+                // The page bar stays while the pointer or the keyboard is on it.
+                if (DataContext is MainViewModel { IsPresenting: false } && (ViewBar.IsPointerOver || ViewBar.IsKeyboardFocusWithin)) return;
+                ShowIdleHidden(false);
+            };
+        }
+        ShowIdleHidden(true);
+        _idleTimer?.Stop();
+        if (on) _idleTimer?.Start();
+    }
+
+    private void ShowIdleHidden(bool show)
+    {
+        var vm = DataContext as MainViewModel;
+        var hideBar = !show && vm is { IsFullScreen: true, IsPresenting: false };
+        ViewBar.Opacity = hideBar ? 0 : 1;
+        ViewBar.IsHitTestVisible = !hideBar;
+        PresentationLayer.Cursor = !show && vm is { IsPresenting: true } ? NoCursor : Cursor.Default;
+    }
+
+    private void OnPresentingChanged(MainViewModel vm)
+    {
+        (TopLevel.GetTopLevel(this) as MainWindow)?.SetPresenting(this, vm.IsPresenting);
+        UpdateIdleTimer();
+        if (vm.IsPresenting) Dispatcher.UIThread.Post(() => PresentationLayer.Focus(), DispatcherPriority.Loaded);
+    }
+
+    private void WirePresentationPointer()
+    {
+        PresentationLayer.PointerPressed += (_, e) =>
+        {
+            if (DataContext is not MainViewModel { IsPresenting: true } vm) return;
+            var point = e.GetCurrentPoint(PresentationLayer).Properties;
+            if (point.IsLeftButtonPressed) vm.PresentationStep(+1);
+            else if (point.IsRightButtonPressed) vm.PresentationStep(-1);
+            e.Handled = true;
+        };
+        PresentationLayer.PointerWheelChanged += (_, e) =>
+        {
+            if (DataContext is not MainViewModel { IsPresenting: true } vm || e.Delta.Y == 0) return;
+            vm.PresentationStep(e.Delta.Y < 0 ? +1 : -1);
+            e.Handled = true;
+        };
+    }
+
+    /// <summary>Presentation keys: Space / Page Down / Right / Down / Enter next (Shift+Space previous), Page Up / Left /
+    /// Up / Backspace previous, Home / End, Esc / F5 / Ctrl+L leave. Every other key is swallowed so no editing shortcut
+    /// runs behind the black screen; Alt combinations go on (Alt+F4 closes the window as usual).</summary>
+    private void OnPresentationKey(object? sender, KeyEventArgs e)
+    {
+        if (e.Handled || DataContext is not MainViewModel { IsPresenting: true } vm) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return;
+        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        switch (e.Key)
+        {
+            case Key.Space when shift:
+            case Key.PageUp or Key.Left or Key.Up or Key.Back:
+                vm.PresentationStep(-1);
+                break;
+            case Key.Space or Key.PageDown or Key.Right or Key.Down or Key.Enter:
+                vm.PresentationStep(+1);
+                break;
+            case Key.Home:
+                vm.PresentationJump(toEnd: false);
+                break;
+            case Key.End:
+                vm.PresentationJump(toEnd: true);
+                break;
+            case Key.Escape or Key.F5:
+            case Key.L when e.KeyModifiers.HasFlag(KeyModifiers.Control):
+                vm.StopPresentationCommand.Execute(null);
+                break;
+        }
+        e.Handled = true;
+    }
+
     // ── Annotation pointer handlers ───────────────────────────────────────────
 
-    private void OnAnnotationPressed(object? sender, PointerPressedEventArgs e)
+    private async void OnAnnotationPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm) return;
+        if (DataContext is not MainViewModel vm || _annotCanvas is null) return;
         if (!vm.IsAnnotationActive) return;
         if (_pendingBox is { } box)
         {
@@ -625,6 +1099,15 @@ public partial class DocumentView : UserControl
             if (box.Owns(e.Source)) return;
             e.Handled = true;
             _ = box.CommitAsync();
+            return;
+        }
+        if (vm.IsMarkupToolActive)
+        {
+            e.Handled = true;
+            if (!e.GetCurrentPoint(_annotCanvas).Properties.IsLeftButtonPressed) return;
+            var pos = e.GetPosition(_annotCanvas);
+            if (vm.SketchPressed(pos, _annotCanvas.Bounds.Size, e.ClickCount)) await FinishSketchAsync(vm, pos); // double-click
+            else e.Pointer.Capture(_annotCanvas);
             return;
         }
         e.Pointer.Capture(_annotCanvas);
@@ -635,14 +1118,55 @@ public partial class DocumentView : UserControl
     private void OnAnnotationMoved(object? sender, PointerEventArgs e)
     {
         if (DataContext is not MainViewModel vm) return;
+        if (vm.IsMarkupToolActive && _pendingBox is null)
+        {
+            vm.SketchMoved(e.GetPosition(_annotCanvas)); // a polygon follows the pointer without a button down
+            return;
+        }
         if (!vm.IsDragging) return;
         vm.OnPointerMoved(e.GetPosition(_annotCanvas));
         e.Handled = true;
     }
 
+    /// <summary>Enter finishes a polygon, polyline or ink in progress; Esc drops it (the tool stays armed). True when handled.</summary>
+    private bool HandleSketchKey(KeyEventArgs e)
+    {
+        if (e.Handled || DataContext is not MainViewModel { HasOpenSketch: true } vm) return false;
+        switch (e.Key)
+        {
+            case Key.Escape:
+                vm.CancelSketch();
+                break;
+            case Key.Enter or Key.Return:
+                _ = FinishSketchAsync(vm, default);
+                break;
+            default:
+                return false;
+        }
+        e.Handled = true;
+        return true;
+    }
+
+    private async Task FinishSketchAsync(MainViewModel vm, Point pos)
+    {
+        try { await vm.FinishSketchAsync(pos, GetAnnotationInputAsync); }
+        catch (Exception ex) { vm.StatusMessage = Localizer.Instance.Format("Status.Error", ex.Message); }
+    }
+
     private async void OnAnnotationReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || _annotCanvas is null) return;
+        if (vm.IsMarkupToolActive && _pendingBox is null)
+        {
+            e.Pointer.Capture(null);
+            var at = e.GetPosition(_annotCanvas);
+            if (vm.SketchReleased(at))
+            {
+                e.Handled = true;
+                await FinishSketchAsync(vm, at);
+            }
+            return;
+        }
         if (!vm.IsAnnotationActive || !vm.IsDragging) return; // no drag of ours in progress (e.g. the pending box's own)
 
         e.Pointer.Capture(null);
@@ -663,30 +1187,33 @@ public partial class DocumentView : UserControl
                 return;
             }
 
-            await vm.OnPointerReleasedAsync(pos, canvasSize, async tool =>
-            {
-                // The Signature tool picks a reusable PNG from the library instead of the param dialog.
-                if (tool == AnnotationTool.Signature)
-                {
-                    var picker = new SignatureManagerDialog(_signatures);
-                    var picked = await picker.ShowDialog<bool>(Owner);
-                    if (!picked || picker.SelectedImage is null) return null;
-                    return new AnnotationInputModel
-                    {
-                        Tool = AnnotationTool.Signature,
-                        ImageBytes = picker.SelectedImage,
-                    };
-                }
-
-                var dialog = new AnnotationInputDialog(tool);
-                var ok = await dialog.ShowDialog<bool>(Owner);
-                return ok ? dialog.Result : null;
-            });
+            await vm.OnPointerReleasedAsync(pos, canvasSize, GetAnnotationInputAsync);
         }
         catch (Exception ex)
         {
             vm.StatusMessage = Localizer.Instance.Format("Status.Error", ex.Message);
         }
+    }
+
+    /// <summary>The options of a tool after its drag: the annotation dialog, or the signature library for the signature.</summary>
+    private async Task<AnnotationInputModel?> GetAnnotationInputAsync(AnnotationTool tool)
+    {
+        // The Signature tool picks a reusable PNG from the library instead of the param dialog.
+        if (tool == AnnotationTool.Signature)
+        {
+            var picker = new SignatureManagerDialog(_signatures);
+            var picked = await picker.ShowDialog<bool>(Owner);
+            if (!picked || picker.SelectedImage is null) return null;
+            return new AnnotationInputModel
+            {
+                Tool = AnnotationTool.Signature,
+                ImageBytes = picker.SelectedImage,
+            };
+        }
+
+        var dialog = new AnnotationInputDialog(tool);
+        var ok = await dialog.ShowDialog<bool>(Owner);
+        return ok ? dialog.Result : null;
     }
 
     // ── Print ─────────────────────────────────────────────────────────────────
@@ -740,9 +1267,7 @@ public partial class DocumentView : UserControl
         if (DataContext is not MainViewModel vm) return;
         try
         {
-            var dialog = new PasswordDialog("Password.SetPrompt");
-            if (await dialog.ShowDialog<bool>(Owner) && !string.IsNullOrEmpty(dialog.Password))
-                await vm.ProtectAsync(dialog.Password);
+            await vm.ProtectCommand.ExecuteAsync(null);
         }
         catch (Exception ex)
         {
@@ -869,13 +1394,194 @@ public partial class DocumentView : UserControl
         }
     }
 
+    // ── Thumbnail selection and drag-reorder ─────────────────────────────────
+
+    /// <summary>Makes <paramref name="pages"/> the thumbnail selection (the first one current) and shows the first.</summary>
+    private static void SelectThumbs(ListBox list, IReadOnlyList<PageItemViewModel> pages)
+    {
+        if (list.DataContext is not MainViewModel vm || list.Selection is not { } selection) return;
+        selection.BeginBatchUpdate();
+        try
+        {
+            selection.Clear();
+            foreach (var page in pages)
+                if (vm.Pages.IndexOf(page) is var index and >= 0) selection.Select(index);
+        }
+        finally
+        {
+            selection.EndBatchUpdate();
+        }
+        if (pages.Count > 0) list.ScrollIntoView(pages[0]);
+    }
+
+    // The drag is the list's own (pointer capture, no system drag-and-drop): nothing of it reaches the window's file drop
+    // handlers, so dropping files from Explorer works as before.
+    private const double ThumbDragThreshold = 6, ThumbAutoScrollEdge = 28, ThumbAutoScrollStep = 14;
+    private PageItemViewModel? _thumbPressed;
+    private Point _thumbPressPoint;
+    private bool _thumbDragging, _thumbSelectOnRelease;
+    private IReadOnlyList<PageItemViewModel> _thumbDragPages = [];
+    private int _thumbDropIndex = -1;
+
+    private void WireThumbDrag(ListBox list)
+    {
+        list.AddHandler(PointerPressedEvent, OnThumbPressed, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerMovedEvent, OnThumbMoved, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerReleasedEvent, OnThumbReleased, RoutingStrategies.Tunnel);
+        list.AddHandler(PointerCaptureLostEvent, (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, list)) EndThumbDrag(); // the list's own capture (the drag), not an item's
+        });
+        list.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (!_thumbDragging || e.Key != Key.Escape) return;
+            EndThumbDrag(); // Esc drops the drag where it started
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private void OnThumbPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+        if (sender is not ListBox list || !e.GetCurrentPoint(list).Properties.IsLeftButtonPressed) return;
+        if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not PageItemViewModel page) return;
+        _thumbPressed = page;
+        _thumbPressPoint = e.GetPosition(list);
+        // A plain press on a page of a multiple selection keeps the selection, which the drag may move; released
+        // without a drag it selects that page alone, as a click does.
+        if (e.KeyModifiers == KeyModifiers.None && list.SelectedItems is { Count: > 1 } selected && selected.Contains(page))
+        {
+            _thumbSelectOnRelease = true;
+            list.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void OnThumbMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not ListBox list || _thumbPressed is null) return;
+        if (!e.GetCurrentPoint(list).Properties.IsLeftButtonPressed)
+        {
+            EndThumbDrag();
+            return;
+        }
+        var pos = e.GetPosition(list);
+        if (!_thumbDragging)
+        {
+            if (Math.Abs(pos.X - _thumbPressPoint.X) < ThumbDragThreshold && Math.Abs(pos.Y - _thumbPressPoint.Y) < ThumbDragThreshold) return;
+            var selected = list.SelectedItems?.OfType<PageItemViewModel>().ToList() ?? [];
+            _thumbDragPages = selected.Contains(_thumbPressed) ? selected : [_thumbPressed];
+            _thumbDragging = true;
+            _thumbSelectOnRelease = false;
+            e.Pointer.Capture(list);
+        }
+        if (list.FindDescendantOfType<ScrollViewer>() is { } scroll)
+        {
+            if (pos.Y < ThumbAutoScrollEdge) scroll.Offset = scroll.Offset.WithY(Math.Max(0, scroll.Offset.Y - ThumbAutoScrollStep));
+            else if (pos.Y > list.Bounds.Height - ThumbAutoScrollEdge) scroll.Offset = scroll.Offset.WithY(scroll.Offset.Y + ThumbAutoScrollStep);
+        }
+        ShowDropMarker(list, e);
+        e.Handled = true;
+    }
+
+    private void OnThumbReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not ListBox list || DataContext is not MainViewModel vm) return;
+        if (_thumbDragging)
+        {
+            var (pages, drop) = (_thumbDragPages, _thumbDropIndex);
+            EndThumbDrag();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            if (drop >= 0) vm.MovePages(pages, drop); // one undo step; the moved pages stay selected
+            return;
+        }
+        if (_thumbSelectOnRelease && _thumbPressed is { } page)
+        {
+            SelectThumbs(list, [page]);
+            e.Handled = true;
+        }
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+    }
+
+    /// <summary>Places the insertion marker at the gap nearest the pointer and records the drop index (the index of the
+    /// page the dragged pages will go before).</summary>
+    private void ShowDropMarker(ListBox list, PointerEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || list.ItemsPanelRoot is not Panel panel) return;
+        var pos = e.GetPosition(panel);
+        Control? nearest = null;
+        var best = double.MaxValue;
+        foreach (var child in panel.Children)
+        {
+            if (!child.IsVisible || child.DataContext is not PageItemViewModel) continue;
+            var b = child.Bounds;
+            var dx = Math.Max(0, Math.Max(b.Left - pos.X, pos.X - b.Right));
+            var dy = Math.Max(0, Math.Max(b.Top - pos.Y, pos.Y - b.Bottom));
+            if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; nearest = child; }
+        }
+        if (nearest?.DataContext is not PageItemViewModel target || vm.Pages.IndexOf(target) is not (var index and >= 0) ||
+            nearest.TranslatePoint(default, ThumbDropLayer) is not { } origin)
+        {
+            ThumbDropMarker.IsVisible = false;
+            _thumbDropIndex = -1;
+            return;
+        }
+        var bounds = nearest.Bounds;
+        // Two thumbnails a row: the gap is beside a page; one a row: above or below it.
+        var sideBySide = panel.Children.Where(c => c.IsVisible).GroupBy(c => Math.Round(c.Bounds.Top)).Any(row => row.Count() > 1);
+        var after = sideBySide ? pos.X > bounds.Center.X : pos.Y > bounds.Center.Y;
+        _thumbDropIndex = index + (after ? 1 : 0);
+        const double thickness = 3;
+        if (sideBySide)
+        {
+            Canvas.SetLeft(ThumbDropMarker, origin.X + (after ? bounds.Width : 0) - thickness / 2);
+            Canvas.SetTop(ThumbDropMarker, origin.Y + 4);
+            ThumbDropMarker.Width = thickness;
+            ThumbDropMarker.Height = Math.Max(0, bounds.Height - 8);
+        }
+        else
+        {
+            Canvas.SetLeft(ThumbDropMarker, origin.X + 6);
+            Canvas.SetTop(ThumbDropMarker, origin.Y + (after ? bounds.Height : 0) - thickness / 2);
+            ThumbDropMarker.Width = Math.Max(0, bounds.Width - 12);
+            ThumbDropMarker.Height = thickness;
+        }
+        ThumbDropMarker.IsVisible = true;
+    }
+
+    private void EndThumbDrag()
+    {
+        _thumbDragging = false;
+        _thumbPressed = null;
+        _thumbSelectOnRelease = false;
+        _thumbDragPages = [];
+        _thumbDropIndex = -1;
+        ThumbDropMarker.IsVisible = false;
+    }
+
     // ── Drag-drop ────────────────────────────────────────────────────────────
 
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
+        if (DataContext is MainViewModel { IsPresenting: true }) { RefuseDrag(e); return; }
         var hasFiles = e.DataTransfer.Contains(DataFormat.File);
         e.DragEffects = hasFiles ? DragDropEffects.Copy : DragDropEffects.None;
         if (hasFiles && DataContext is MainViewModel vm) vm.IsDragOver = true;
+        e.Handled = true;
+    }
+
+    // A presentation takes no drop: a dropped PDF would append pages to the document behind the black screen.
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (DataContext is MainViewModel { IsPresenting: true }) RefuseDrag(e);
+    }
+
+    private static void RefuseDrag(DragEventArgs e)
+    {
+        e.DragEffects = DragDropEffects.None;
         e.Handled = true;
     }
 
@@ -887,6 +1593,7 @@ public partial class DocumentView : UserControl
     private async void OnDrop(object? sender, DragEventArgs e)
     {
         if (DataContext is MainViewModel dropVm) dropVm.IsDragOver = false;
+        if (DataContext is MainViewModel { IsPresenting: true }) { RefuseDrag(e); return; }
         if (!e.DataTransfer.Contains(DataFormat.File)) return;
         if (DataContext is not MainViewModel vm) return;
 

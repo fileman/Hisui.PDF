@@ -1,7 +1,8 @@
 namespace Hisui.Pdf.Core.Model;
 
 /// <summary>
-/// An annotation burned into a page by <see cref="Abstractions.IPdfAnnotationService"/> and read back from its tag, so it
+/// An annotation placed on a page by <see cref="Abstractions.IPdfAnnotationService"/> (burned in, or a real markup
+/// annotation for the tools where <see cref="AnnotationToolExtensions.IsMarkupAnnotation"/>) and read back from its tag, so it
 /// can be moved, edited or removed later. Only the properties of <see cref="Tool"/> are meaningful; the rest keep their
 /// defaults. <see cref="Rect"/> is in normalised visual page coordinates.
 /// </summary>
@@ -22,8 +23,12 @@ public sealed record PlacedAnnotation
     public bool Italic { get; init; }
     /// <summary>The original PNG/JPEG bytes of an image overlay, so it can be redrawn elsewhere.</summary>
     public byte[]? ImageBytes { get; init; }
+    /// <summary>Markup tools: the point geometry; <see cref="Rect"/> is its bounds (the dragged box for ellipse and stamp).</summary>
+    public PdfStrokes? Strokes { get; init; }
+    public string? StampName { get; init; }
+    public string? Subtitle { get; init; }
 
-    /// <summary>The input that redraws this annotation as it is (change <see cref="AnnotationInputModel.Rect"/> to move it).</summary>
+    /// <summary>The input that redraws this annotation as it is (move it with <see cref="AnnotationInputModel.MovedTo"/>).</summary>
     public AnnotationInputModel ToInputModel() => new()
     {
         Tool = Tool,
@@ -39,5 +44,8 @@ public sealed record PlacedAnnotation
         Bold = Bold,
         Italic = Italic,
         ImageBytes = ImageBytes,
+        Strokes = Strokes,
+        StampName = StampName,
+        Subtitle = Subtitle,
     };
 }

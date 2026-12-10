@@ -1,0 +1,51 @@
+name: Test
+
+# Builds the solution and runs both xUnit v3 (Microsoft Testing Platform) test executables
+# on every pull request and on pushes to main.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        id: build
+        run: dotnet build Hisui.Pdf.slnx -c Release
+
+      # Each executable runs even if the other failed; any failure fails the job.
+      - name: Test Hisui.Pdf.Core
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: tests\Hisui.Pdf.Core.Tests\bin\Release\net10.0\Hisui.Pdf.Core.Tests.exe
+
+      - name: Test Hisui.Pdf.App
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: tests\Hisui.Pdf.App.Tests\bin\Release\net10.0\Hisui.Pdf.App.Tests.exe
+
+      - name: Upload test logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-logs
+          path: tests/**/bin/Release/net10.0/TestResults/**
+          if-no-files-found: ignore
+          retention-days: 5

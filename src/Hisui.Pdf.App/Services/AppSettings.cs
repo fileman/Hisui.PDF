@@ -29,11 +29,30 @@ public sealed class AppSettings
     /// <summary>Page view: false = one page at a time (wheel flips pages), true = pages stacked in one scroll.</summary>
     public bool ContinuousScroll { get; set; }
 
+    /// <summary>Two pages side by side (in single-page and continuous view alike).</summary>
+    public bool TwoPageSpread { get; set; }
+
+    /// <summary>In the two-page view the first page (the cover) stands alone, then (2,3), (4,5), ...</summary>
+    public bool SpreadCoverAlone { get; set; } = true;
+
+    /// <summary>Last zoom fit: "None" (a zoom of the user's own), "Width", "Height" or "Page".</summary>
+    public string FitMode { get; set; } = "None";
+
+    /// <summary>Page display colours: "Off", "Night", "Sepia" or "Custom". Display only; never changes the document.</summary>
+    public string PageColors { get; set; } = "Off";
+
+    /// <summary>Custom page colours as #RRGGBB.</summary>
+    public string? CustomPaperColor { get; set; }
+    public string? CustomInkColor { get; set; }
+
     /// <summary>Closing the last tab asks before closing the application.</summary>
     public bool ConfirmCloseLastTab { get; set; } = true;
 
     /// <summary>Form field alignment follows the last selected field instead of the first.</summary>
     public bool AlignToLastSelected { get; set; }
+
+    /// <summary>Minutes between crash-recovery copies of documents with unsaved changes; 0 = off.</summary>
+    public int AutoSaveMinutes { get; set; } = 2;
 
     /// <summary>OCR languages joined with '+', e.g. "ita+eng" (Tesseract syntax).</summary>
     public string? OcrLanguages { get; set; } = "ita+eng";

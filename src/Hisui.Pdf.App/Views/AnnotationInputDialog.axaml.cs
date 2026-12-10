@@ -11,6 +11,17 @@ public partial class AnnotationInputDialog : Window
     private readonly AnnotationTool _tool;
     private byte[]? _imageBytes;
 
+    // The options last applied per markup tool, so the next drawing starts from them (for the running session).
+    private static readonly Dictionary<AnnotationTool, AnnotationInputModel> s_lastMarkup = [];
+    private static bool s_stampDate, s_stampUser;
+
+    /// <summary>The stamps on offer: PDF stamp name and its default colour (green = positive, red = negative, blue = neutral).</summary>
+    private static readonly (string Name, string Color)[] Stamps =
+    [
+        ("Approved", "#1E7B34"), ("Draft", "#1F4E9E"), ("Confidential", "#C00000"), ("Final", "#1E7B34"),
+        ("NotApproved", "#C00000"), ("Void", "#C00000"), ("SignHere", "#1F4E9E"), ("Custom", "#C00000"),
+    ];
+
     public AnnotationInputModel? Result { get; private set; }
 
     /// <summary>The user chose to remove the existing watermark (the dialog closes with true and no Result).</summary>
@@ -120,6 +131,29 @@ public partial class AnnotationInputDialog : Window
                 Show("ImageSection");
                 break;
 
+            case AnnotationTool.Underline or AnnotationTool.StrikeOut or AnnotationTool.Squiggly:
+                Show("ColorSection");
+                Show("OpacitySection");
+                SetText("ColorInput", tool == AnnotationTool.Underline ? "#0000FF" : tool == AnnotationTool.StrikeOut ? "#FF0000" : "#00A000");
+                SetNumber("OpacityInput", 1.0);
+                RestoreMarkup(tool);
+                break;
+
+            case AnnotationTool.Line or AnnotationTool.Arrow or AnnotationTool.Polyline or AnnotationTool.Ink
+                or AnnotationTool.Ellipse or AnnotationTool.Polygon:
+                Show("ColorSection");
+                Show("LineWidthSection");
+                Show("OpacitySection");
+                if (tool is AnnotationTool.Ellipse or AnnotationTool.Polygon) Show("FillSection");
+                SetText("ColorInput", "#FF0000");
+                SetNumber("OpacityInput", 1.0);
+                RestoreMarkup(tool);
+                break;
+
+            case AnnotationTool.Stamp:
+                ConfigureStamp();
+                break;
+
             case AnnotationTool.Watermark:
                 Show("TextSection");
                 Show("ColorSection");
@@ -130,6 +164,46 @@ public partial class AnnotationInputDialog : Window
                 SetNumber("OpacityInput", 0.25);
                 break;
         }
+    }
+
+    /// <summary>Starts a markup tool's form from the options applied to it last.</summary>
+    private void RestoreMarkup(AnnotationTool tool)
+    {
+        if (!s_lastMarkup.TryGetValue(tool, out var last)) return;
+        SetText("ColorInput", last.ColorHex);
+        SetNumber("OpacityInput", last.Opacity);
+        SetNumber("LineWidthInput", last.LineWidth);
+        if (last.FillHex is not null && this.FindControl<CheckBox>("FillCheck") is { } fill)
+        {
+            fill.IsChecked = true;
+            SetText("FillInput", last.FillHex);
+        }
+    }
+
+    private void ConfigureStamp()
+    {
+        Show("StampSection");
+        Show("ColorSection");
+        Show("OpacitySection");
+        SetNumber("OpacityInput", 1.0);
+        if (this.FindControl<ComboBox>("StampCombo") is not { } combo) return;
+        foreach (var (name, _) in Stamps) combo.Items.Add(Localizer.Instance["MarkupStamp.Name." + name]);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex < 0) return;
+            SetText("ColorInput", Stamps[combo.SelectedIndex].Color);
+            if (this.FindControl<Control>("StampCustomSection") is { } custom) custom.IsVisible = Stamps[combo.SelectedIndex].Name == "Custom";
+        };
+        var last = s_lastMarkup.GetValueOrDefault(AnnotationTool.Stamp);
+        combo.SelectedIndex = Math.Max(0, Array.FindIndex(Stamps, st => st.Name == last?.StampName));
+        if (last is not null)
+        {
+            SetText("ColorInput", last.ColorHex);
+            SetNumber("OpacityInput", last.Opacity);
+            if (last.StampName == "Custom") SetText("StampTextBox", last.Text);
+        }
+        if (this.FindControl<CheckBox>("StampDateCheck") is { } date) date.IsChecked = s_stampDate;
+        if (this.FindControl<CheckBox>("StampUserCheck") is { } user) user.IsChecked = s_stampUser;
     }
 
     private void WireButtons()
@@ -183,6 +257,26 @@ public partial class AnnotationInputDialog : Window
                 RotationDegrees = wmRotation,
             };
 
+        string? stampName = null, subtitle = null;
+        if (_tool == AnnotationTool.Stamp)
+        {
+            var index = this.FindControl<ComboBox>("StampCombo")?.SelectedIndex ?? 0;
+            stampName = Stamps[Math.Clamp(index, 0, Stamps.Length - 1)].Name;
+            text = stampName == "Custom" ? (GetText("StampTextBox") ?? string.Empty).Trim() : Localizer.Instance["MarkupStamp.Label." + stampName];
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                ShowError(Localizer.Instance["Error.TextRequired"]);
+                return;
+            }
+            s_stampDate = this.FindControl<CheckBox>("StampDateCheck")?.IsChecked == true;
+            s_stampUser = this.FindControl<CheckBox>("StampUserCheck")?.IsChecked == true;
+            // Fixed now: moving the stamp later keeps the date it was made on.
+            var parts = new List<string>();
+            if (s_stampUser) parts.Add(Environment.UserName);
+            if (s_stampDate) parts.Add(DateTime.Now.ToString("g", System.Globalization.CultureInfo.CurrentCulture));
+            subtitle = parts.Count > 0 ? string.Join(" · ", parts) : null;
+        }
+
         Result = new AnnotationInputModel
         {
             Tool = _tool,
@@ -194,7 +288,10 @@ public partial class AnnotationInputDialog : Window
             LineWidth = lineWidth,
             ImageBytes = _imageBytes,
             WatermarkOptions = watermarkOpts,
+            StampName = stampName,
+            Subtitle = subtitle,
         };
+        if (_tool.IsMarkupAnnotation()) s_lastMarkup[_tool] = Result;
 
         Close(true);
     }
@@ -290,6 +387,7 @@ public partial class AnnotationInputDialog : Window
         AnnotationTool.FormRadio    => "DialogTool.FormRadio",
         AnnotationTool.FormListBox  => "DialogTool.FormListBox",
         AnnotationTool.FormSignature => "DialogTool.FormSignature",
+        _ when tool.IsMarkupAnnotation() => "Tool." + tool,
         _                           => "DialogTool.Default",
     }];
 
@@ -305,6 +403,9 @@ public partial class AnnotationInputDialog : Window
         AnnotationTool.FormText or AnnotationTool.FormCheckBox or AnnotationTool.FormComboBox or
         AnnotationTool.FormRadio or AnnotationTool.FormListBox or AnnotationTool.FormSignature
                                     => Localizer.Instance["Hint.FormField"],
+        _ when tool.IsTextMarkup()  => Localizer.Instance["Hint.TextMarkup"],
+        AnnotationTool.Stamp        => Localizer.Instance["Hint.Stamp"],
+        _ when tool.IsMarkupAnnotation() => Localizer.Instance["Hint.Shape"],
         _                           => string.Empty,
     };
 }

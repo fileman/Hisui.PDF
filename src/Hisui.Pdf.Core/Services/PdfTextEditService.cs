@@ -77,7 +77,9 @@ internal sealed class PdfTextEditService : IPdfTextEditService
                     return new ContentTextRemover.Region(
                         raw.X1 + media.X1, raw.Y1 + media.Y1, raw.X2 + media.X1, raw.Y2 + media.Y1, i);
                 })).ToList();
-                var removed = ContentTextRemover.Remove(page, regions, edits.Count);
+                // Bounded and cancellable: content it can't decode within its limit, or a walk past its limits, removes
+                // nothing (zero counts), so every edit on the page is covered below, as for an unsupported font.
+                var removed = ContentTextRemover.Remove(page, regions, edits.Count, ct: ct);
 
                 // One graphics context per page: each XGraphics appends its own content stream.
                 using var gfx = PageGeometry.OpenGraphics(page);

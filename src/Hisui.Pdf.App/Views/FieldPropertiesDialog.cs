@@ -4,11 +4,13 @@ using Hisui.Pdf.Core.Model;
 
 namespace Hisui.Pdf.App.Views;
 
-/// <summary>Form field properties (name, tooltip, flags, font, alignment, format, options), built on <see cref="FormDialog"/>.</summary>
+/// <summary>Form field properties (name, tooltip, flags, font, alignment, format, options, calculation), built on
+/// <see cref="FormDialog"/>.</summary>
 internal static class FieldPropertiesDialog
 {
-    /// <param name="count">Selected fields: above 1 name and description are hidden and changes go to all.</param>
-    public static async Task<FormFieldProperties?> ShowAsync(Window owner, FormFieldProperties p, int count = 1)
+    /// <param name="count">Selected fields: above 1 name, description and calculation are hidden and changes go to all.</param>
+    /// <param name="operands">Text fields a calculation of this field can use (page order).</param>
+    public static async Task<FormFieldProperties?> ShowAsync(Window owner, FormFieldProperties p, int count = 1, IReadOnlyList<string>? operands = null)
     {
         var loc = Localizer.Instance;
         var multi = count > 1;
@@ -60,7 +62,68 @@ internal static class FieldPropertiesDialog
         if (isChoice)
             options = dialog.Add(loc["FieldProps.Options"], new TextBox { Text = string.Join('\n', p.Options), AcceptsReturn = true, Height = 110, TextWrapping = Avalonia.Media.TextWrapping.NoWrap });
 
-        if (!await dialog.ShowAsync(owner, validate: () => !string.IsNullOrWhiteSpace(name.Text))) return null;
+        // Calculation (one text field): none, or an operation over other text fields. A script the app does not run is
+        // only reported, never edited. Where the document's own scripts redefine the calculation function, none can be
+        // defined and an existing one can only be removed.
+        ComboBox? calculation = null;
+        ListBox? calcFields = null;
+        var calcNames = new List<string>();
+        string[] operations = [loc["FieldProps.CalcNone"], loc["FieldProps.CalcSum"], loc["FieldProps.CalcProduct"], loc["FieldProps.CalcAverage"], loc["FieldProps.CalcMin"], loc["FieldProps.CalcMax"]];
+        var redefined = isText && !multi && !p.HasScriptCalculation && p.CalculationRedefined;
+        if (isText && !multi && p.HasScriptCalculation)
+            dialog.Add(loc["FieldProps.Calculation"], new TextBlock { Text = loc["FieldProps.CalcScript"], TextWrapping = Avalonia.Media.TextWrapping.Wrap, Classes = { "dialog-hint" } });
+        else if (redefined)
+        {
+            if (p.Calculation is { } existing)
+            {
+                calculation = dialog.Add(loc["FieldProps.Calculation"], new ComboBox
+                {
+                    ItemsSource = new[] { operations[0], operations[(int)existing.Operation + 1] }, // remove it, or keep it as it is
+                    SelectedIndex = 1,
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+                });
+                calcNames = existing.Operands.ToList();
+                dialog.Add(loc["FieldProps.CalcFields"], new ListBox { ItemsSource = calcNames, MaxHeight = 150, IsEnabled = false });
+            }
+            dialog.AddText(loc["FieldProps.CalcRedefined"], hint: true);
+        }
+        else if (isText && !multi)
+        {
+            calculation = dialog.Add(loc["FieldProps.Calculation"], new ComboBox
+            {
+                ItemsSource = operations,
+                SelectedIndex = p.Calculation is { } c ? (int)c.Operation + 1 : 0,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            });
+            // Operands the field already uses stay listed even when they are not text fields of this document.
+            calcNames = (operands ?? []).Concat(p.Calculation?.Operands ?? []).Distinct(StringComparer.Ordinal).ToList();
+            var list = calcFields = dialog.Add(loc["FieldProps.CalcFields"], new ListBox
+            {
+                ItemsSource = calcNames,
+                SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle,
+                MaxHeight = 150,
+                IsEnabled = calculation.SelectedIndex > 0,
+            });
+            foreach (var operand in p.Calculation?.Operands ?? []) list.SelectedItems?.Add(operand);
+            var op = calculation;
+            op.SelectionChanged += (_, _) => list.IsEnabled = op.SelectedIndex > 0;
+            dialog.AddText(loc["FieldProps.CalcHint"], hint: true);
+        }
+
+        // An operation needs at least one field to work on.
+        bool CalcOk() => redefined || calculation is not { SelectedIndex: > 0 } || calcFields?.SelectedItems?.Count > 0;
+        var error = dialog.AddText("", hint: true);
+        error.Classes.Add("error-text");
+        error.IsVisible = false;
+        if (!await dialog.ShowAsync(owner, validate: () =>
+            {
+                var calcOk = CalcOk();
+                error.Text = calcOk ? "" : loc["FieldProps.CalcNeedField"];
+                error.IsVisible = !calcOk;
+                // The row sits below the scroll fold: show it once it has been laid out.
+                if (!calcOk) Avalonia.Threading.Dispatcher.UIThread.Post(error.BringIntoView, Avalonia.Threading.DispatcherPriority.Background);
+                return !string.IsNullOrWhiteSpace(name.Text) && calcOk;
+            })) return null;
 
         return p with
         {
@@ -77,6 +140,21 @@ internal static class FieldPropertiesDialog
             Decimals = (int)(decimals?.Value ?? p.Decimals),
             DatePattern = string.IsNullOrWhiteSpace(datePattern?.Text) ? p.DatePattern : datePattern.Text.Trim(),
             Options = options is null ? p.Options : options.Text?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [],
+            Calculation = calculation is null ? p.Calculation
+                : redefined ? (calculation.SelectedIndex > 0 ? p.Calculation : null)
+                : Chosen(p.Calculation, calculation.SelectedIndex, calcNames, calcFields!),
         };
+    }
+
+    /// <summary>The chosen calculation; the original one (its operand order included) when neither the operation nor the
+    /// set of fields changed, so an unchanged calculation is not rewritten.</summary>
+    private static FormCalculation? Chosen(FormCalculation? original, int index, List<string> names, ListBox list)
+    {
+        if (index <= 0) return null;
+        var selected = list.SelectedItems?.OfType<string>().ToHashSet(StringComparer.Ordinal) ?? [];
+        var operation = (CalculationOperation)(index - 1);
+        if (original is not null && original.Operation == operation && original.Operands.ToHashSet(StringComparer.Ordinal).SetEquals(selected))
+            return original;
+        return new FormCalculation(operation, names.Where(selected.Contains).ToList());
     }
 }

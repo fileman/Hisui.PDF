@@ -20,10 +20,12 @@ public partial class MainWindow : Window
     private readonly IServiceProvider _services;
     private readonly HashSet<DocumentView> _claimed = [];
     private Control? _captionSpacer;
+    private Control? _tabStrip;
 
     // Split view: two tabs shown at once. Documents live in the panes (not in TabItem.Content), reachable via TabItem.Tag.
     private Grid? _splitHost;
     private Border? _paneA, _paneB;
+    private Panel? _viewA, _viewB; // inside the panes: they host the views (see AttachView)
     private GridSplitter? _splitter;
     private TabItem? _splitLeft, _splitRight;
     private bool _splitStacked;
@@ -47,11 +49,21 @@ public partial class MainWindow : Window
 
     public MainWindow(IServiceProvider services)
     {
+        StartupMarks.Mark("mw.ctor"); // the base constructor (native window) has run
         InitializeComponent();
+        StartupMarks.Mark("mw.xaml");
         _services = services;
         Tabs.SelectionChanged += (_, e) =>
         {
+            if (!ReferenceEquals(e.Source, Tabs)) return; // a list inside the shown document bubbles its own selection changes here
             if (e.RemovedItems.OfType<TabItem>().FirstOrDefault() is { } prev && Tabs.Items.Contains(prev)) _previousTab = prev;
+            // Another tab came forward while presenting (a file forwarded by a second instance, an already open file
+            // activated): the presentation ends, or the window would stay full screen with no presenter in view.
+            if (_presenter is { } presenter && !ReferenceEquals(CurrentView, presenter))
+            {
+                SetPresenting(presenter, false);
+                if (presenter.DataContext is MainViewModel presenting) presenting.IsPresenting = false;
+            }
             if (_splitLeft is not null && Tabs.SelectedItem is TabItem sel && sel != _splitLeft && sel != _splitRight)
             {
                 // Picking a tab outside the split replaces the pane that was active.
@@ -64,11 +76,16 @@ public partial class MainWindow : Window
         };
         Tabs.TemplateApplied += (_, e) =>
         {
+            StartupMarks.Mark("mw.template");
             if (e.NameScope.Find<Control>("PART_NewTab") is Button add) add.Click += (_, _) => OpenInTab();
             _captionSpacer = e.NameScope.Find<Control>("PART_CaptionSpacer");
+            _tabStrip = e.NameScope.Find<Control>("PART_TabStrip");
+            ApplyScreenChrome();
             _splitHost = e.NameScope.Find<Grid>("PART_SplitHost");
             _paneA = e.NameScope.Find<Border>("PART_PaneA");
             _paneB = e.NameScope.Find<Border>("PART_PaneB");
+            _viewA = e.NameScope.Find<Panel>("PART_ViewA");
+            _viewB = e.NameScope.Find<Panel>("PART_ViewB");
             _splitter = e.NameScope.Find<GridSplitter>("PART_Splitter");
             // Clicking inside a pane makes its document the active one (keyboard shortcuts, title, ribbon).
             foreach (var pane in new[] { _paneA, _paneB })
@@ -87,6 +104,12 @@ public partial class MainWindow : Window
         };
         KeyDown += (_, e) =>
         {
+            // Presentation owns the keyboard (a key raised on the window when nothing has focus).
+            if (_presenter is not null)
+            {
+                _presenter.HandleShortcut(e);
+                return;
+            }
             if (e.Key == Key.W && e.KeyModifiers.HasFlag(KeyModifiers.Control) && Tabs.SelectedItem is TabItem t)
             {
                 if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) _ = CloseAllTabsAsync();
@@ -101,14 +124,33 @@ public partial class MainWindow : Window
                 CurrentView?.HandleShortcut(e);
         };
         AddTab();
+        StartupMarks.Mark("mw.tab");
         Open.Add(this);
         Closed += (_, _) =>
         {
+            _windowClosed = true;
             Open.Remove(this);
             foreach (var tab in Tabs.Items.OfType<TabItem>().ToList()) RetireTab(tab); // moved-out tabs are gone already
         };
         Closing += OnClosing;
         Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(FitCaptionButtons, Avalonia.Threading.DispatcherPriority.Loaded);
+        if (StartupMarks.IsActive)
+        {
+            LayoutUpdated += OnFirstLayout;
+            Loaded += (_, _) => StartupMarks.Mark("mw.loaded");
+        }
+    }
+
+    private void OnFirstLayout(object? sender, EventArgs e)
+    {
+        LayoutUpdated -= OnFirstLayout;
+        StartupMarks.Mark("layout");
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        StartupMarks.Mark("measure"); // first layout pass starts: styles and templates are applied
+        return base.MeasureOverride(availableSize);
     }
 
     // Avalonia 12 draws the title and caption buttons itself when the client area is extended, and exposes no API to
@@ -124,6 +166,97 @@ public partial class MainWindow : Window
         if (Part("PART_FullScreenButton") is { } fullScreen) fullScreen.IsVisible = false;
         if (Part("PART_OverlayPanel") is { } buttons && _captionSpacer is { } spacer)
             buttons.GetObservable(BoundsProperty).Subscribe(new AnonymousObserver<Rect>(b => spacer.Width = b.Width));
+    }
+
+    // ── Full screen and presentation ─────────────────────────────────────────
+
+    // Full-screen reading (F11): this window only; the tab strip and every tab's ribbon and side panels hide.
+    private bool _fullScreen;
+    // The tab presenting (F5 / Ctrl+L): shown alone (a split pauses), full screen.
+    private DocumentView? _presenter;
+    // How the window was before full screen or presentation, put back exactly when both are over.
+    private (WindowState State, PixelPoint Position, double Width, double Height)? _restore;
+    private bool _changingState, _windowClosed;
+
+    private bool InScreenMode => _fullScreen || _presenter is not null;
+
+    /// <summary>F11: enters or leaves full-screen reading (not while presenting).</summary>
+    public void ToggleFullScreen()
+    {
+        if (_presenter is not null) return;
+        _fullScreen = !_fullScreen;
+        if (_fullScreen) EnterScreenMode();
+        else LeaveScreenMode();
+        ApplyScreenChrome();
+    }
+
+    /// <summary>A tab starts or stops presenting: full screen with that tab alone, then back to how the window was.</summary>
+    internal void SetPresenting(DocumentView view, bool presenting)
+    {
+        if (presenting)
+        {
+            if (_presenter is not null && !ReferenceEquals(_presenter, view) && _presenter.DataContext is MainViewModel other)
+                other.IsPresenting = false; // one presentation per window
+            _presenter = view;
+            if (Tabs.Items.OfType<TabItem>().FirstOrDefault(t => ReferenceEquals(ViewOf(t), view)) is { } tab) Tabs.SelectedItem = tab;
+            EnterScreenMode();
+        }
+        else
+        {
+            if (!ReferenceEquals(_presenter, view)) return;
+            _presenter = null;
+            if (!_fullScreen) LeaveScreenMode();
+        }
+        ApplyScreenChrome();
+        LayoutPanes();
+    }
+
+    private void EnterScreenMode()
+    {
+        _restore ??= (WindowState, Position, Width, Height);
+        _changingState = true;
+        try { WindowState = WindowState.FullScreen; }
+        finally { _changingState = false; }
+    }
+
+    private void LeaveScreenMode()
+    {
+        if (_restore is not { } r || _windowClosed) return;
+        _restore = null;
+        _changingState = true;
+        try
+        {
+            WindowState = r.State is WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+            if (r.State is not WindowState.Maximized)
+            {
+                Position = r.Position;
+                Width = r.Width;
+                Height = r.Height;
+            }
+        }
+        finally { _changingState = false; }
+    }
+
+    /// <summary>Hides the tab strip and tells every tab whether its chrome shows.</summary>
+    private void ApplyScreenChrome()
+    {
+        if (_tabStrip is not null) _tabStrip.IsVisible = !InScreenMode;
+        foreach (var tab in Tabs.Items.OfType<TabItem>())
+            if (ViewOf(tab)?.DataContext is MainViewModel vm) vm.IsFullScreen = InScreenMode;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        // Left full screen some other way (the system, a window manager key): leave the modes too, and don't move the
+        // window back over what the user just did.
+        if (change.Property != WindowStateProperty || _changingState || !InScreenMode || WindowState == WindowState.FullScreen) return;
+        _restore = null;
+        _fullScreen = false;
+        if (_presenter?.DataContext is MainViewModel presenting) presenting.IsPresenting = false; // calls SetPresenting(false)
+        _presenter = null;
+        ApplyScreenChrome();
+        LayoutPanes();
     }
 
     /// <summary>The document view of the selected tab.</summary>
@@ -165,7 +298,11 @@ public partial class MainWindow : Window
             try
             {
                 if (await found) OpenInTab(path, convert);
-                else if (emptyTabIfMissing) OpenInTab();
+                else
+                {
+                    StartupMarks.PageAbandoned();
+                    if (emptyTabIfMissing) OpenInTab();
+                }
             }
             catch (Exception ex)
             {
@@ -181,19 +318,84 @@ public partial class MainWindow : Window
         // A file that is already open (or loading) is brought forward instead of loaded into a second tab. A --convert
         // request still loads its own copy: the export must not pick up the open tab's unsaved edits.
         if (path is not null && convert is null && ActivateExisting(path)) return;
-        // Reuse an empty tab (the current one first) rather than leaving it in front of the documents. Loading is async,
-        // so IsDocumentLoaded alone can't tell that a tab was just claimed by a previous file or is opening one itself.
-        var empty = path is null
-            ? null
-            : Tabs.Items.OfType<TabItem>().OrderBy(t => ReferenceEquals(t, Tabs.SelectedItem) ? 0 : 1)
-                .FirstOrDefault(t => ViewOf(t) is { } v && !_claimed.Contains(v)
-                                     && v.DataContext is MainViewModel { IsDocumentLoaded: false, IsBusy: false });
+        var view = path is null ? AddTab() : ClaimEmptyTab();
+        if (path is not null && view.DataContext is MainViewModel vm)
+            _ = OpenAndConvertAsync(vm, path, convert);
+    }
+
+    /// <summary>Shows a document made in the app (e.g. from images) as an unsaved document in an empty tab.</summary>
+    public void OpenUnsavedInTab(byte[] pdf, string title)
+    {
+        if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.ShowUnsavedAsync(pdf, title);
+    }
+
+    /// <summary>An empty tab to load a document into (the current one first), else a new one; marked as claimed. Reusing
+    /// an empty tab keeps it from sitting in front of the documents. Loading is async, so IsDocumentLoaded alone can't
+    /// tell that a tab was just claimed by a previous file or is opening one itself.</summary>
+    private DocumentView ClaimEmptyTab()
+    {
+        var empty = Tabs.Items.OfType<TabItem>().OrderBy(t => ReferenceEquals(t, Tabs.SelectedItem) ? 0 : 1)
+            .FirstOrDefault(t => ViewOf(t) is { } v && !_claimed.Contains(v)
+                                 && v.DataContext is MainViewModel { IsDocumentLoaded: false, IsBusy: false });
         if (empty is not null) Tabs.SelectedItem = empty;
         var view = ViewOf(empty) ?? AddTab();
-        if (path is not null && view.DataContext is MainViewModel vm)
+        _claimed.Add(view);
+        return view;
+    }
+
+    /// <summary>
+    /// After a crash, kill or power loss: offers the recovery copies whose writing process is gone, in one dialog. Checked
+    /// ones open as unsaved tabs, unchecked ones are deleted, Cancel keeps them all for the next start. Copies older than
+    /// the store's limit are deleted first. Never throws.
+    /// </summary>
+    public async Task OfferRecoveryAsync()
+    {
+        if (MainViewModel.Recovery is not { } store) return;
+        try
         {
-            _claimed.Add(view);
-            _ = OpenAndConvertAsync(vm, path, convert);
+            var (found, entries) = await Task.Run(() =>
+            {
+                store.RemoveStale();
+                var all = store.List();
+                return (all.Count, all.Where(e => !store.IsOwnerRunning(e)).ToList()); // a live process still owns its copies
+            });
+            if (found > 0)
+                _services.GetService<ILogger<MainWindow>>()?.LogInformation("Recovery: {Found} copies found, {Offered} offered", found, entries.Count);
+            if (entries.Count == 0) return;
+
+            var loc = Localization.Localizer.Instance;
+            var dialog = new FormDialog(loc["Recovery.Title"], 520);
+            dialog.AddText(loc["Recovery.Message"]);
+            var boxes = entries.Select(entry =>
+            {
+                var details = loc.Format("Recovery.Details", entry.Info.OriginalPath ?? loc["Recovery.NoFile"],
+                    entry.SavedAtUtc.ToLocalTime().ToString("g", loc.Culture));
+                var box = new CheckBox
+                {
+                    IsChecked = true,
+                    Content = new StackPanel
+                    {
+                        Children =
+                        {
+                            new TextBlock { Text = entry.Info.Title, Classes = { "body" }, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis },
+                            new TextBlock { Text = details, Classes = { "dialog-hint" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                        },
+                    },
+                };
+                return dialog.Add(null, box);
+            }).ToList();
+            dialog.AddText(loc["Recovery.Hint"], hint: true);
+            if (!await dialog.ShowAsync(this, loc["Recovery.Restore"])) return;
+
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (boxes[i].IsChecked != true) MainViewModel.DiscardRecovered(entries[i].Id);
+                else if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.RestoreRecoveredAsync(entries[i]);
+            }
+        }
+        catch (Exception ex)
+        {
+            _services.GetService<ILogger<MainWindow>>()?.LogError(ex, "Offering the recovered documents failed");
         }
     }
 
@@ -236,8 +438,14 @@ public partial class MainWindow : Window
         _claimed.Remove(view);
         if (ReferenceEquals(_previousTab, item)) _previousTab = null; // would keep the view once closed over there
         if (_hooks.Remove(item, out var hook) && view.DataContext is MainViewModel vm) vm.PropertyChanged -= hook;
+        if (ReferenceEquals(_presenter, view) && view.DataContext is MainViewModel presenting)
+        {
+            SetPresenting(view, false); // the view may be detached already when its view model reports it
+            presenting.IsPresenting = false;
+        }
         Tabs.Items.Remove(item);
         LayoutPanes(); // release the view from its pane before another window hosts it
+        LogicalChildren.Remove(view); // and from this window (see AttachView)
 
         if (target is null) CreateDetached(_services, view, this).Show();
         else { target.AttachView(view); target.Activate(); }
@@ -248,6 +456,11 @@ public partial class MainWindow : Window
     private TabItem AttachView(DocumentView view)
     {
         var vm = (MainViewModel)view.DataContext!;
+        // The window is the view's logical parent for as long as the tab is here; the panes only move it visually. Leaving
+        // the logical tree on each tab switch re-applied the styles of every control in the view and rebuilt every item
+        // template (each page's thumbnail): about 0.4 s for a 500-page document. Before the tab goes in, so the pane
+        // doesn't become the parent.
+        LogicalChildren.Add(view);
 
         var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 180, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
         var close = new Button { Content = "✕", Padding = new(5, 2), Background = Avalonia.Media.Brushes.Transparent, BorderThickness = new(0), FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
@@ -310,6 +523,7 @@ public partial class MainWindow : Window
         _hooks[item] = hook;
         Refresh();
 
+        vm.IsFullScreen = InScreenMode;
         Tabs.Items.Add(item);
         Tabs.SelectedItem = item;
         return item;
@@ -360,8 +574,10 @@ public partial class MainWindow : Window
         Tabs.SelectedItem = item;
         var loc = Localization.Localizer.Instance;
         var name = vm.CurrentPath is { } p ? Path.GetFileName(p) : loc["Tab.New"];
-        return await FormDialog.ChooseAsync(this, "Hisui PDF", loc.Format("Unsaved.Message", name),
-                   loc["Dialog.Cancel"], loc["Unsaved.Discard"], loc["Unsaved.Save"]) switch
+        var choice = await FormDialog.ChooseAsync(this, "Hisui PDF", loc.Format("Unsaved.Message", name),
+            loc["Dialog.Cancel"], loc["Unsaved.Discard"], loc["Unsaved.Save"]);
+        if (choice == 1) vm.MarkChangesDiscarded(); // its recovery copy goes with the tab
+        return choice switch
         {
             2 => await vm.SaveBeforeCloseAsync(),
             1 => true,
@@ -410,9 +626,15 @@ public partial class MainWindow : Window
     {
         if (ReferenceEquals(_previousTab, item)) _previousTab = null;
         if (ViewOf(item) is not { } view) return;
+        LogicalChildren.Remove(view); // see AttachView
         _claimed.Remove(view);
         if (view.DataContext is not MainViewModel vm) return;
         if (_hooks.Remove(item, out var hook)) vm.PropertyChanged -= hook;
+        if (ReferenceEquals(_presenter, view))
+        {
+            SetPresenting(view, false); // the window comes back from full screen (the view is detached already)
+            vm.IsPresenting = false;
+        }
         vm.Close();
     }
 
@@ -439,18 +661,18 @@ public partial class MainWindow : Window
     /// <summary>(Re)hosts the documents: the selected one alone, or the two split tabs in the chosen arrangement.</summary>
     private void LayoutPanes()
     {
-        if (_splitHost is null || _paneA is null || _paneB is null || _splitter is null) return;
+        if (_splitHost is null || _paneA is null || _paneB is null || _viewA is null || _viewB is null || _splitter is null) return;
 
-        _paneA.Child = null; // detach first: a control can only have one visual parent
-        _paneB.Child = null;
+        _viewA.Children.Clear(); // detach first: a control can only have one visual parent
+        _viewB.Children.Clear();
 
-        var split = _splitLeft is not null && _splitRight is not null;
+        var split = _splitLeft is not null && _splitRight is not null && _presenter is null; // a presentation shows its tab alone
         if (split && Tabs.Items.IndexOf(_splitLeft) > Tabs.Items.IndexOf(_splitRight))
             (_splitLeft, _splitRight) = (_splitRight, _splitLeft); // pane order follows tab order
         var first = split ? _splitLeft : Tabs.SelectedItem as TabItem;
-        _paneA.Child = ViewOf(first);
+        if (ViewOf(first) is { } viewA) _viewA.Children.Add(viewA);
         _paneA.Tag = first;
-        _paneB.Child = split ? ViewOf(_splitRight) : null;
+        if (split && ViewOf(_splitRight) is { } viewB) _viewB.Children.Add(viewB);
         _paneB.Tag = split ? _splitRight : null;
         _paneB.IsVisible = _splitter.IsVisible = split;
 

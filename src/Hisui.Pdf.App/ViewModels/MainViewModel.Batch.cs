@@ -66,9 +66,15 @@ public partial class MainViewModel
                 {
                     var bytes = await File.ReadAllBytesAsync(file, ct);
                     if (await _security.IsEncryptedAsync(bytes, ct)) { report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]); continue; }
-                    var (output, ext, note) = await RunBatchActionAsync(request.Action, bytes, ct);
+                    // As on open: permissions only, encrypted where PDFsharp does not apply it -> the tools get PDFium's
+                    // decrypted copy (they would read its content still encrypted), and the result has no restrictions.
+                    var decrypted = await _security.DecryptPermissionsOnlyAsync(bytes, ct);
+                    var (output, ext, note) = await RunBatchActionAsync(request.Action, decrypted ?? bytes, bytes.Length, ct);
+                    if (decrypted is not null) note = note is null ? _loc["Batch.RestrictionsRemoved"] : note + "; " + _loc["Batch.RestrictionsRemoved"];
                     var target = UniquePath(Path.Combine(request.OutputFolder, name + ext));
-                    await File.WriteAllBytesAsync(target, output, ct);
+                    // Not the open document's: each result carries its own input file's Mark of the Web (rebuilt).
+                    var zone = await Task.Run(() => ReadZone(file), ct);
+                    await WriteReplacingAsync(target, stream => stream.WriteAsync(output, ct).AsTask(), ct, temp => MarkFile(temp, zone));
                     report.AppendLine("✔ " + Path.GetFileName(file) + " → " + Path.GetFileName(target) + (note is null ? "" : "  (" + note + ")"));
                     done++;
                 }
@@ -83,7 +89,9 @@ public partial class MainViewModel
         if (ShowReportAsync is not null && report.Length > 0) await ShowReportAsync(_loc["Batch.Title"], report.ToString());
     }
 
-    private async Task<(byte[] Output, string Extension, string? Note)> RunBatchActionAsync(BatchAction action, byte[] pdf, CancellationToken ct)
+    /// <param name="fileLength">Length of the input file (<paramref name="pdf"/> may be a decrypted copy of it): what
+    /// Compress measures its gain against.</param>
+    private async Task<(byte[] Output, string Extension, string? Note)> RunBatchActionAsync(BatchAction action, byte[] pdf, long fileLength, CancellationToken ct)
     {
         switch (action)
         {
@@ -94,7 +102,7 @@ public partial class MainViewModel
                     : (await _ocr.MakeSearchableAsync(pdf, CurrentOcrOptions(), ct), "-ocr.pdf", null);
             case BatchAction.Compress:
                 var small = await _optimizer.OptimizeAsync(pdf, options: null, ct);
-                return small.Length < pdf.Length ? (small, "-compresso.pdf", $"{100 * small.Length / pdf.Length}%") : (pdf, "-compresso.pdf", _loc["Batch.NoGain"]);
+                return small.Length < fileLength ? (small, "-compresso.pdf", $"{100 * small.Length / fileLength}%") : (pdf, "-compresso.pdf", _loc["Batch.NoGain"]);
             case BatchAction.PdfA:
                 var (pdfa, report) = await _conformance.ConvertAsync(pdf, PdfProfile.PdfA2b, new ConversionOptions(), ct);
                 return (pdfa, "-PDFA2b.pdf", report.Passes ? null : _loc.Format("Batch.PdfAIssues", report.Issues.Count(x => x.Severity == IssueSeverity.Error)));

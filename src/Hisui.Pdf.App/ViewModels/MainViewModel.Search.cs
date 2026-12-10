@@ -74,7 +74,9 @@ public partial class MainViewModel
     /// <summary>Searches the document as shown and selects match <paramref name="select"/> (wrapped to the first).</summary>
     private async Task RunSearchAsync(string query, string signature, int select, CancellationToken ct)
     {
-        var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+        // Uncropped, as the preview shows the pages: the boxes land where the preview draws them, and text a crop hides
+        // (hidden, not deleted) is still found.
+        var current = await _pageService.BuildUncroppedAsync(_session!, ct);
         _results = await _textExtractor.SearchAsync(current, query, CurrentSearchOptions, ct);
         _lastSearchSignature = signature;
         _currentMatch = _results.Count == 0 ? -1 : (uint)select < (uint)_results.Count ? select : 0;
@@ -148,7 +150,7 @@ public partial class MainViewModel
         var options = CurrentSearchOptions;
         var replaced = 0;
 
-        // Only pages still in the document; a source page shown twice is edited (and counted) once.
+        // Only pages still in the document, by source (a source page appears at most once in a session).
         var pagesBySource = _session.Pages
             .GroupBy(p => p.SourceDocumentId)
             .ToDictionary(g => g.Key, g => g.Select(p => p.SourcePageIndex).Distinct().Order().ToList());
@@ -220,6 +222,7 @@ public partial class MainViewModel
     internal void RecomputeHighlights()
     {
         Highlights.Clear();
+        UpdateSearchMarks();
         if (_results.Count == 0 || SelectedPage is null) return;
         if (_overlayW <= 0 || _overlayH <= 0) return;
 
@@ -255,7 +258,7 @@ public partial class MainViewModel
         PrevMatchCommand.NotifyCanExecuteChanged();
         SearchSummary = summary;
         if (marks.Count > 0) _ = NavigateToCurrentMatchAsync();
-        else Highlights.Clear();
+        else RecomputeHighlights();
     }
 
     internal void InvalidateSearch()
@@ -264,6 +267,7 @@ public partial class MainViewModel
         _currentMatch = -1;
         _lastSearchSignature = null;
         Highlights.Clear();
+        UpdateSearchMarks();
         SearchSummary = string.Empty;
         NextMatchCommand.NotifyCanExecuteChanged();
         PrevMatchCommand.NotifyCanExecuteChanged();

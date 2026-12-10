@@ -43,7 +43,7 @@ internal sealed partial class PdfFormService
         {
             // Widgets take the /Annots slots widgets held before, in the new order; other annotations keep their place.
             var slots = Enumerable.Range(0, annots.Elements.Count)
-                .Where(i => Resolve(annots.Elements[i]) is PdfDictionary d && d.Elements.GetName("/Subtype") == "/Widget").ToList();
+                .Where(i => Resolve(annots.Elements[i]) is PdfDictionary d && NameEntry(d, "/Subtype") == "/Widget").ToList();
             if (widgetOrder.Count != slots.Count || widgetOrder.Except(slots).Any())
                 throw new ArgumentException("The order must list every widget of the page exactly once.", nameof(widgetOrder));
             var items = widgetOrder.Select(i => annots.Elements[i]).ToList();
@@ -67,7 +67,7 @@ internal sealed partial class PdfFormService
     }
 
     private static PdfDictionary WidgetAt(PdfArray annots, int index) =>
-        (uint)index < (uint)annots.Elements.Count && Resolve(annots.Elements[index]) is PdfDictionary w && w.Elements.GetName("/Subtype") == "/Widget"
+        (uint)index < (uint)annots.Elements.Count && Resolve(annots.Elements[index]) is PdfDictionary w && NameEntry(w, "/Subtype") == "/Widget"
             ? w
             : throw new ArgumentOutOfRangeException(nameof(index), "No form widget at that index.");
 
@@ -77,13 +77,15 @@ internal sealed partial class PdfFormService
         for (var i = annots.Elements.Count - 1; i >= 0; i--)
             if (ReferenceEquals(Resolve(annots.Elements[i]), widget)) annots.Elements.RemoveAt(i);
         var fields = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields");
-        for (PdfDictionary? node = widget; node is not null;)
+        var climbed = PdfTreeWalk.NewVisited(); // a /Parent loop: stop where it closes
+        for (PdfDictionary? node = widget; node is not null && climbed.Count < PdfTreeWalk.MaxDepth && climbed.Add(node);)
         {
             var parent = Parent(node);
             var container = parent?.Elements.GetArray("/Kids") ?? fields;
             if (container is null) break;
             for (var i = container.Elements.Count - 1; i >= 0; i--)
                 if (ReferenceEquals(Resolve(container.Elements[i]), node)) container.Elements.RemoveAt(i);
+            RemoveFromCalculationOrder(doc, node); // a field leaving the tree leaves the calculation order too
             node = parent is not null && container.Elements.Count == 0 ? parent : null;
         }
     }
@@ -109,13 +111,16 @@ internal sealed partial class PdfFormService
             var field = Terminal(widget);
             var ff = InheritedInt(widget, "/Ff");
             var (font, size) = ParseDa((Inherited(widget, "/DA") as PdfString)?.Value ?? acroDa(doc));
-            var js = ((Inherited(widget, "/AA") as PdfDictionary)?.Elements.GetDictionary("/F")?.Elements.GetString("/JS")) ?? "";
-            var (format, decimals, pattern) = ParseFormat(js);
+            var calc = new CalcReader(doc);
+            var (format, decimals, pattern) = ParseFormat(calc.FormatScript(widget));
+            // What the file defines (a standard calculation stays removable where the document's scripts redefine it).
+            var isText = TypeOf(widget) == PdfFormFieldType.Text;
+            var (calcKind, calculation) = isText ? calc.ReadDefined(field) : (FieldCalculationKind.None, null);
             return new FormFieldProperties
             {
                 Name = FullName(field),
                 Type = TypeOf(widget),
-                Tooltip = field.Elements.GetString("/TU") is { Length: > 0 } tu ? tu : null,
+                Tooltip = StringEntry(field, "/TU") is { Length: > 0 } tu ? tu : null,
                 Required = (ff & RequiredFlag) != 0,
                 ReadOnly = (ff & ReadOnlyFlag) != 0,
                 Multiline = (ff & MultilineFlag) != 0,
@@ -127,13 +132,20 @@ internal sealed partial class PdfFormService
                 Decimals = decimals,
                 DatePattern = pattern,
                 Options = Inherited(widget, "/Opt") is PdfArray opt ? OptionValues(opt) : [],
+                Calculation = calculation,
+                HasScriptCalculation = calcKind == FieldCalculationKind.Script,
+                CalculationRedefined = isText && calcKind != FieldCalculationKind.Script && calc.Redefined,
             };
         }, ct);
 
-        static string acroDa(PdfDocument doc) => doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetString("/DA") ?? "";
+        static string acroDa(PdfDocument doc) => doc.Internals.Catalog.Elements.GetDictionary("/AcroForm") is { } acro ? StringEntry(acro, "/DA") : "";
     }
 
-    public Task<byte[]> SetPropertiesAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props, CancellationToken ct = default)
+    public async Task<byte[]> SetPropertiesAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props, CancellationToken ct = default) =>
+        (await SetPropertiesAndCalculateAsync(pdf, pageIndex, annotIndex, props, ct)).Pdf;
+
+    public Task<FormCalculationResult> SetPropertiesAndCalculateAsync(byte[] pdf, int pageIndex, int annotIndex, FormFieldProperties props,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(props);
@@ -144,7 +156,15 @@ internal sealed partial class PdfFormService
             var annots = doc.Pages[pageIndex].Elements.GetArray("/Annots") ?? throw new ArgumentOutOfRangeException(nameof(annotIndex));
             var widget = WidgetAt(annots, annotIndex);
             var field = Terminal(widget);
-            var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")!;
+            var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
+            if (acro is null) // widgets without a form (or a wrong-typed one): a new form listing this field, as when adding one
+            {
+                var root = PdfTreeWalk.SelfAndAncestors(widget).Last();
+                acro = new PdfDictionary(doc);
+                acro.Elements["/Fields"] = new PdfArray(doc, root.Reference ?? (PdfItem)root);
+                doc.Internals.Catalog.Elements["/AcroForm"] = acro;
+            }
+            var calc = new CalcReader(doc); // the rename and the calculation read the scripts under one budget
 
             // Rename: only the last name part is this field's own /T; the full name must stay unique.
             var newName = props.Name.Trim();
@@ -158,6 +178,8 @@ internal sealed partial class PdfFormService
                 if (acro.Elements.GetArray("/Fields") is { } all && WalkFields(all, "").Any(f => f.Name == newName))
                     throw new ArgumentException($"A form field named '{newName}' already exists.", nameof(props));
                 field.Elements.SetString("/T", newName[prefix.Length..]);
+                // Calculations using the old name (or, for a parent, a name under it) follow, in the same rewrite.
+                if (Resolve(acro.Elements["/Fields"]) is PdfArray fields) RenameOperands(doc, fields, oldName, newName, calc);
             }
 
             if (string.IsNullOrWhiteSpace(props.Tooltip)) field.Elements.Remove("/TU");
@@ -192,7 +214,12 @@ internal sealed partial class PdfFormService
                 foreach (var o in props.Options.Where(o => !string.IsNullOrWhiteSpace(o))) opt.Elements.Add(new PdfString(o.Trim()));
                 field.Elements["/Opt"] = opt;
             }
-            return Save(doc);
+
+            if (isText) SetCalculation(doc, acro, field, FullName(field), props.Calculation, calc);
+            // Totals follow the edit, and a new or changed calculation shows its result right away (same rewrite, one undo step).
+            var outcome = Recalculate(doc, ct);
+            if (outcome.Updated > 0) acro.Elements.SetBoolean("/NeedAppearances", true); // a total changed, whatever was edited
+            return (outcome with { LimitReached = outcome.LimitReached || calc.LimitReached }).ToResult(Save(doc));
         }, ct);
 
         static int Flag(int value, int flag, bool on) => on ? value | flag : value & ~flag;
@@ -218,7 +245,8 @@ internal sealed partial class PdfFormService
         var m = Regex.Match(da, @"/(\w+)\s+([\d.]+)\s+Tf");
         if (!m.Success) return ("Helv", 0);
         var font = m.Groups[1].Value is "TiRo" or "Cour" ? m.Groups[1].Value : "Helv";
-        return (font, double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture));
+        // A size that is no number ("1.2.3"): auto.
+        return (font, double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var size) ? size : 0);
     }
 
     // AcroForm JavaScript format functions (AF*); the separator style 2 is "1.234,56" (Italian/European).
@@ -258,12 +286,15 @@ internal sealed partial class PdfFormService
     private static (FieldFormat Format, int Decimals, string Pattern) ParseFormat(string js)
     {
         if (Regex.Match(js, @"AFNumber_Format\(\s*(\d+)\s*,[^,]*,[^,]*,[^,]*,\s*""([^""]*)""") is { Success: true } n)
-            return (n.Groups[2].Value.Trim().Length > 0 ? FieldFormat.Currency : FieldFormat.Number, int.Parse(n.Groups[1].Value), "dd/mm/yyyy");
+            return (n.Groups[2].Value.Trim().Length > 0 ? FieldFormat.Currency : FieldFormat.Number, Decimals(n.Groups[1].Value), "dd/mm/yyyy");
         if (Regex.Match(js, @"AFPercent_Format\(\s*(\d+)") is { Success: true } pc)
-            return (FieldFormat.Percent, int.Parse(pc.Groups[1].Value), "dd/mm/yyyy");
+            return (FieldFormat.Percent, Decimals(pc.Groups[1].Value), "dd/mm/yyyy");
         if (Regex.Match(js, @"AFDate_Format(?:Ex)?\(\s*""([^""]+)""") is { Success: true } d)
             return (FieldFormat.Date, 2, d.Groups[1].Value);
         return (FieldFormat.None, 2, "dd/mm/yyyy");
+
+        // A count past int: the most decimals the formats show (FieldValueFormatter, SetFormatActions clamp to 10).
+        static int Decimals(string digits) => int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : 10;
     }
 
     /// <summary>Makes sure a standard font resource exists in the AcroForm /DR.</summary>
@@ -293,7 +324,7 @@ internal sealed partial class PdfFormService
         if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
         foreach (var (name, field) in WalkFields(fields, ""))
         {
-            if (field.Elements.GetArray("/Kids") is { } kids && kids.Elements.Select(Resolve).OfType<PdfDictionary>().Any(k => k.Elements.GetString("/T").Length > 0))
+            if (field.Elements.GetArray("/Kids") is { } kids && kids.Elements.Select(Resolve).OfType<PdfDictionary>().Any(k => StringEntry(k, "/T").Length > 0))
                 continue; // a parent of named fields holds no value
             var ft = InheritedName(field, "/FT");
             if (ft is "" or "/Sig") continue;
@@ -327,16 +358,20 @@ internal sealed partial class PdfFormService
         }, ct);
     }
 
-    public async Task<byte[]> ImportDataAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default)
+    public async Task<byte[]> ImportDataAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default) =>
+        (await ImportDataAndCalculateAsync(pdf, data, format, ct)).Pdf;
+
+    public async Task<FormCalculationResult> ImportDataAndCalculateAsync(byte[] pdf, byte[] data, FormDataFormat format, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(pdf);
         var values = format switch
         {
             FormDataFormat.Xfdf => FromXfdf(data),
             FormDataFormat.Fdf => FromFdf(data),
             _ => FromCsv(data),
         };
-        return await FillFieldsAsync(pdf, values, ct);
+        return values.Count == 0 ? new FormCalculationResult(pdf) : await FillAndCalculateAsync(pdf, values, ct);
     }
 
     private static byte[] ToXfdf(List<(string Name, string Value)> values)
@@ -483,7 +518,10 @@ internal sealed partial class PdfFormService
 
     // ── reset / flatten ──────────────────────────────────────────────────────
 
-    public Task<byte[]> ResetFieldsAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default)
+    public async Task<byte[]> ResetFieldsAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default) =>
+        (await ResetAndCalculateAsync(pdf, names, ct)).Pdf;
+
+    public Task<FormCalculationResult> ResetAndCalculateAsync(byte[] pdf, IReadOnlyCollection<string>? names = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
@@ -491,7 +529,7 @@ internal sealed partial class PdfFormService
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
             var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
-            if (acro is null) return pdf;
+            if (acro is null) return new FormCalculationResult(pdf);
             foreach (var (name, field, _) in TerminalValues(doc))
             {
                 if (names is not null && !names.Contains(name)) continue;
@@ -504,8 +542,9 @@ internal sealed partial class PdfFormService
                     foreach (var w in WidgetsOf(field)) w.Elements.SetName("/AS", OnState(w) == state.TrimStart('/') ? state : "/Off");
                 }
             }
+            var outcome = Recalculate(doc, ct); // totals follow the reset values, as after any change
             acro.Elements.SetBoolean("/NeedAppearances", true);
-            return Save(doc);
+            return outcome.ToResult(Save(doc));
         }, ct);
     }
 
@@ -522,13 +561,14 @@ internal sealed partial class PdfFormService
         {
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            var calc = new CalcReader(doc); // format scripts read once each, under one budget
             for (var p = 0; p < doc.PageCount; p++)
             {
                 ct.ThrowIfCancellationRequested();
                 var page = doc.Pages[p];
                 if (page.Elements.GetArray("/Annots") is not { } annots) continue;
                 var targets = annots.Elements.Select(Resolve).OfType<PdfDictionary>()
-                    .Where(w => w.Elements.GetName("/Subtype") == "/Widget" && TypeOf(w) is not (PdfFormFieldType.Unknown or PdfFormFieldType.Signature)
+                    .Where(w => NameEntry(w, "/Subtype") == "/Widget" && TypeOf(w) is not (PdfFormFieldType.Unknown or PdfFormFieldType.Signature)
                                 && (names is null || names.Contains(FullName(Terminal(w)))))
                     .ToList();
                 if (targets.Count == 0) continue;
@@ -537,9 +577,9 @@ internal sealed partial class PdfFormService
                 using (var gfx = PageGeometry.OpenGraphics(page))
                     foreach (var w in targets)
                     {
-                        var r = ToVisual(page, w.Elements.GetRectangle("/Rect"));
+                        var r = ToVisual(page, RectEntry(w, "/Rect"));
                         var box = new XRect(r.Left * vw, r.Top * vh, r.Width * vw, r.Height * vh);
-                        DrawValue(gfx, w, box);
+                        DrawValue(gfx, w, box, calc);
                     }
                 foreach (var w in targets) RemoveWidget(doc, annots, w);
             }
@@ -547,12 +587,12 @@ internal sealed partial class PdfFormService
         }, ct);
     }
 
-    private static void DrawValue(XGraphics gfx, PdfDictionary widget, XRect box)
+    private static void DrawValue(XGraphics gfx, PdfDictionary widget, XRect box, CalcReader calc)
     {
         switch (TypeOf(widget))
         {
             case PdfFormFieldType.CheckBox or PdfFormFieldType.RadioButton:
-                if (widget.Elements.GetName("/AS") is not { Length: > 0 } a || a == "/Off") return;
+                if (NameEntry(widget, "/AS") is not { Length: > 0 } a || a == "/Off") return;
                 var pen = new XPen(XColors.Black, Math.Max(0.8, Math.Min(box.Width, box.Height) / 8));
                 if (TypeOf(widget) == PdfFormFieldType.RadioButton)
                 {
@@ -571,7 +611,7 @@ internal sealed partial class PdfFormService
                     PdfArray arr when arr.Elements.Count > 0 => (Resolve(arr.Elements[0]) as PdfString)?.Value ?? "",
                     _ => "",
                 };
-                var (fmt, dec, _) = ParseFormat(((Inherited(widget, "/AA") as PdfDictionary)?.Elements.GetDictionary("/F")?.Elements.GetString("/JS")) ?? "");
+                var (fmt, dec, _) = ParseFormat(calc.FormatScript(widget));
                 value = FieldValueFormatter.ToDisplay(fmt, dec, value);
                 if (value.Length == 0) return;
                 var (_, size) = ParseDa((Inherited(widget, "/DA") as PdfString)?.Value ?? "");

@@ -72,7 +72,7 @@ internal sealed class PdfCompareService : IPdfCompareService
     }
 
     /// <summary>Runs of removed ('-', words of A) and added ('+', words of B plus the A word they follow) words.</summary>
-    private static IEnumerable<(char Kind, IReadOnlyList<TextWord> A, IReadOnlyList<TextWord> B)> Diff(IReadOnlyList<TextWord> a, IReadOnlyList<TextWord> b)
+    internal static IEnumerable<(char Kind, IReadOnlyList<TextWord> A, IReadOnlyList<TextWord> B)> Diff(IReadOnlyList<TextWord> a, IReadOnlyList<TextWord> b)
     {
         var n = a.Count;
         var m = b.Count;

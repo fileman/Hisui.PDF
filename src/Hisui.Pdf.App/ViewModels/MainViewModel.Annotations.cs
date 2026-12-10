@@ -16,7 +16,9 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(IsAnnotationActive))]
     private AnnotationTool _activeTool = AnnotationTool.None;
 
-    [ObservableProperty] private bool _isDragging;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDragRect))]
+    private bool _isDragging;
     [ObservableProperty] private Rect _dragRect;
 
     private Point _dragStart;
@@ -66,6 +68,7 @@ public partial class MainViewModel
 
     partial void OnPendingChanged(AnnotationInputModel? value)
     {
+        if (value is null) ResumeDeferredRefit();
         if (value is not null || _editingPlacedId is null) return;
         // The box of an existing annotation closed without committing (Esc, tool/page/zoom change): show it again.
         _editingPlacedId = null;
@@ -125,11 +128,18 @@ public partial class MainViewModel
         return ResizePlacedAsync(page, placed, PdfRect.FromLTWH(left, top, r.Width, r.Height));
     }
 
-    /// <summary>Redraws an existing annotation in <paramref name="rect"/> with its own settings (one undo step).</summary>
-    public Task ResizePlacedAsync(PageItemViewModel page, PlacedAnnotation placed, PdfRect rect) =>
-        EditSourceAsync(page.SourceDocumentId, page, async src =>
-            await DrawAsync(await _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id),
-                page.SourcePageIndex, placed.ToInputModel() with { Rect = rect }, placed.Id));
+    /// <summary>Redraws an existing annotation in <paramref name="rect"/> with its own settings (one undo step). A markup
+    /// annotation is rewritten in place (its replies stay attached); the burned-in ones are removed and drawn again.
+    /// <paramref name="shown"/>: the on-screen box the resize started from, when it was larger than the markup's own
+    /// rect (a thin line): the geometry then keeps its place inside the box instead of being stretched to it.</summary>
+    public Task ResizePlacedAsync(PageItemViewModel page, PlacedAnnotation placed, PdfRect rect, PdfRect? shown = null)
+    {
+        var model = placed.ToInputModel();
+        model = placed.Tool.IsMarkupAnnotation() && shown is { } s ? model.MovedTo(rect, s) : model.MovedTo(rect);
+        return EditSourceAsync(page.SourceDocumentId, page, async src =>
+            await DrawAsync(placed.Tool.IsMarkupAnnotation() ? src : await _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id),
+                page.SourcePageIndex, model, placed.Id));
+    }
 
     public Task DeletePlacedAsync(PageItemViewModel page, PlacedAnnotation placed) =>
         EditSourceAsync(page.SourceDocumentId, page, src => _annotations.RemovePlacedAsync(src, page.SourcePageIndex, placed.Id));
@@ -149,14 +159,15 @@ public partial class MainViewModel
     {
         _settings.Settings.ContinuousScroll = value;
         _settings.Save();
+        OnViewModeChanged();
     }
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void SetContinuousView(bool continuous) => IsContinuousView = continuous;
 
-    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive;
+    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive && !IsObjectEditMode && !IsPresenting;
     public bool ShowContinuousPages => IsDocumentLoaded && ShowContinuous;
-    public bool ShowSinglePage => IsDocumentLoaded && !ShowContinuous;
+    public bool ShowSinglePage => IsDocumentLoaded && !ShowContinuous && !ShowSpread;
 
     // Side panels: thumbnails open by default, tool panel closed so the page gets the room.
     [ObservableProperty] private bool _isThumbnailPanelOpen = true;
@@ -211,6 +222,7 @@ public partial class MainViewModel
         PrintCommand.NotifyCanExecuteChanged();
         ExtractImagesCommand.NotifyCanExecuteChanged();
         RemovePasswordCommand.NotifyCanExecuteChanged();
+        RaiseSecurityCanExecute();
         AddWatermarkCommand.NotifyCanExecuteChanged();
         DetectFormFieldsCommand.NotifyCanExecuteChanged();
         SortTabOrderCommand.NotifyCanExecuteChanged();
@@ -233,6 +245,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsDocumentLoaded));
         OnPropertyChanged(nameof(ShowContinuousPages));
         OnPropertyChanged(nameof(ShowSinglePage));
+        OnPropertyChanged(nameof(ShowSpreadPage));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(HasUnsavedChanges));
         _ = RefreshCommentsAsync(); // no-op unless the Comments panel shows and the document changed
@@ -251,8 +264,11 @@ public partial class MainViewModel
         SetZoomPercentCommand.NotifyCanExecuteChanged();
         FitWidthCommand.NotifyCanExecuteChanged();
         FitHeightCommand.NotifyCanExecuteChanged();
+        FitPageCommand.NotifyCanExecuteChanged();
+        StartPresentationCommand.NotifyCanExecuteChanged();
         SetContinuousViewCommand.NotifyCanExecuteChanged();
         SelectAllPageFieldsCommand.NotifyCanExecuteChanged();
+        RaiseCreateExportCanExecute();
     }
 
     public bool IsAnnotationActive => ActiveTool != AnnotationTool.None;
@@ -274,22 +290,26 @@ public partial class MainViewModel
     {
         AnnotationTool.CaptureArea => _loc["Annotate.CaptureTooltip"],
         AnnotationTool.FreeText => _loc["Annotate.FreeTextTooltip"],
+        AnnotationTool.Underline or AnnotationTool.StrikeOut or AnnotationTool.Squiggly => _loc["Annotate.Markup.TextTooltip"],
+        AnnotationTool.Line or AnnotationTool.Arrow => _loc["Annotate.Markup.LineTooltip"],
+        AnnotationTool.Polygon or AnnotationTool.Polyline => _loc["Annotate.Markup.PolygonTooltip"],
+        AnnotationTool.Ink => _loc["Annotate.Markup.InkTooltip"],
+        AnnotationTool.Stamp => _loc["Annotate.Markup.StampTooltip"],
         _ => _loc["Annotate.CanvasTooltip"],
     };
 
     partial void OnActiveToolChanged(AnnotationTool value)
     {
-        IsDragging = false;
-        DragRect = default;
+        ClearSketch(); // a polygon or ink in progress is dropped, like a pending box
         Pending = null;
+        OnPropertyChanged(nameof(IsMarkupToolActive));
+        OnPropertyChanged(nameof(ShowDragRect));
         OnPropertyChanged(nameof(IsAnnotationActive));
         OnPropertyChanged(nameof(CanAnnotate));
         OnPropertyChanged(nameof(CanvasTooltip));
         if (value != AnnotationTool.None) StatusMessage = CanvasTooltip;
         RaiseFormLayoutModeChanged();
-        OnPropertyChanged(nameof(ShowContinuous));
-        OnPropertyChanged(nameof(ShowContinuousPages));
-        OnPropertyChanged(nameof(ShowSinglePage));
+        OnViewModeChanged(); // a tool takes over from the continuous and two-page views
     }
 
     partial void OnPreviewRotationAngleChanged(double value)
@@ -448,7 +468,8 @@ public partial class MainViewModel
         {
             try
             {
-                var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+                // Uncropped, as the preview shows the page (its crop is only shaded there): the region maps onto it.
+                var current = await _pageService.BuildUncroppedAsync(_session!, ct);
                 // The region is in the unrotated-preview space; the built document has the page rotation baked in.
                 var text = await _ocr.RecognizeRegionAsync(current, pageIndex, region.RotateClockwise(PageTurns), CurrentOcrOptions(), ct);
                 if (text.Length == 0) { StatusMessage = _loc["Status.OcrSelectionEmpty"]; return; }
@@ -476,7 +497,8 @@ public partial class MainViewModel
         await RunBusyAsync(_loc["Status.CapturingArea"], async ct =>
         {
             // The built document has the on-screen page rotation baked in, so rotate the region the same way.
-            var current = await _pageService.BuildFromSessionAsync(_session, ct);
+            // Uncropped, as the preview shows the page (its crop is only shaded there): the region maps onto it.
+            var current = await _pageService.BuildUncroppedAsync(_session, ct);
             var page = await _renderer.RenderPageAsync(current, pageIndex, CaptureDpi, ct);
             var r = region.RotateClockwise(PageTurns);
             var x0 = Math.Clamp((int)Math.Floor(r.Left * page.Width), 0, page.Width - 1);
@@ -515,9 +537,16 @@ public partial class MainViewModel
             {
                 var path = await _dialogs.SaveFileAsync($"{baseName}-p{pageIndex + 1}.png", ".png", _loc["Picker.PngType"]);
                 if (path is null) return;
-                await using var stream = File.Create(path);
-                bitmap.Save(stream, new PngBitmapEncoderOptions());
-                StatusMessage = _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h);
+                using var png = new MemoryStream();
+                bitmap.Save(png, new PngBitmapEncoderOptions()); // the bitmap stays on the UI thread
+                OutputProtection outcome;
+                try { outcome = await WriteOutputAsync(path, MostRestrictiveSourceZone(), DocumentOutputPassword(), OutputKind.NotPdf, png.ToArray(), CancellationToken.None); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    StatusMessage = _loc.Format("Status.Error", ex.Message);
+                    return;
+                }
+                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h), outcome);
             }
         }
     }
@@ -595,7 +624,7 @@ public partial class MainViewModel
         await RunBusyAsync(_loc["Status.ApplyingAnnotation"], async ct =>
         {
             var source = _session.GetSource(srcId);
-            if (replaceId is not null)
+            if (replaceId is not null && !model.Tool.IsMarkupAnnotation()) // markup is rewritten in place by its id
                 source = await _annotations.RemovePlacedAsync(source, srcIdx, replaceId, ct);
 
             _session.UpdateSource(srcId, await DrawAsync(source, srcIdx, model, replaceId, ct));
@@ -657,6 +686,10 @@ public partial class MainViewModel
 
             AnnotationTool.FormSignature =>
                 await _forms.AddFieldAsync(source, srcIdx, model.Rect, PdfFormFieldType.Signature, model.FieldName, null, ct),
+
+            // Review markup: a real annotation; with an id it rewrites that one.
+            _ when model.Tool.IsMarkupAnnotation() =>
+                await _annotations.AddMarkupAsync(source, srcIdx, model, MarkupAuthor, id, ct),
 
             _ => source, // Watermark is handled by AddWatermarkAsync (document-wide); emptied free text = deleted.
         };

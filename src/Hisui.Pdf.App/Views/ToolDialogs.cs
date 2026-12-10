@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
@@ -18,7 +19,8 @@ internal static class ToolDialogs
 {
     // ── Digital signature ─────────────────────────────────────────────────────
 
-    public static async Task<SignRequest?> PromptSignatureAsync(Window owner, ISignatureService library, bool invisible)
+    /// <param name="certifyRefusal">Why the document cannot be certified (null: it can); shown if a certification is picked.</param>
+    public static async Task<SignRequest?> PromptSignatureAsync(Window owner, ISignatureService library, bool invisible, string? certifyRefusal)
     {
         var loc = Localizer.Instance;
         var dialog = new FormDialog(loc["Sign.Title"], 540);
@@ -56,6 +58,17 @@ internal static class ToolDialogs
             if (files.Count > 0) pfxPath.Text = files[0].TryGetLocalPath();
         };
 
+        // Ordinary signature or certification (DocMDP) at one of its three levels; the index is the level.
+        var kind = dialog.Add(loc["Sign.Kind"], new ComboBox
+        {
+            Name = "SignKind",
+            ItemsSource = new[] { loc["Sign.Kind.Approval"], loc["Sign.Kind.Certify1"], loc["Sign.Kind.Certify2"], loc["Sign.Kind.Certify3"] },
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        });
+        AutomationProperties.SetName(kind, loc["Sign.Kind.Name"]);
+        dialog.AddText(loc["Sign.Kind.Hint"], hint: true);
+
         var reason = dialog.Add(loc["Sign.Reason.Label"], new TextBox { Text = loc["Sign.DefaultReason"] });
         var location = dialog.Add(loc["Sign.Location.Label"], new TextBox());
         var contact = dialog.Add(loc["Sign.Contact.Label"], new TextBox());
@@ -75,6 +88,7 @@ internal static class ToolDialogs
         var ok = await dialog.ShowAsync(owner, loc["Sign.SignAndSave"], () =>
         {
             error.Text = "";
+            if (kind.SelectedIndex > 0 && certifyRefusal is not null) { error.Text = certifyRefusal; return false; }
             if (!string.IsNullOrWhiteSpace(tsa.Text) && !(Uri.TryCreate(tsa.Text.Trim(), UriKind.Absolute, out var u) && u.Scheme is "http" or "https"))
             { error.Text = loc["Sign.TsaInvalid"]; return false; }
             if (pick.SelectedIndex < certs.Count) { chosen = certs[pick.SelectedIndex]; return true; }
@@ -99,6 +113,7 @@ internal static class ToolDialogs
             ContactInfo = NullIfBlank(contact.Text),
             TimestampServer = string.IsNullOrWhiteSpace(tsa.Text) ? null : new Uri(tsa.Text.Trim()),
             Image = imageBytes,
+            Certify = kind.SelectedIndex > 0 ? (CertificationLevel)kind.SelectedIndex : null,
         };
     }
 

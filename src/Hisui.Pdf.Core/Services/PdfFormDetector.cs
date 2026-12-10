@@ -14,8 +14,9 @@ namespace Hisui.Pdf.Core.Services;
 /// <summary>
 /// Heuristic form-field detection over PdfPig letters and paths. Works in raw page space (y up, /Rotate
 /// removed) and rotates the resulting rects back to the rendered orientation.
-/// Rules: underscore runs → text fields; symbol-font box glyphs → check boxes; grids of small painted cells
-/// (≥ 6 on a page) → white or unpainted cells become text fields named from row label + rotated column header.
+/// Rules: underscore runs → text fields; symbol-font box glyphs → check boxes; grids of small painted boxes
+/// (≥ 6 on a page) → white or unpainted cells holding no data become text fields named from row label + rotated column
+/// header, unless their table is data (every column mostly filled in).
 /// </summary>
 internal sealed class PdfFormDetector : IPdfFormDetector
 {
@@ -46,10 +47,12 @@ internal sealed class PdfFormDetector : IPdfFormDetector
                 var letters = page.Letters.Select((l, i) => new L(l, i)).ToList();
                 DetectUnderscores(letters, candidates);
                 DetectCheckBoxes(letters, candidates);
-                DetectGridCells(page, letters, candidates);
+                DetectGridCells(page, letters, candidates, ct);
                 DetectRuledCells(page, letters, candidates);
 
+                // A field lies on the page: cells reaching past its edge are clipped artwork.
                 var pageSpecs = candidates
+                    .Where(c => c.Rect.Left >= -1 && c.Rect.Bottom >= -1 && c.Rect.Right <= page.Width + 1 && c.Rect.Top <= page.Height + 1)
                     .Where(c => !Overlaps(c.Rect, taken))
                     .Select(c => (Candidate: c,
                                   Rect: Normalize(c.Rect, page.Width, page.Height).RotateClockwise(turn),
@@ -129,18 +132,21 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         }
     }
 
-    private static void DetectGridCells(Page page, List<L> letters, List<Candidate> output)
+    private static void DetectGridCells(Page page, List<L> letters, List<Candidate> output, CancellationToken ct)
     {
         // Painted cells: white fills are fields; other non-black fills (grey = "not fillable") only shape the grid.
+        // A cell is a painted box: curved or slanted fills (glyphs drawn as outlines, icons, printer's marks) are artwork.
         var painted = new List<(PigRect Rect, bool White)>();
         foreach (var path in page.Paths)
         {
-            if (!path.IsFilled || path.FillColor is null) continue;
-            var (r, g, b) = path.FillColor.ToRGBValues();
+            if (!path.IsFilled || FillRgb(path) is not (var r, var g, var b)) continue;
             if (r + g + b < 1.5) continue; // black grid lines, dark fills
-            if (path.GetBoundingRectangle() is not { } bb) continue;
-            if (bb.Width is < 8 or > 70 || bb.Height is < 5 or > 30) continue;
-            painted.Add((bb, r >= 0.98 && g >= 0.98 && b >= 0.98));
+            foreach (var sub in path)
+            {
+                if (Box(sub) is not { } bb) continue;
+                if (bb.Width is < 8 or > 70 || bb.Height is < 5 or > 30) continue;
+                painted.Add((bb, r >= 0.98 && g >= 0.98 && b >= 0.98));
+            }
         }
 
         // The same cell is often painted twice (outer + inset); keep the outer one.
@@ -153,8 +159,10 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         }
         // A grid of grey cells alone qualifies: its white cells are often left unpainted.
         if (kept.Count < MinCellsForGrid) return;
-        var cells = kept.Where(c => c.White).Select(c => c.Rect).ToList();
         var horizontal = letters.Where(l => l.Horizontal && !l.IsSpace).ToList();
+        var visible = letters.Where(l => !l.IsSpace).ToList();
+        // Fillable-looking cells: painted white, or blank (below). Holding data marks a data cell, not a blank to fill.
+        var open = kept.Where(c => c.White).Select(c => c.Rect).ToList();
 
         // Blank (unpainted) cells are the white of the page: recover them from the row × column lattice
         // spanned by the painted cells.
@@ -189,13 +197,11 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         for (var ci = 0; ci < columns.Count; ci++)
             for (var ri = 0; ri < rowsLattice.Count; ri++)
                 if (!occupied.Contains((ci, ri)) && rowsInHalf.Contains((halfOf[ci], ri)))
-                {
-                    var blank = new PigRect(columns[ci].Lo, rowsLattice[ri].Lo, columns[ci].Hi, rowsLattice[ri].Hi);
-                    // Text inside means a data cell between shaded ones, not a blank to fill.
-                    if (!horizontal.Any(l => (l.Left + l.Right) / 2 is var x && x > blank.Left && x < blank.Right &&
-                                             (l.Bottom + l.Top) / 2 is var y && y > blank.Bottom && y < blank.Top))
-                        cells.Add(blank);
-                }
+                    open.Add(new PigRect(columns[ci].Lo, rowsLattice[ri].Lo, columns[ci].Hi, rowsLattice[ri].Hi));
+
+        var cells = FormCells(open, open.Select(c => HoldsData(c, visible)).ToList(),
+            open.Select(c => NearestIndex(columns, c.Left) is var ci and >= 0 ? (ci, 0) : (-1, (int)Math.Round(c.Left))).ToList(),
+            kept.Select(k => k.Rect), ct);
 
         var rotated = letters.Where(l => !l.Horizontal).ToList();
         var headers = new Dictionary<int, string>();
@@ -250,6 +256,108 @@ internal sealed class PdfFormDetector : IPdfFormDetector
     }
 
     /// <summary>
+    /// The open cells (painted white or blank) that are blanks of a form. A cell holding data (<paramref name="data"/>) is
+    /// never a field. Cells chained by touching neighbours, painted or open, make one table. Within a table, a column
+    /// (<paramref name="column"/>) holding data in most of its open cells is a data column: its empty cells are gaps in the
+    /// data, not fields. A column that is mostly empty is a column to fill in, so a label column beside empty value cells,
+    /// or a header row over them, does not turn a form into data; a table whose every column is a data column gives none.
+    /// ponytail: a data table with a mostly-empty column (e.g. optional notes) offers that column's blanks as fields.
+    /// </summary>
+    private static List<PigRect> FormCells(List<PigRect> open, List<bool> data, List<(int, int)> column, IEnumerable<PigRect> painted,
+        CancellationToken ct)
+    {
+        var nodes = open.Concat(painted).ToList();
+        var parent = Enumerable.Range(0, nodes.Count).ToArray();
+        int Root(int i)
+        {
+            while (parent[i] != i) i = parent[i] = parent[parent[i]];
+            return i;
+        }
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            for (var j = i + 1; j < nodes.Count; j++)
+                if (Touch(nodes[i], nodes[j])) parent[Root(i)] = Root(j);
+        }
+
+        var dataColumns = Enumerable.Range(0, open.Count).GroupBy(i => (Root(i), column[i]))
+            .Where(col => 2 * col.Count(i => data[i]) > col.Count())
+            .Select(col => col.Key).ToHashSet();
+        return Enumerable.Range(0, open.Count).Where(i => !data[i] && !dataColumns.Contains((Root(i), column[i])))
+            .Select(i => open[i]).ToList();
+
+        // Cells of one table sit a hairline apart; half the smaller cell side keeps a stacked table separate.
+        static bool Touch(PigRect a, PigRect b)
+        {
+            var gap = 0.5 * Math.Min(Math.Min(a.Width, a.Height), Math.Min(b.Width, b.Height));
+            return a.Left - gap <= b.Right && b.Left - gap <= a.Right && a.Bottom - gap <= b.Top && b.Bottom - gap <= a.Top;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="cell"/> holds data: text (letter centres inside) in its writing area. Text sitting high in
+    /// the cell, leaving below it at least one more line of its own height than the margin above it, is a caption over the
+    /// entry (caption-above-entry layout): the cell is still a blank to fill. Measured against the text's own height, so
+    /// it holds at any font size; a cell about one text line tall never leaves that room, so text in it is data.
+    /// Only horizontal text can be a caption: for rotated or vertical text the cell's top band is not the top of the text.
+    /// </summary>
+    private static bool HoldsData(PigRect cell, List<L> visible)
+    {
+        var inside = visible.Where(l => (l.Left + l.Right) / 2 is var x && x > cell.Left && x < cell.Right &&
+                                        (l.Bottom + l.Top) / 2 is var y && y > cell.Bottom && y < cell.Top).ToList();
+        if (inside.Count == 0) return false;
+        if (inside.Any(l => !l.Horizontal)) return true;
+        var (top, bottom) = (inside.Max(l => l.Top), inside.Min(l => l.Bottom));
+        return (bottom - cell.Bottom) - (cell.Top - top) < top - bottom;
+    }
+
+    /// <summary>
+    /// The rectangle <paramref name="sub"/> outlines when it is a box: every straight edge horizontal or vertical and lying
+    /// on the outline's bounding box, each corner either square or one curve joining two perpendicular sides (a rounded
+    /// corner). Null for anything else: two curves in a row (ellipses, circles, glyph bowls), slanted or inner edges
+    /// (glyph outlines, other polygons), more than four curves.
+    /// </summary>
+    private static PigRect? Box(UglyToad.PdfPig.Core.PdfSubpath sub)
+    {
+        const double Eps = 0.1;
+        var edges = new List<(bool Curve, UglyToad.PdfPig.Core.PdfPoint From, UglyToad.PdfPig.Core.PdfPoint To)>();
+        UglyToad.PdfPig.Core.PdfPoint? start = null;
+        var at = default(UglyToad.PdfPig.Core.PdfPoint);
+        foreach (var cmd in sub.Commands)
+        {
+            switch (cmd)
+            {
+                case UglyToad.PdfPig.Core.PdfSubpath.Move m when start is null: start = at = m.Location; break;
+                case UglyToad.PdfPig.Core.PdfSubpath.Line ln when start is not null: edges.Add((false, at, ln.To)); at = ln.To; break;
+                case UglyToad.PdfPig.Core.PdfSubpath.BezierCurve bc when start is not null: edges.Add((true, at, bc.EndPoint)); at = bc.EndPoint; break;
+                case UglyToad.PdfPig.Core.PdfSubpath.Close: break;
+                default: return null; // a second start point
+            }
+        }
+        if (start is not { } first) return null;
+        edges.Add((false, at, first)); // a fill closes the outline
+        edges.RemoveAll(e => !e.Curve && Math.Abs(e.From.X - e.To.X) <= Eps && Math.Abs(e.From.Y - e.To.Y) <= Eps);
+        if (edges.Count < 3 || edges.Count(e => e.Curve) > 4) return null;
+
+        var (left, right) = (edges.Min(e => Math.Min(e.From.X, e.To.X)), edges.Max(e => Math.Max(e.From.X, e.To.X)));
+        var (bottom, top) = (edges.Min(e => Math.Min(e.From.Y, e.To.Y)), edges.Max(e => Math.Max(e.From.Y, e.To.Y)));
+        bool OnSide(double x) => Math.Abs(x - left) <= Eps || Math.Abs(x - right) <= Eps;
+        bool OnTopOrBottom(double y) => Math.Abs(y - bottom) <= Eps || Math.Abs(y - top) <= Eps;
+        for (var i = 0; i < edges.Count; i++)
+        {
+            var (curve, a, b) = edges[i];
+            bool flatX = Math.Abs(a.X - b.X) <= Eps, flatY = Math.Abs(a.Y - b.Y) <= Eps;
+            if (curve)
+            {
+                if (edges[(i + 1) % edges.Count].Curve || flatX || flatY) return null;
+                if (!(OnSide(a.X) && OnTopOrBottom(b.Y)) && !(OnTopOrBottom(a.Y) && OnSide(b.X))) return null;
+            }
+            else if (flatY ? !OnTopOrBottom(a.Y) : !flatX || !OnSide(a.X)) return null;
+        }
+        return new PigRect(left, bottom, right, top);
+    }
+
+    /// <summary>
     /// Ruled tables (cells drawn with lines): every empty cell with header text somewhere above it in its column
     /// becomes a text field, named from the row label (text to the left) and the nearest header.
     /// ponytail: cells need 4 full borders; label|value rows with no header above are skipped.
@@ -273,7 +381,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
 
         // Grey-shaded cells mean "not fillable" (see DetectGridCells).
         var shaded = page.Paths
-            .Where(p => p.IsFilled && p.FillColor is not null && p.FillColor.ToRGBValues() is var (r, g, b) &&
+            .Where(p => p.IsFilled && FillRgb(p) is (var r, var g, var b) &&
                         r + g + b >= 1.5 && !(r >= 0.98 && g >= 0.98 && b >= 0.98))
             .Select(p => p.GetBoundingRectangle()).OfType<PigRect>().ToList();
         bool Shaded(PigRect c) => shaded.Any(s => s.Width >= 0.5 * c.Width && s.Height >= 0.5 * c.Height &&
@@ -412,7 +520,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
         var cells = RuledCells(page, minWidth: 5, minHeight: 5);
         foreach (var path in page.Paths)
         {
-            if (!path.IsFilled || path.FillColor is null || path.FillColor.ToRGBValues() is var (r, g, b) && r + g + b < 1.5) continue;
+            if (!path.IsFilled || FillRgb(path) is not (var r, var g, var b) || r + g + b < 1.5) continue;
             if (path.GetBoundingRectangle() is { Width: >= 5 and <= 60, Height: >= 5 and <= 60 } bb && !cells.Any(c => Near(c, bb))) cells.Add(bb);
         }
         // A box with text in it is already used; the run stops there.
@@ -437,6 +545,19 @@ internal sealed class PdfFormDetector : IPdfFormDetector
             .OrderBy(c => c.Left).Select(c => (PigRect?)c).FirstOrDefault();
         PigRect? Prev(PigRect cur) => cells.Where(c => Like(c) && c.Right <= cur.Left + 1 && cur.Left - c.Right <= 0.25 * w)
             .OrderByDescending(c => c.Right).Select(c => (PigRect?)c).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The fill colour of <paramref name="path"/> as RGB (0..1); null when it has none to compare: no fill colour, or a
+    /// pattern or shading (many colours; PdfPig throws on its RGB value). The rules then treat the fill as unpainted.
+    /// Separation, DeviceN, Lab, ICC and indexed colours arrive from PdfPig already converted; any other colour it
+    /// cannot convert is skipped the same way rather than failing the whole detection.
+    /// </summary>
+    private static (double R, double G, double B)? FillRgb(UglyToad.PdfPig.Graphics.PdfPath path)
+    {
+        if (path.FillColor is not { } color || color is UglyToad.PdfPig.Graphics.Colors.PatternColor) return null;
+        try { return color.ToRGBValues(); }
+        catch (Exception e) when (e is InvalidOperationException or NotSupportedException) { return null; }
     }
 
     /// <summary>Merges collinear (±1 pt) segments that touch or overlap into single lines.</summary>
@@ -620,8 +741,7 @@ internal sealed class PdfFormDetector : IPdfFormDetector
                     if (!rects.TryGetValue(p, out var list)) rects[p] = list = [];
                     list.Add(new PigRect(Math.Min(rc.X1, rc.X2), Math.Min(rc.Y1, rc.Y2), Math.Max(rc.X1, rc.X2), Math.Max(rc.Y1, rc.Y2)));
 
-                    for (PdfDictionary? f = widget; f is not null;
-                         f = f.Elements["/Parent"] is PdfReference { Value: PdfDictionary parent } ? parent : null)
+                    foreach (var f in PdfTreeWalk.SelfAndAncestors(widget)) // a /Parent loop ends where it closes
                         if (f.Elements.GetString("/T") is { Length: > 0 } t) names.Add(t);
                 }
             }

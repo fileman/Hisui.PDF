@@ -40,6 +40,8 @@ public sealed class FieldLayer : Canvas
     private MainViewModel? _vm;
     private PageItemViewModel? _subscribedPage;
     private readonly Dictionary<int, Border> _boxes = [];
+    // Editors of calculated fields (fill mode), by /Annots index: their value is refreshed in place after a recalculation.
+    private readonly Dictionary<int, TextBox> _calculated = [];
     private Size _builtFor;
     private Point? _marqueeStart;
     private Rectangle? _marquee;
@@ -78,6 +80,19 @@ public sealed class FieldLayer : Canvas
     private void OnPageChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PageItemViewModel.Fields)) Rebuild();
+        else if (e.PropertyName == PageItemViewModel.FieldValuesChanged) UpdateCalculatedValues();
+    }
+
+    /// <summary>Shows the new values of calculated fields without rebuilding the editors (the one being typed in stays).</summary>
+    private void UpdateCalculatedValues()
+    {
+        if (Page is not { } page) return;
+        foreach (var field in page.Fields)
+            if (_calculated.TryGetValue(field.AnnotIndex, out var box))
+            {
+                box.Text = FieldValueFormatter.ToDisplay(field.Format, field.Decimals, field.Value);
+                box.Classes.Set("required", field.IsRequired && string.IsNullOrWhiteSpace(box.Text)); // as MarkRequired
+            }
     }
 
     private void OnVmChanged(object? sender, PropertyChangedEventArgs e)
@@ -98,6 +113,7 @@ public sealed class FieldLayer : Canvas
         var hadFocus = Children.Any(c => c.IsKeyboardFocusWithin);
         Children.Clear();
         _boxes.Clear();
+        _calculated.Clear();
         _marquee = null;
         _marqueeStart = null;
         _builtFor = Bounds.Size;
@@ -117,7 +133,14 @@ public sealed class FieldLayer : Canvas
             SetTop(control, field.Rect.Top * h);
             control.Width = Math.Max(MinFieldPx, field.Rect.Width * w);
             control.Height = Math.Max(MinFieldPx, field.Rect.Height * h);
-            if (!vm.IsFormLayoutMode) ToolTip.SetTip(control, field.Tooltip ?? field.Name);
+            if (!vm.IsFormLayoutMode)
+            {
+                var tip = field.Tooltip ?? field.Name;
+                if (field.Calculation != FieldCalculationKind.None)
+                    tip += "\n" + Localizer.Instance[field.Calculation == FieldCalculationKind.Script ? "Fields.CalculatedByScript" : "Fields.Calculated"];
+                ToolTip.SetTip(control, tip);
+                if (control is TextBox calculated && field.Calculation != FieldCalculationKind.None) _calculated[field.AnnotIndex] = calculated;
+            }
             Children.Add(control);
         }
         UpdateSelectionVisuals();
@@ -217,6 +240,13 @@ public sealed class FieldLayer : Canvas
                 };
                 void MarkRequired() => box.Classes.Set("required", field.IsRequired && string.IsNullOrWhiteSpace(box.Text));
                 MarkRequired();
+                // A calculated value is not typed in (the app recomputes it, or a script it does not run owns it).
+                if (field.Calculation != FieldCalculationKind.None)
+                {
+                    box.IsReadOnly = true;
+                    box.Classes.Add("calculated");
+                    return box;
+                }
                 var editing = false;
                 // Formatted fields show the formatted value; editing switches to the raw value, leaving parses it back.
                 box.GotFocus += (_, _) =>
