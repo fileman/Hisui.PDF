@@ -89,6 +89,10 @@ public sealed record SignatureInfo
     public string? Reason { get; init; }
     public string? Location { get; init; }
     public string SubFilter { get; init; } = "";
+    /// <summary>A document time-stamp (/SubFilter /ETSI.RFC3161): an RFC 3161 token over the byte ranges, which says when
+    /// the bytes existed, not who approved them. Never a certification; kept out of a summary's signer count, first signer
+    /// and green state (see <see cref="SignatureSummary.From"/>).</summary>
+    public bool IsDocumentTimeStamp { get; init; }
     /// <summary>The cryptographic check ran; false when the signature data could not be read (see <see cref="Problem"/>).</summary>
     public bool IntegrityChecked { get; init; }
     /// <summary>The signed bytes are unchanged and the cryptographic signature is valid.</summary>
@@ -100,6 +104,10 @@ public sealed record SignatureInfo
     public bool CoversWholeDocument { get; init; }
     /// <summary>The certificate chains to a root trusted by this computer.</summary>
     public bool CertificateTrusted { get; init; }
+    /// <summary>The certificate chain was not built: past the limits one verification keeps (the first signatures in
+    /// field order only; certificates not too many, not too large, without too many policy or name extension bytes).
+    /// <see cref="CertificateTrusted"/> is then false and gives no verdict; <see cref="Problem"/> says why.</summary>
+    public bool CertificateNotChecked { get; init; }
     /// <summary>Chain problems, or the reason the signature could not be checked.</summary>
     public string? Problem { get; init; }
     public DateTime? CertificateNotAfter { get; init; }
@@ -166,53 +174,121 @@ public enum SignatureState
     Modified,
     /// <summary>A signature's cryptographic check ran and failed: the signed bytes were altered or the signature is wrong.</summary>
     Invalid,
-    /// <summary>A signature could not be checked (unreadable signature data or byte ranges).</summary>
+    /// <summary>A signature could not be checked (unreadable signature data or byte ranges), or its certificate chain was
+    /// not built (<see cref="SignatureInfo.CertificateNotChecked"/>).</summary>
     Unknown,
+    /// <summary>No signature, only document time-stamps, each intact, the latest covering the whole file and issued by an
+    /// authority whose certificate chains, for time-stamping, to a root trusted by this computer: informational, never a
+    /// signer's approval.</summary>
+    TimeStamped,
 }
 
-/// <summary>Short summary of a document's signatures (for an information bar): how many, who signed first, overall state.</summary>
+/// <summary>Short summary of a document's signatures (for an information bar): how many, who signed first, overall state.
+/// Document time-stamps are not signatures: <see cref="Count"/> and <see cref="FirstSignerName"/> leave them out (0 and ""
+/// when the file has nothing else), <see cref="TimeStamps"/> and <see cref="TimeStampAuthority"/> report them.</summary>
 public sealed record SignatureSummary(int Count, string FirstSignerName, SignatureState State)
 {
+    /// <summary>How many document time-stamps (dictionaries) the file has.</summary>
+    public int TimeStamps { get; init; }
+
+    /// <summary>The authority of the latest document time-stamp (the one whose claim <see cref="State"/> reports for a
+    /// file of time-stamps only); "" when there is none.</summary>
+    public string TimeStampAuthority { get; init; } = "";
+
+    /// <summary>The signatures' own worst state, document time-stamps left out (as <see cref="State"/> would be without
+    /// them); null when the file has no signature.</summary>
+    public SignatureState? SignaturesState { get; init; }
+
+    /// <summary>The document time-stamps' integrity, over all of them: Invalid when one's check ran and failed (its bytes
+    /// altered or its token wrong), else Unknown when one could not be checked (unreadable); null when every one held
+    /// (or there is none).</summary>
+    public SignatureState? TimeStampFailure { get; init; }
+
+    /// <summary>The latest document time-stamp is intact and its certificate was checked and does not chain, for
+    /// time-stamping, to a root trusted by this computer.</summary>
+    public bool TimeStampNotTrusted { get; init; }
+
+    /// <summary>The latest document time-stamp is intact and its certificate chain was not built (see
+    /// <see cref="SignatureInfo.CertificateNotChecked"/>): no trust verdict either way.</summary>
+    public bool TimeStampNotChecked { get; init; }
+
     /// <summary>The document's certification (level, whether it changed afterwards, certifier); null when it is not
     /// certified.</summary>
     public CertificationSummary? Certification { get; init; }
 
-    /// <summary>Summary of <paramref name="signatures"/> (null when there are none), counted by signature dictionary
-    /// (<see cref="SignatureInfo.DictionaryId"/>). The first signer is the one whose
-    /// signed bytes end earliest (signing order, not field order); the state is the worst one: Invalid, then Unknown,
-    /// then Modified, then CertificateNotTrusted, else Valid.</summary>
+    /// <summary>
+    /// Summary of <paramref name="signatures"/> (null when there are none), counted by signature dictionary
+    /// (<see cref="SignatureInfo.DictionaryId"/>). The first signer is the one whose signed bytes end earliest (signing
+    /// order, not field order); the signatures' state is the worst one: Invalid, then Unknown (a certificate not checked
+    /// included), then Modified, then CertificateNotTrusted, else Valid.
+    /// Document time-stamps (<see cref="SignatureInfo.IsDocumentTimeStamp"/>) never give the signer name, the count or
+    /// Valid, and are judged on independent axes, never ranked one against another:
+    /// integrity over all of them (<see cref="TimeStampFailure"/>); then coverage and trust of the latest one alone (its
+    /// signed bytes end last; ties: the least trusted), the only one whose "unchanged since" claim can hold. An earlier
+    /// time-stamp followed by changes that a later intact time-stamp seals is an ordinary archive chain, not a change;
+    /// an earlier one never lends its authority or trust to a later one.
+    /// With signatures, the state is the signatures' worst, or a time-stamp failure when worse: a time-stamp's trust and
+    /// coverage say nothing about the signatures. With time-stamps only, the state is: the failure; else Modified (bytes
+    /// appended after the latest); else Unknown (the latest's chain not built), CertificateNotTrusted (the latest's
+    /// authority not trusted), or <see cref="SignatureState.TimeStamped"/>; never Valid.
+    /// </summary>
     public static SignatureSummary? From(IReadOnlyList<SignatureInfo> signatures)
     {
         ArgumentNullException.ThrowIfNull(signatures);
         if (signatures.Count == 0) return null;
-        var state = signatures.Select(StateOf).Max(s => Rank(s));
-        var first = signatures.OrderBy(s => s.SignedUpTo ?? long.MaxValue).First(); // stable: ties keep field order
-        var certifying = signatures.FirstOrDefault(s => s.Certification is not null);
+        var signers = signatures.Where(s => !s.IsDocumentTimeStamp).ToList();
+        var stamps = signatures.Where(s => s.IsDocumentTimeStamp).ToList();
+        SignatureState? failure = stamps.Any(s => s.IntegrityChecked && !s.IntegrityOk) ? SignatureState.Invalid
+            : stamps.Any(s => !s.IntegrityChecked) ? SignatureState.Unknown
+            : null;
+        // Stable orderings: ties keep field order.
+        var latest = stamps.OrderBy(s => s.SignedUpTo ?? long.MinValue).ThenBy(TrustRank).LastOrDefault();
+        var latestIntact = latest is { IntegrityChecked: true, IntegrityOk: true } ? latest : null;
+        SignatureState? signersState = signers.Count > 0 ? Ranked[signers.Select(StateOf).Max(Rank)] : null;
+        var state = signersState is { } own
+            ? (failure is { } f && Rank(f) > Rank(own) ? f : own)
+            : failure ?? (!latestIntact!.CoversWholeDocument ? SignatureState.Modified
+                : latestIntact.CertificateNotChecked ? SignatureState.Unknown
+                : !latestIntact.CertificateTrusted ? SignatureState.CertificateNotTrusted
+                : SignatureState.TimeStamped);
+        var first = signers.OrderBy(s => s.SignedUpTo ?? long.MaxValue).FirstOrDefault();
+        var certifying = signers.FirstOrDefault(s => s.Certification is not null);
         // One signature reached through several fields counts once.
-        return new SignatureSummary(signatures.DistinctBy(s => s.DictionaryId).Count(), first.SignerName, Ranked[state])
+        return new SignatureSummary(signers.DistinctBy(s => s.DictionaryId).Count(), first?.SignerName ?? "", state)
         {
+            TimeStamps = stamps.DistinctBy(s => s.DictionaryId).Count(),
+            TimeStampAuthority = latest?.SignerName ?? "",
+            SignaturesState = signersState,
+            TimeStampFailure = failure,
+            TimeStampNotTrusted = latestIntact is { CertificateNotChecked: false, CertificateTrusted: false },
+            TimeStampNotChecked = latestIntact is { CertificateNotChecked: true },
             Certification = certifying is null ? null : new CertificationSummary(certifying.Certification!.Value,
                 certifying.ChangesAfterCertification ?? CertificationChanges.NotChecked, certifying.SignerName,
-                certifying.IntegrityOk, certifying.CertificateTrusted),
+                certifying.IntegrityOk, certifying.CertificateTrusted, certifying.CertificateNotChecked),
         };
     }
+
+    /// <summary>Among time-stamps ending at the same byte, the least trusted sorts last (picked as the latest).</summary>
+    private static int TrustRank(SignatureInfo s) => s.CertificateTrusted ? 0 : s.CertificateNotChecked ? 2 : 1;
 
     private static SignatureState StateOf(SignatureInfo s) =>
         !s.IntegrityChecked ? SignatureState.Unknown
         : !s.IntegrityOk ? SignatureState.Invalid
         : !s.CoversWholeDocument ? SignatureState.Modified
+        : s.CertificateNotChecked ? SignatureState.Unknown
         : !s.CertificateTrusted ? SignatureState.CertificateNotTrusted
         : SignatureState.Valid;
 
     // Severity order, least severe first (the enum order is not the severity order).
     private static readonly SignatureState[] Ranked =
-        [SignatureState.Valid, SignatureState.CertificateNotTrusted, SignatureState.Modified, SignatureState.Unknown, SignatureState.Invalid];
+        [SignatureState.TimeStamped, SignatureState.Valid, SignatureState.CertificateNotTrusted, SignatureState.Modified, SignatureState.Unknown, SignatureState.Invalid];
 
     private static int Rank(SignatureState s) => Array.IndexOf(Ranked, s);
 }
 
 /// <summary>A document's certification: the level it allows, whether anything was appended after it, who certified,
 /// and the certifying signature's own checks (its signed bytes intact; its certificate chaining to a root this computer
-/// trusts).</summary>
+/// trusts; <paramref name="CertificateNotChecked"/>: its chain was not built, so <paramref name="CertificateTrusted"/>
+/// gives no verdict, see <see cref="SignatureInfo.CertificateNotChecked"/>).</summary>
 public sealed record CertificationSummary(CertificationLevel Level, CertificationChanges Changes, string SignerName,
-    bool IntegrityOk, bool CertificateTrusted);
+    bool IntegrityOk, bool CertificateTrusted, bool CertificateNotChecked = false);

@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
@@ -441,15 +442,63 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
 
     private static bool HasByteRange(byte[] pdf) => pdf.AsSpan().IndexOf("/ByteRange"u8) >= 0;
 
+    /// <summary>Most signatures whose certificate chain one verification builds: the first ones checked, in field order;
+    /// the others report <see cref="SignatureInfo.CertificateNotChecked"/>. A chain build is the platform's path
+    /// building, which cannot be cancelled once started; measured on hostile certificates within the limits below, up to
+    /// about 90 ms each.</summary>
+    internal const int MaxChainBuilds = 32;
+
+    /// <summary>Most certificates a signature's CMS may carry for its chain to be built (real ones carry the chain, a
+    /// handful).</summary>
+    internal const int MaxChainCertificates = 64;
+
+    /// <summary>Most bytes of certificate policies, policy mappings, name constraints and subject alternative name
+    /// extension values, all the CMS's certificates together, for its chain to be built: what the platform's path building
+    /// multiplies against each other (real chains hold well under 2 KiB). Each certificate must also be within the
+    /// limits of <see cref="ReadCertificate"/> (<see cref="MaxCertificateBytes"/>, <see cref="MaxCertificateExtensions"/>,
+    /// <see cref="MaxCertificateExtensionBytes"/>).</summary>
+    internal const int MaxChainPolicyBytes = 8 << 10;
+
+    /// <summary>Most signer infos, signers and counter-signers at every level together, a CMS may hold for its signature
+    /// to be checked (.NET verifies each signer and its counter-signers; a PDF signature has one signer).</summary>
+    internal const int MaxCmsSignerInfos = 16;
+
+    /// <summary>Most levels of counter-signatures nested in a CMS for its signature to be checked.</summary>
+    internal const int MaxCounterSignatureDepth = 4;
+
+    /// <summary>Most entries in a CMS's certificate set for its signature to be checked, counted before .NET reads it
+    /// (.NET builds the whole set again on each access, a few microseconds per certificate; real CMS carry a handful).</summary>
+    internal const int MaxCmsCertificates = 8_192;
+
+    internal const string TooManySignerInfos = "Not checked: the signature holds more signers or counter-signatures than are checked.";
+    internal const string TooManyCertificates = "Not checked: the signature carries more certificates than are checked.";
+
+    /// <summary>What one verification's signature checks did (counted, for the bounds above), and a test hook called
+    /// before each chain build.</summary>
+    internal sealed class CheckWork
+    {
+        /// <summary>Certificate chains built.</summary>
+        public int ChainBuilds { get; set; }
+        /// <summary>Signatures with a certificate whose chain was not built (<see cref="SignatureInfo.CertificateNotChecked"/>).</summary>
+        public int ChainsNotBuilt { get; set; }
+        public Action? BeforeChainBuild { get; init; }
+    }
+
+    /// <summary>Test seam: the verification of <paramref name="pdf"/> (offline, no long-term validation pass) with its
+    /// signature checks counted in <paramref name="work"/>.</summary>
+    internal static IReadOnlyList<SignatureInfo> VerifyForTesting(byte[] pdf, CheckWork work, CancellationToken ct = default) =>
+        Verify(pdf, pdf, downloadCertificates: false, ct, check: work);
+
     /// <summary>The signatures <paramref name="structure"/> lists, each checked against the bytes of
     /// <paramref name="signed"/> (the same array, or the encrypted file <paramref name="structure"/> was decrypted
     /// from). <paramref name="ltv"/> (not null): also report the long-term validation material (<see cref="SetLtvMaterial"/>).</summary>
-    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct, LtvWork? ltv = null)
+    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct, LtvWork? ltv = null,
+        CheckWork? check = null)
     {
         List<SignatureInfo> result;
         using (var stream = new MemoryStream(structure, writable: false))
         using (var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import))
-            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct, ltv);
+            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct, ltv, check ?? new CheckWork());
         // "No signatures" must not be said of a file that has some only because its decrypted copy lost them.
         if (result.Count == 0 && !ReferenceEquals(structure, signed) && HasByteRange(signed))
             throw new InvalidDataException("The signatures of the encrypted file could not be read from its decrypted copy.");
@@ -471,7 +520,13 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     /// when the dictionaries are tied to the bytes (not for a decrypted copy).
     /// </summary>
     private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct,
-        LtvWork? ltv = null)
+        LtvWork? ltv = null) =>
+        Verify(structure, signed, catalog, downloadCertificates, ct, ltv, new CheckWork());
+
+    /// <summary>See the overload above; <paramref name="check"/> counts this verification's chain builds (at most
+    /// <see cref="MaxChainBuilds"/>).</summary>
+    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct,
+        LtvWork? ltv, CheckWork check)
     {
         var result = new List<SignatureInfo>();
         if (catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
@@ -488,7 +543,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             // The signature the catalog's /Perms /DocMDP names (once, even if two fields share it) may certify the document.
             if (certifying < 0 && certification is { } c && ReferenceEquals(sig, c.Signature)) certifying = result.Count;
             if (!checkedOnce.TryGetValue(sig, out var info))
-                checkedOnce[sig] = info = Check(signed, name, sig, downloadCertificates, tied) with
+                checkedOnce[sig] = info = Check(signed, name, sig, downloadCertificates, check, ct, tied) with
                 {
                     DictionaryId = checkedOnce.Count,
                     CertificationDeclared = ReferenceEquals(sig, declared),
@@ -496,7 +551,9 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             result.Add(info with { FieldName = name });
             dictionaries.Add(sig);
         }
-        if (certifying >= 0 && !walk.Exhausted && Certify(signed, result, dictionaries, certifying, certification!.Value.Level, ct) is { } certified)
+        // A document time-stamp is no signature of a signer: never a certification, whatever /DocMDP names.
+        if (certifying >= 0 && result[certifying].SubFilter != DocumentTimeStampSubFilter && !walk.Exhausted &&
+            Certify(signed, result, dictionaries, certifying, certification!.Value.Level, ct) is { } certified)
             result[certifying] = result[certifying] with { Certification = certified.Level, ChangesAfterCertification = certified.Changes };
         if (ltv is not null && tied) SetLtvMaterial(signed, catalog, result, dictionaries, ltv, ct);
         return result;
@@ -507,10 +564,17 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     /// with nothing of its own shown. <paramref name="tie"/> false: <paramref name="sig"/> comes from a decrypted copy of
     /// <paramref name="pdf"/>, so it cannot be tied (its position is the copy's, its /Contents may have been rewritten by
     /// the decryption); the CMS in the gap is then checked over the ranges as such, and what the dictionary declares
-    /// (reason, location, time; not /Name) is shown only for an intact signature over the whole file.</summary>
-    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates, bool tie = true)
+    /// (reason, location, time; not /Name) is shown only for an intact signature over the whole file.
+    /// The CMS's signers and counter-signers are counted (<see cref="ShapeOf"/>) before .NET reads it: past
+    /// <see cref="MaxCmsSignerInfos"/> or <see cref="MaxCounterSignatureDepth"/>, not checked. A document time-stamp
+    /// (<see cref="DocumentTimeStampSubFilter"/>) is an RFC 3161 token whose message imprint must be the hash of the ranges
+    /// under its own hash algorithm (<see cref="DocumentTimeStampMatches"/>). The certificate chain is built within
+    /// <paramref name="chains"/>'s limits only (<see cref="ChainNotBuilt"/>), cancellation checked before it.</summary>
+    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates, CheckWork chains, CancellationToken ct,
+        bool tie = true)
     {
-        var info = new SignatureInfo { FieldName = name, SubFilter = sig.Elements.GetName("/SubFilter").TrimStart('/') };
+        var subFilter = sig.Elements.GetName("/SubFilter").TrimStart('/');
+        var info = new SignatureInfo { FieldName = name, SubFilter = subFilter, IsDocumentTimeStamp = subFilter == DocumentTimeStampSubFilter };
         if (ByteRange(sig) is not { } r) return info with { Problem = "ByteRange" };
         // Each value within the file first, so no sum below can overflow (a wrapped sum would pass the checks and size
         // the buffer of signed bytes from a huge value).
@@ -535,16 +599,28 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                 {
                     Reason = NullIfEmpty(sig.Elements.GetString("/Reason")),
                     Location = NullIfEmpty(sig.Elements.GetString("/Location")),
-                    SigningTime = PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
+                    // A document time-stamp's time is its token's genTime, set below only when the token holds; its /M is
+                    // nobody's verified word.
+                    SigningTime = info.IsDocumentTimeStamp ? null : PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
                     SignerName = sig.Elements.GetString("/Name"),
                 };
             }
             var der = TrimDer(gap);
+            // Its signers and counter-signers counted on the DER before .NET reads it (SignedCms checks each one it finds).
+            var work = new LtvWork();
+            CmsShape shape;
+            try { shape = ShapeOf(der, work); }
+            catch (Exception ex) when (ex is AsnContentException or LtvBudgetExceeded) { return info with { Problem = ex.Message }; }
+            if (shape.SignerInfos > MaxCmsSignerInfos || shape.CounterSignatureDepth > MaxCounterSignatureDepth)
+                return info with { Problem = TooManySignerInfos };
+            // .NET materialises the whole certificate set on each access to it (several per check).
+            if (shape.Certificates > MaxCmsCertificates) return info with { Problem = TooManyCertificates };
             var signed = new byte[r[1] + r[3]];
             Array.Copy(pdf, r[0], signed, 0, r[1]);
             Array.Copy(pdf, r[2], signed, r[1], r[3]);
 
             var detached = info.SubFilter is "adbe.pkcs7.detached" or "ETSI.CAdES.detached";
+            var documentStamp = info.IsDocumentTimeStamp;
             var cms = detached ? new SignedCms(new ContentInfo(signed), detached: true) : new SignedCms();
             cms.Decode(der);
             var si = cms.SignerInfos[0];
@@ -552,7 +628,13 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             var integrity = true;
             try { cms.CheckSignature(verifySignatureOnly: true); }
             catch (CryptographicException) { integrity = false; }
-            if (!detached && integrity) // adbe.pkcs7.sha1: the CMS carries the SHA-1 of the ranges
+            DateTime? stampTime = null;
+            if (documentStamp)
+            {
+                // ETSI.RFC3161: the CMS is a time-stamp token, its content a TSTInfo whose imprint is the ranges' hash.
+                if (integrity) integrity = DocumentTimeStampMatches(der, signed, out stampTime);
+            }
+            else if (!detached && integrity) // adbe.pkcs7.sha1: the CMS carries the SHA-1 of the ranges
                 integrity = cms.ContentInfo.Content.AsSpan().SequenceEqual(SHA1.HashData(signed));
             // Untied (a decrypted copy): what the dictionary declares is shown only when the signed bytes are intact and
             // nothing follows them, so the copy's dictionary is the one in those signed bytes, decrypted.
@@ -564,24 +646,43 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                     SigningTime = PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
                 };
 
-            DateTime? stampTime = null;
-            foreach (var attr in si.UnsignedAttributes)
-                if (attr.Oid?.Value == "1.2.840.113549.1.9.16.2.14" && attr.Values.Count > 0 &&
-                    Rfc3161TimestampToken.TryDecode(attr.Values[0].RawData, out var token, out _) &&
-                    token.VerifySignatureForSignerInfo(si, out _))
-                    stampTime = token.TokenInfo.Timestamp.LocalDateTime;
+            if (!documentStamp)
+                foreach (var attr in si.UnsignedAttributes)
+                    if (attr.Oid?.Value == "1.2.840.113549.1.9.16.2.14" && attr.Values.Count > 0 &&
+                        Rfc3161TimestampToken.TryDecode(attr.Values[0].RawData, out var token, out _) &&
+                        token.VerifySignatureForSignerInfo(si, out _))
+                        stampTime = token.TokenInfo.Timestamp.LocalDateTime;
 
             string? problem = null;
-            var trusted = false;
+            bool trusted = false, notChecked = false;
             if (cert is not null)
             {
-                using var chain = new X509Chain();
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // offline: no OCSP/CRL lookups
-                chain.ChainPolicy.DisableCertificateDownloads = !downloadCertificates;
-                chain.ChainPolicy.ExtraStore.AddRange(cms.Certificates);
-                if (stampTime is { } t) chain.ChainPolicy.VerificationTime = t; // validity at signing time
-                trusted = chain.Build(cert);
-                if (!trusted) problem = string.Join("; ", chain.ChainStatus.Select(s => s.StatusInformation.Trim()).Where(s => s.Length > 0).Distinct());
+                var certificates = cms.Certificates;
+                if (ChainNotBuilt(chains, shape, certificates, work) is { } reason)
+                {
+                    chains.ChainsNotBuilt++;
+                    notChecked = true;
+                    problem = reason;
+                }
+                else
+                {
+                    // Path building cannot be cancelled once started: the request is honoured before each one.
+                    chains.BeforeChainBuild?.Invoke();
+                    ct.ThrowIfCancellationRequested();
+                    chains.ChainBuilds++;
+                    using var chain = new X509Chain();
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // offline: no OCSP/CRL lookups
+                    chain.ChainPolicy.DisableCertificateDownloads = !downloadCertificates;
+                    chain.ChainPolicy.ExtraStore.AddRange(certificates);
+                    // Validity at signing time, as a signature time-stamp attests it; a document time-stamp's own time is
+                    // the key holder's word, so its chain is checked now.
+                    if (!documentStamp && stampTime is { } t) chain.ChainPolicy.VerificationTime = t;
+                    // A document time-stamp's chain must be good for time-stamping (id-kp-timeStamping), so a root this
+                    // computer trusts only for other purposes does not make its authority trusted.
+                    if (documentStamp) chain.ChainPolicy.ApplicationPolicy.Add(new Oid(TimeStampingEku));
+                    trusted = chain.Build(cert);
+                    if (!trusted) problem = string.Join("; ", chain.ChainStatus.Select(s => s.StatusInformation.Trim()).Where(s => s.Length > 0).Distinct());
+                }
             }
             return info with
             {
@@ -591,6 +692,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                 IntegrityChecked = true,
                 IntegrityOk = integrity,
                 CertificateTrusted = trusted,
+                CertificateNotChecked = notChecked,
                 HasTimestamp = stampTime is not null,
                 SigningTime = stampTime ?? info.SigningTime,
                 Problem = problem,
@@ -600,6 +702,134 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
         {
             return info with { Problem = ex.Message };
         }
+    }
+
+    /// <summary>The /SubFilter of a document time-stamp (ISO 32000-2 §12.8.5): an RFC 3161 token over the byte ranges.</summary>
+    private const string DocumentTimeStampSubFilter = "ETSI.RFC3161";
+
+    /// <summary>id-kp-timeStamping (RFC 3280 §4.2.1.13): the extended key usage a time-stamp authority's chain must allow.</summary>
+    private const string TimeStampingEku = "1.3.6.1.5.5.7.3.8";
+
+    private const string CounterSignatureOid = "1.2.840.113549.1.9.6"; // id-countersignature
+
+    /// <summary>Whether <paramref name="der"/>, a time-stamp token whose signature .NET already verified, stamps
+    /// <paramref name="signed"/>: the hash of those bytes under the token's own algorithm (SHA-1, SHA-256, SHA-384 or
+    /// SHA-512; any other: false) is its message imprint, and its signer is the certificate its signing-certificate
+    /// attribute names (as <see cref="DocumentTimeStampHolds"/> checks it). <paramref name="time"/>: the token's time, when
+    /// it holds.</summary>
+    private static bool DocumentTimeStampMatches(byte[] der, byte[] signed, out DateTime? time)
+    {
+        time = null;
+        if (!Rfc3161TimestampToken.TryDecode(der, out var token, out _)) return false;
+        var algorithm = token.TokenInfo.HashAlgorithmId;
+        if (DigestOf(algorithm.Value) is not { } digest) return false;
+        var holds = token.VerifySignatureForHash(HashWith(digest, signed), algorithm, out var tsa);
+        tsa?.Dispose();
+        if (holds) time = token.TokenInfo.Timestamp.LocalDateTime;
+        return holds;
+    }
+
+    /// <summary>What <see cref="ShapeOf"/> counts of a CMS: the entries of its certificate set, its signer infos (signers
+    /// and counter-signers at every level, counting stopped just past <see cref="MaxCmsSignerInfos"/>), and how deep its
+    /// counter-signatures nest (stopped just past <see cref="MaxCounterSignatureDepth"/>).</summary>
+    private readonly record struct CmsShape(int Certificates, int SignerInfos, int CounterSignatureDepth);
+
+    /// <summary>
+    /// Counts a CMS ContentInfo holding SignedData by a walk over its DER (charged to <paramref name="work"/>), before .NET
+    /// decodes it: the certificate set's entries, and every SignerInfo, a counter-signature (an unsigned attribute of type
+    /// <see cref="CounterSignatureOid"/>, each value a SignerInfo) at any depth included, iteratively (no recursion, so
+    /// no depth can exhaust the stack). The walk stops as soon as a count is past its limit. Throws
+    /// <see cref="AsnContentException"/> when the structure does not read as SignedData.
+    /// </summary>
+    private static CmsShape ShapeOf(ReadOnlyMemory<byte> der, LtvWork work)
+    {
+        work.Charge(der.Length);
+        var contentInfo = new AsnReader(der, AsnEncodingRules.BER).ReadSequence();
+        if (ReadOid(contentInfo) != SignedDataOid) throw new AsnContentException("Not signed data.");
+        var signedData = contentInfo.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)).ReadSequence();
+        signedData.ReadEncodedValue(); // version
+        signedData.ReadEncodedValue(); // digestAlgorithms
+        signedData.ReadEncodedValue(); // encapContentInfo
+        var certificates = 0;
+        var certificatesTag = new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true);
+        if (signedData.PeekTag().HasSameClassAndValue(certificatesTag))
+        {
+            var set = signedData.ReadSetOf(certificatesTag);
+            for (; set.HasData; certificates++)
+            {
+                work.Charge(LookupWork);
+                set.ReadEncodedValue();
+            }
+        }
+        if (signedData.PeekTag().HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true))) signedData.ReadEncodedValue(); // crls
+        var signerInfos = signedData.ReadSetOf();
+        var pending = new Stack<(AsnReader SignerInfo, int Depth)>();
+        int count = 0, deepest = 0;
+        while (signerInfos.HasData)
+        {
+            work.Charge(LookupWork);
+            if (++count > MaxCmsSignerInfos) return new(certificates, count, deepest);
+            pending.Push((signerInfos.ReadSequence(), 0));
+        }
+        // A SignerInfo's only [1] element is its unsigned attributes (sid [0] and signed attributes [0] are skipped).
+        var unsignedTag = new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true);
+        while (pending.TryPop(out var item))
+        {
+            var (signerInfo, depth) = item;
+            while (signerInfo.HasData)
+            {
+                work.Charge(LookupWork);
+                if (!signerInfo.PeekTag().HasSameClassAndValue(unsignedTag))
+                {
+                    signerInfo.ReadEncodedValue();
+                    continue;
+                }
+                var attributes = signerInfo.ReadSetOf(unsignedTag);
+                while (attributes.HasData)
+                {
+                    work.Charge(LookupWork);
+                    var attribute = attributes.ReadSequence();
+                    if (ReadOid(attribute) != CounterSignatureOid) continue;
+                    var values = attribute.ReadSetOf();
+                    while (values.HasData)
+                    {
+                        work.Charge(LookupWork);
+                        deepest = Math.Max(deepest, depth + 1);
+                        if (++count > MaxCmsSignerInfos || deepest > MaxCounterSignatureDepth) return new(certificates, count, deepest);
+                        pending.Push((values.ReadSequence(), depth + 1));
+                    }
+                }
+            }
+        }
+        return new(certificates, count, deepest);
+    }
+
+    /// <summary>Why the certificate chain of a signature whose CMS is <paramref name="shape"/> and carries
+    /// <paramref name="certificates"/> is not built, or null when it may be: <see cref="MaxChainBuilds"/> already built in
+    /// this verification, more than <see cref="MaxChainCertificates"/> certificates, one past the limits of
+    /// <see cref="ReadCertificate"/> (or not read by it), or more than <see cref="MaxChainPolicyBytes"/> of policy and name
+    /// extension values all together. Each certificate is walked (charged to <paramref name="work"/>) before .NET lists
+    /// its extensions.</summary>
+    private static string? ChainNotBuilt(CheckWork chains, CmsShape shape, X509Certificate2Collection certificates, LtvWork work)
+    {
+        const string tooComplex = "chain not checked: the signature's certificates are too large or too complex to check.";
+        if (chains.ChainBuilds >= MaxChainBuilds)
+            return $"chain not checked: only the certificates of the first {MaxChainBuilds} signatures of a document are checked.";
+        if (shape.Certificates > MaxChainCertificates || certificates.Count > MaxChainCertificates)
+            return $"chain not checked: the signature carries more than {MaxChainCertificates} certificates.";
+        long policyBytes = 0;
+        try
+        {
+            foreach (var certificate in certificates)
+            {
+                if (ReadCertificate(certificate.RawData, work, counted: false) is null) return tooComplex;
+                foreach (var extension in certificate.Extensions)
+                    if (extension.Oid?.Value is "2.5.29.17" or "2.5.29.30" or "2.5.29.32" or "2.5.29.33")
+                        policyBytes += extension.RawData.Length;
+            }
+        }
+        catch (Exception ex) when (ex is AsnContentException or LtvBudgetExceeded or CryptographicException) { return tooComplex; }
+        return policyBytes > MaxChainPolicyBytes ? tooComplex : null;
     }
 
     /// <summary>A string PDFsharp read as bytes (one character per byte) holding exactly <paramref name="bytes"/>.</summary>
