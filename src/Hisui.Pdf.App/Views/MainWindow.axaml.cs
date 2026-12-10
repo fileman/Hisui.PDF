@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     // Split view: two tabs shown at once. Documents live in the panes (not in TabItem.Content), reachable via TabItem.Tag.
     private Grid? _splitHost;
     private Border? _paneA, _paneB;
+    private Panel? _viewA, _viewB; // inside the panes: they host the views (see AttachView)
     private GridSplitter? _splitter;
     private TabItem? _splitLeft, _splitRight;
     private bool _splitStacked;
@@ -54,6 +55,7 @@ public partial class MainWindow : Window
         _services = services;
         Tabs.SelectionChanged += (_, e) =>
         {
+            if (!ReferenceEquals(e.Source, Tabs)) return; // a list inside the shown document bubbles its own selection changes here
             if (e.RemovedItems.OfType<TabItem>().FirstOrDefault() is { } prev && Tabs.Items.Contains(prev)) _previousTab = prev;
             // Another tab came forward while presenting (a file forwarded by a second instance, an already open file
             // activated): the presentation ends, or the window would stay full screen with no presenter in view.
@@ -82,6 +84,8 @@ public partial class MainWindow : Window
             _splitHost = e.NameScope.Find<Grid>("PART_SplitHost");
             _paneA = e.NameScope.Find<Border>("PART_PaneA");
             _paneB = e.NameScope.Find<Border>("PART_PaneB");
+            _viewA = e.NameScope.Find<Panel>("PART_ViewA");
+            _viewB = e.NameScope.Find<Panel>("PART_ViewB");
             _splitter = e.NameScope.Find<GridSplitter>("PART_Splitter");
             // Clicking inside a pane makes its document the active one (keyboard shortcuts, title, ribbon).
             foreach (var pane in new[] { _paneA, _paneB })
@@ -441,6 +445,7 @@ public partial class MainWindow : Window
         }
         Tabs.Items.Remove(item);
         LayoutPanes(); // release the view from its pane before another window hosts it
+        LogicalChildren.Remove(view); // and from this window (see AttachView)
 
         if (target is null) CreateDetached(_services, view, this).Show();
         else { target.AttachView(view); target.Activate(); }
@@ -451,6 +456,11 @@ public partial class MainWindow : Window
     private TabItem AttachView(DocumentView view)
     {
         var vm = (MainViewModel)view.DataContext!;
+        // The window is the view's logical parent for as long as the tab is here; the panes only move it visually. Leaving
+        // the logical tree on each tab switch re-applied the styles of every control in the view and rebuilt every item
+        // template (each page's thumbnail): about 0.4 s for a 500-page document. Before the tab goes in, so the pane
+        // doesn't become the parent.
+        LogicalChildren.Add(view);
 
         var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 180, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
         var close = new Button { Content = "✕", Padding = new(5, 2), Background = Avalonia.Media.Brushes.Transparent, BorderThickness = new(0), FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
@@ -616,6 +626,7 @@ public partial class MainWindow : Window
     {
         if (ReferenceEquals(_previousTab, item)) _previousTab = null;
         if (ViewOf(item) is not { } view) return;
+        LogicalChildren.Remove(view); // see AttachView
         _claimed.Remove(view);
         if (view.DataContext is not MainViewModel vm) return;
         if (_hooks.Remove(item, out var hook)) vm.PropertyChanged -= hook;
@@ -650,18 +661,18 @@ public partial class MainWindow : Window
     /// <summary>(Re)hosts the documents: the selected one alone, or the two split tabs in the chosen arrangement.</summary>
     private void LayoutPanes()
     {
-        if (_splitHost is null || _paneA is null || _paneB is null || _splitter is null) return;
+        if (_splitHost is null || _paneA is null || _paneB is null || _viewA is null || _viewB is null || _splitter is null) return;
 
-        _paneA.Child = null; // detach first: a control can only have one visual parent
-        _paneB.Child = null;
+        _viewA.Children.Clear(); // detach first: a control can only have one visual parent
+        _viewB.Children.Clear();
 
         var split = _splitLeft is not null && _splitRight is not null && _presenter is null; // a presentation shows its tab alone
         if (split && Tabs.Items.IndexOf(_splitLeft) > Tabs.Items.IndexOf(_splitRight))
             (_splitLeft, _splitRight) = (_splitRight, _splitLeft); // pane order follows tab order
         var first = split ? _splitLeft : Tabs.SelectedItem as TabItem;
-        _paneA.Child = ViewOf(first);
+        if (ViewOf(first) is { } viewA) _viewA.Children.Add(viewA);
         _paneA.Tag = first;
-        _paneB.Child = split ? ViewOf(_splitRight) : null;
+        if (split && ViewOf(_splitRight) is { } viewB) _viewB.Children.Add(viewB);
         _paneB.Tag = split ? _splitRight : null;
         _paneB.IsVisible = _splitter.IsVisible = split;
 

@@ -102,11 +102,17 @@
                     <ContentPresenter Name="PART_SelectedContentHost" IsVisible="False"
                                       Content="{TemplateBinding SelectedContent}"
                                       ContentTemplate="{TemplateBinding SelectedContentTemplate}" />
-                    <!-- Split host: one pane normally; two (side by side or stacked) in split view. -->
+                    <!-- Split host: one pane normally; two (side by side or stacked) in split view. A view goes in the
+                         pane's Panel, not in the Border: a Panel leaves the view's logical parent (the window) as it is,
+                         so a tab switch only moves the view visually (see MainWindow.LayoutPanes). -->
                     <Grid Name="PART_SplitHost">
-                        <Border Name="PART_PaneA" BorderThickness="2" BorderBrush="Transparent" />
+                        <Border Name="PART_PaneA" BorderThickness="2" BorderBrush="Transparent">
+                            <Panel Name="PART_ViewA" />
+                        </Border>
                         <GridSplitter Name="PART_Splitter" IsVisible="False" Background="{DynamicResource RibbonDividerBrush}" />
-                        <Border Name="PART_PaneB" IsVisible="False" BorderThickness="2" BorderBrush="Transparent" />
+                        <Border Name="PART_PaneB" IsVisible="False" BorderThickness="2" BorderBrush="Transparent">
+                            <Panel Name="PART_ViewB" />
+                        </Border>
                     </Grid>
                 </DockPanel>
             </ControlTemplate>
