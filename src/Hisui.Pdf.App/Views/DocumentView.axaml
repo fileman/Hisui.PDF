@@ -1656,9 +1656,11 @@
                                     <MenuItem Header="{loc:Tr Cmd.Delete}" Command="{Binding DeleteSelectedCommand}" InputGesture="Delete" />
                                 </ContextMenu>
                             </ListBox.ContextMenu>
+                            <!-- Virtualized: only the thumbnails on screen get a container (a long document's open and undo
+                                 built one per page). Laid out as the WrapPanel it replaces. -->
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
+                                    <views:VirtualizingWrapPanel />
                                 </ItemsPanelTemplate>
                             </ListBox.ItemsPanel>
                             <ListBox.ItemTemplate>

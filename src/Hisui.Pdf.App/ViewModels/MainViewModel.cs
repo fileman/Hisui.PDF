@@ -245,7 +245,8 @@ public partial class MainViewModel : ObservableObject
         });
     }
 
-    public ObservableCollection<PageItemViewModel> Pages { get; } = [];
+    private readonly PageList _pages = new();
+    public ObservableCollection<PageItemViewModel> Pages => _pages;
 
     [ObservableProperty] private string _title = "Hisui PDF";
     [ObservableProperty] private string _statusMessage = "Pronto";
@@ -913,9 +914,13 @@ public partial class MainViewModel : ObservableObject
     {
         var previousIndex = SelectedPage is null ? (int?)null : Pages.IndexOf(SelectedPage);
 
-        Pages.Clear();
-        if (_session is null) return;
+        if (_session is null)
+        {
+            _pages.ReplaceAll([]);
+            return;
+        }
 
+        var items = new List<PageItemViewModel>(_session.Pages.Count);
         for (var i = 0; i < _session.Pages.Count; i++)
         {
             var pageRef = _session.Pages[i];
@@ -928,8 +933,9 @@ public partial class MainViewModel : ObservableObject
             if (_thumbCache.TryGetValue((pageRef.SourceDocumentId, pageRef.SourcePageIndex), out var thumb))
                 item.Thumbnail = thumb;
             PreparePage(item);
-            Pages.Add(item);
+            items.Add(item);
         }
+        _pages.ReplaceAll(items); // one notification, not one per page
         UpdateCropOverlays();
 
         if (Pages.Count == 0)

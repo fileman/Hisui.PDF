@@ -174,7 +174,11 @@ public partial class DocumentView : UserControl
     private void UpdateThumbLayout()
     {
         if (DataContext is not MainViewModel vm || this.FindControl<ListBox>("ThumbList") is not { } list) return;
-        if (list.ItemsPanelRoot is not WrapPanel wrap || list.Bounds.Width <= 0) return;
+        if (list.ItemsPanelRoot is not VirtualizingWrapPanel wrap) return;
+        // A thumbnail item is its box plus a fixed label and padding: rows are exact without a container per page.
+        wrap.ItemHeightHintPropertyName ??= nameof(PageItemViewModel.ThumbHeight);
+        wrap.ItemHeightHint ??= static item => item is PageItemViewModel page ? page.ThumbHeight : double.NaN;
+        if (list.Bounds.Width <= 0) return;
 
         var fits = vm.Pages.Count * ThumbItemHeight <= list.Bounds.Height;
         wrap.ItemWidth = Math.Floor(list.Bounds.Width / (fits ? 1 : 2));
