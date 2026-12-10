@@ -941,6 +941,37 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Tool.Watermark}" />
                                     </StackPanel>
                                 </Button>
+                                <!-- Edit objects: a mode over the selected page (its own group: the annotation tools are exclusive with it in the view model) -->
+                                <RadioButton Classes="tool" GroupName="ObjectEditTool" ToolTip.Tip="{loc:Tr ObjectEdit.Tool.Tooltip}"
+                                             IsEnabled="{Binding IsDocumentLoaded}"
+                                             IsChecked="{Binding IsObjectEditMode, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="M2 5V2h3 M7 2h2 M11 2h3v3 M14 7v2 M14 11v3h-3 M9 14H7 M5 14H2v-3 M2 9V7 M5.5 5.5h5v5h-5z" />
+                                        <TextBlock Text="{loc:Tr ObjectEdit.Tool}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <StackPanel Spacing="2" IsVisible="{Binding IsObjectEditMode}">
+                                    <TextBlock Classes="dialog-hint" Text="{Binding ObjectEditSummary}" TextWrapping="Wrap" FontSize="11" Margin="8,4,8,0" />
+                                    <TextBlock Text="{Binding SelectedObjectText}" TextWrapping="Wrap" FontSize="11.5" Margin="8,4" />
+                                    <Button Classes="ribbon-small" Command="{Binding ReplaceSelectedImageCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.ReplaceImage.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconImage}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.ReplaceImage}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding DeleteSelectedObjectCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.Delete.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.Delete}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding ExitObjectEditCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.Exit.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="13" Height="13" Data="M1 1l9 9M10 1l-9 9" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.Exit}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                                     </StackPanel>
                                 </Expander>
                                 <Expander Classes="panel-section" IsExpanded="True">
@@ -1797,6 +1828,11 @@
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
                                     Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:AnnotationLayer>
+                            <!-- Edit objects mode: outlines of the page's objects to select, move, resize, delete (code-behind) -->
+                            <views:ObjectEditLayer Page="{Binding SelectedPage}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
 
                             <Canvas x:Name="AnnotationCanvas"
                                     Background="Transparent"

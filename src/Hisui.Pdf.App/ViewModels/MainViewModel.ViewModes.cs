@@ -42,7 +42,7 @@ public partial class MainViewModel
 
     /// <summary>Pages show two by two now. A tool needs the single-page overlay and presentation shows one page, so both
     /// take over, as they do from continuous view.</summary>
-    public bool ShowSpread => IsSpreadView && !IsAnnotationActive && !IsPresenting;
+    public bool ShowSpread => IsSpreadView && !IsAnnotationActive && !IsObjectEditMode && !IsPresenting;
 
     /// <summary>The single-spread view (two pages, no scrolling stack) is on screen.</summary>
     public bool ShowSpreadPage => IsDocumentLoaded && !ShowContinuous && ShowSpread;

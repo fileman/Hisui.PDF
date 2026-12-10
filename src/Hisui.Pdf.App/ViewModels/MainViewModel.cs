@@ -94,6 +94,7 @@ public partial class MainViewModel : ObservableObject
         IPdfOfficeExporter office,
         IOcrLanguageStore ocrLanguages,
         IPdfTextEditService textEdit,
+        IPdfObjectEditService objectEdit,
         IPdfTextExtractor textExtractor,
         IPdfOcrService ocr,
         IPdfOptimizer optimizer,
@@ -134,6 +135,7 @@ public partial class MainViewModel : ObservableObject
         _office = office;
         _ocrLanguages = ocrLanguages;
         _textEdit = textEdit;
+        _objectEdit = objectEdit;
         _textExtractor = textExtractor;
         _ocr = ocr;
         _optimizer = optimizer;
@@ -170,6 +172,7 @@ public partial class MainViewModel : ObservableObject
         Live.Add(new WeakReference<MainViewModel>(this));
 
         Pages.CollectionChanged += (_, _) => { RaisePageInfoChanged(); RaisePageToolsCanExecute(); InvalidateSearch(); OnPagesChangedForSpreads(); };
+        InitObjectEdit();
         // The recent list is filled by DocumentView when the tab comes into view (AttachedToVisualTree); building it
         // here too did the file checks and thumbnail rendering twice on every startup and new tab.
         StartupMarks.Mark("vm.end");
@@ -202,6 +205,7 @@ public partial class MainViewModel : ObservableObject
         _thumbnailsCts?.Cancel(); // the start screen's: a waiting one would hold the process-wide thumbnail turn
         _signatureCts?.Cancel();
         _selectionCts?.Cancel();
+        _objectListCts?.Cancel();
         CloseRecovery();
         var buffers = OpenBuffers().ToList();
         _previewCache.Clear();

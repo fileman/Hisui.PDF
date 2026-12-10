@@ -165,7 +165,7 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void SetContinuousView(bool continuous) => IsContinuousView = continuous;
 
-    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive && !IsPresenting;
+    public bool ShowContinuous => IsContinuousView && !IsAnnotationActive && !IsObjectEditMode && !IsPresenting;
     public bool ShowContinuousPages => IsDocumentLoaded && ShowContinuous;
     public bool ShowSinglePage => IsDocumentLoaded && !ShowContinuous && !ShowSpread;
 

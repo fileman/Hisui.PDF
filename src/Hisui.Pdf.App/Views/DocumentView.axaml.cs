@@ -523,6 +523,15 @@ public partial class DocumentView : UserControl
                 vm.ActiveTool = AnnotationTool.None;
                 e.Handled = true;
                 break;
+            case Key.Escape when vm.IsObjectEditMode:
+                vm.IsObjectEditMode = false;
+                e.Handled = true;
+                break;
+            // The object layer handles Del while focused; this covers focus lost to the busy overlay after an edit (the
+            // window routes keys with no focus here). Not while typing, and the page list's own Del binding comes first.
+            case Key.Delete when vm.IsObjectEditMode && e.KeyModifiers == KeyModifiers.None && !InTextInput(e):
+                RunShortcut(vm.DeleteSelectedObjectCommand, e);
+                break;
             case Key.PageDown or Key.PageUp or Key.Home or Key.End when !vm.IsAnnotationActive && e.Source is not TextBox && !ctrl:
                 // Page navigation; in continuous view the scroll viewer already pages itself.
                 if (vm.ShowContinuousPages) break;
