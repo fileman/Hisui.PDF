@@ -199,6 +199,7 @@ public partial class MainViewModel : ObservableObject
         // when not busy).
         if (OpeningPath is not null) _cts?.Cancel();
         _thumbCts?.Cancel();
+        _thumbnailsCts?.Cancel(); // the start screen's: a waiting one would hold the process-wide thumbnail turn
         _signatureCts?.Cancel();
         _selectionCts?.Cancel();
         CloseRecovery();
@@ -967,6 +968,7 @@ public partial class MainViewModel : ObservableObject
 
     private async Task RenderThumbnailsCoreAsync(CancellationToken ct)
     {
+        using var foreground = Hisui.Pdf.Core.Services.ForegroundWork.Shared.Enter(); // start-screen thumbnails wait for these
         try
         {
             await Task.Yield(); // let the caller finish (e.g. select the first page) before the first render
@@ -1076,6 +1078,7 @@ public partial class MainViewModel : ObservableObject
 
     private async Task<IImage?> RenderPreviewAsync(PageItemViewModel item, (int Source, int Page) key, CancellationToken ct)
     {
+        using var foreground = Hisui.Pdf.Core.Services.ForegroundWork.Shared.Enter(); // start-screen thumbnails wait for it
         _previewRendersPending++;
         try
         {

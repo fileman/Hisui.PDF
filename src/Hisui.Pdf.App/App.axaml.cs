@@ -99,6 +99,14 @@ public partial class App : Application
                 window.RequestAnimationFrame(_ => StartupMarks.Mark("tick")); // first render pass starts on the UI thread
                 StartupMarks.MarkWhenRendered("frame", window, StartupMarks.FrameRendered);
             };
+            // The start-screen thumbnails read files and use PDFium: none before the first frame is drawn.
+            window.Opened += (_, _) =>
+            {
+                if (Avalonia.Rendering.Composition.ElementComposition.GetElementVisual(window)?.Compositor is { } compositor)
+                    compositor.RequestCompositionBatchCommitAsync().Rendered.ContinueWith(_ => MainViewModel.OnFirstFrameShown(),
+                        TaskContinuationOptions.ExecuteSynchronously);
+                else MainViewModel.OnFirstFrameShown();
+            };
             desktop.MainWindow = window;
             desktop.ShutdownMode = Avalonia.Controls.ShutdownMode.OnLastWindowClose; // windows are peers; exit with the last one
 
