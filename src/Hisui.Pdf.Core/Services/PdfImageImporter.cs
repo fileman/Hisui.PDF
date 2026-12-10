@@ -96,7 +96,9 @@ internal sealed class PdfImageImporter : IPdfImageImporter
         return [DecodeWithSkia(bytes, name, budget)];
     }
 
-    private static SourceImage DecodeWithSkia(byte[] bytes, string name, ImageJobBudget? budget)
+    /// <summary>The first frame of <paramref name="bytes"/> decoded to pixels (a JPEG too: nothing of the file but its
+    /// pixels, its EXIF orientation and its resolution is kept).</summary>
+    internal static SourceImage DecodeWithSkia(byte[] bytes, string name, ImageJobBudget? budget)
     {
         using var data = SKData.CreateCopy(bytes);
         using var codec = SKCodec.Create(data)
@@ -282,38 +284,8 @@ internal sealed class PdfImageImporter : IPdfImageImporter
         }
         else
         {
-            PdfDictionary xo;
-            if (image.Jpeg is { } jpeg)
-            {
-                var space = jpeg.Components switch { 1 => "/DeviceGray", 4 => "/DeviceCMYK", _ => "/DeviceRGB" };
-                PdfDictionary? parms = null;
-                // Adobe APP14: 3 components with transform 0 are RGB (no YCbCr); 4 with transform 2 are YCCK.
-                if (jpeg.Components == 3 && jpeg.AdobeTransform == 0 || jpeg.Components == 4 && jpeg.AdobeTransform == 2)
-                {
-                    parms = new PdfDictionary(doc);
-                    parms.Elements.SetInteger("/ColorTransform", jpeg.Components == 3 ? 0 : 1);
-                }
-                xo = ImageObject(doc, jpeg.Width, jpeg.Height, space, 8, image.JpegBytes!, "/DCTDecode", parms);
-                stored += image.JpegBytes!.Length;
-                // Photoshop (Adobe marker) writes CMYK inverted.
-                if (jpeg.Components == 4 && jpeg.AdobeTransform >= 0)
-                    xo.Elements["/Decode"] = new PdfArray(doc, Enumerable.Range(0, 8).Select(k => (PdfItem)new PdfInteger(1 - k % 2)).ToArray());
-            }
-            else
-            {
-                var raster = image.Raster!;
-                var space = raster.Components switch { 1 => "/DeviceGray", 4 => "/DeviceCMYK", _ => "/DeviceRGB" };
-                var packed = Deflate(raster.Data);
-                stored += packed.Length;
-                xo = ImageObject(doc, raster.Width, raster.Height, space, raster.BitsPerComponent, packed, "/FlateDecode", null);
-                if (raster.Alpha is { } alpha)
-                {
-                    var packedAlpha = Deflate(alpha);
-                    stored += packedAlpha.Length;
-                    var mask = ImageObject(doc, raster.Width, raster.Height, "/DeviceGray", 8, packedAlpha, "/FlateDecode", null);
-                    xo.Elements["/SMask"] = mask.Reference;
-                }
-            }
+            var xo = ImageXObject(doc, image, out var bytes);
+            stored += bytes;
             xobjects.Elements["/Im0"] = xo.Reference;
             content.Append("/Im0 Do\n");
         }
@@ -327,6 +299,47 @@ internal sealed class PdfImageImporter : IPdfImageImporter
         doc.Internals.AddObject(stream);
         page.Elements["/Contents"] = stream.Reference;
         return stored;
+    }
+
+    /// <summary>
+    /// <paramref name="image"/> (a pass-through JPEG or decoded pixels, not CCITT strips) added to <paramref name="doc"/> as
+    /// an image XObject: JPEG as it is (DCTDecode), pixels Flate-compressed with an SMask when some pixel is not opaque.
+    /// <paramref name="stored"/> is the image data stored.
+    /// </summary>
+    internal static PdfDictionary ImageXObject(PdfDocument doc, SourceImage image, out long stored)
+    {
+        PdfDictionary xo;
+        if (image.Jpeg is { } jpeg)
+        {
+            var space = jpeg.Components switch { 1 => "/DeviceGray", 4 => "/DeviceCMYK", _ => "/DeviceRGB" };
+            PdfDictionary? parms = null;
+            // Adobe APP14: 3 components with transform 0 are RGB (no YCbCr); 4 with transform 2 are YCCK.
+            if (jpeg.Components == 3 && jpeg.AdobeTransform == 0 || jpeg.Components == 4 && jpeg.AdobeTransform == 2)
+            {
+                parms = new PdfDictionary(doc);
+                parms.Elements.SetInteger("/ColorTransform", jpeg.Components == 3 ? 0 : 1);
+            }
+            xo = ImageObject(doc, jpeg.Width, jpeg.Height, space, 8, image.JpegBytes!, "/DCTDecode", parms);
+            stored = image.JpegBytes!.Length;
+            // Photoshop (Adobe marker) writes CMYK inverted.
+            if (jpeg.Components == 4 && jpeg.AdobeTransform >= 0)
+                xo.Elements["/Decode"] = new PdfArray(doc, Enumerable.Range(0, 8).Select(k => (PdfItem)new PdfInteger(1 - k % 2)).ToArray());
+            return xo;
+        }
+
+        var raster = image.Raster ?? throw new ArgumentException("The image has neither JPEG data nor pixels.", nameof(image));
+        var rasterSpace = raster.Components switch { 1 => "/DeviceGray", 4 => "/DeviceCMYK", _ => "/DeviceRGB" };
+        var packed = Deflate(raster.Data);
+        stored = packed.Length;
+        xo = ImageObject(doc, raster.Width, raster.Height, rasterSpace, raster.BitsPerComponent, packed, "/FlateDecode", null);
+        if (raster.Alpha is { } alpha)
+        {
+            var packedAlpha = Deflate(alpha);
+            stored += packedAlpha.Length;
+            var mask = ImageObject(doc, raster.Width, raster.Height, "/DeviceGray", 8, packedAlpha, "/FlateDecode", null);
+            xo.Elements["/SMask"] = mask.Reference;
+        }
+        return xo;
     }
 
     private static PdfDictionary ImageObject(PdfDocument doc, int width, int height, string colorSpace, int bits, byte[] data,

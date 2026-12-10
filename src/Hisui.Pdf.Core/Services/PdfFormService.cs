@@ -455,7 +455,7 @@ internal sealed partial class PdfFormService : IPdfFormService
     /// a /Kids loop stops where it closes and the walk is bounded (see <see cref="PdfTreeWalk.RouteWalk"/>): visits,
     /// entries scanned, and the length of a full name (a longer one is skipped with its kids, so a deep chain of long
     /// names cannot build megabyte names).</summary>
-    private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix) =>
+    internal static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix) =>
         WalkFields(fields, prefix, new PdfTreeWalk.RouteWalk("form field"));
 
     /// <summary>Longest fully qualified field name walked; real ones are a few dozen characters.</summary>

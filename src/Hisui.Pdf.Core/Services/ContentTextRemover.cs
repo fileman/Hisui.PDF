@@ -28,18 +28,21 @@ internal static class ContentTextRemover
 
     /// <summary>Removes the glyphs centred inside any region; returns how many glyphs each group lost. All counts are
     /// zero when a form XObject on the page could not be walked (it draws itself, or the page is past the work limits):
-    /// glyphs may remain there, so the callers must cover the text.</summary>
-    public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount)
+    /// glyphs may remain there, so the callers must cover the text. With <paramref name="walkForms"/> false the page's own
+    /// stream only is edited: form XObjects are left as they are (and not counted as missed). <paramref name="decodedContent"/>,
+    /// when given, is the page's content already decoded (its streams joined), read instead of decoding it again.</summary>
+    public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount, bool walkForms = true,
+        byte[]? decodedContent = null)
     {
         var removed = new int[groupCount];
         if (regions.Count == 0 || page.Contents.Elements.Count == 0) return removed;
 
-        var content = page.Contents.CreateSingleContent().Stream?.UnfilteredValue;
+        var content = decodedContent ?? page.Contents.CreateSingleContent().Stream?.UnfilteredValue;
         if (content is null || content.Length == 0) return removed;
 
         var initial = new GraphicsState { Ctm = Matrix.Identity, HScale = 1 };
         var walk = new FormWalk();
-        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, walk).Run();
+        var rewritten = new Rewriter(content, page.Resources, page.Owner, regions, removed, initial, depth: 0, walk, walkForms).Run();
         if (walk.Incomplete) Array.Clear(removed);
         if (rewritten is null) return removed;
 
@@ -216,12 +219,22 @@ internal static class ContentTextRemover
     /// </summary>
     private sealed class Rewriter(
         byte[] src, PdfDictionary? resources, PdfDocument document, IReadOnlyList<Region> regions, int[] removed,
-        GraphicsState initial, int depth, FormWalk walk)
+        GraphicsState initial, int depth, FormWalk walk, bool walkForms = true)
     {
         private const int MaxFormDepth = 8; // forms can nest (or, in broken files, loop)
 
+        /// <summary>Deepest array nesting read (PDFium's own parsing limit): deeper content stops the read, and the walk
+        /// is incomplete.</summary>
+        private const int MaxArrayNesting = 512;
+
         private readonly FontTable fonts = new(resources?.Elements.GetDictionary("/Font"));
         private int _pos;
+        private int _arrays;
+        private bool _tooDeep;
+
+        /// <summary>What <see cref="Next"/> has open: arrays being read and inline images ("BI") whose "ID" is still to
+        /// come, innermost on top.</summary>
+        private readonly Stack<Token> _open = new();
         private readonly List<(int Start, int End, string Replacement)> _splices = [];
         private readonly Stack<GraphicsState> _stack = new();
         private GraphicsState _gs = initial;
@@ -237,7 +250,9 @@ internal static class ContentTextRemover
                 Execute(token, operands);
                 operands.Clear();
             }
-            if (_splices.Count == 0) return null;
+            // Arrays nested past the limit: the rest of the stream was not read, its glyphs not looked at.
+            if (_tooDeep) walk.Incomplete = true;
+            if (_tooDeep || _splices.Count == 0) return null;
 
             using var output = new MemoryStream(src.Length + 64);
             var at = 0;
@@ -296,6 +311,7 @@ internal static class ContentTextRemover
         private void DrawForm(Token op, Token name)
         {
             var xobjects = resources?.Elements.GetDictionary("/XObject");
+            if (!walkForms) return;
             if (xobjects?.Elements.GetDictionary(name.Text) is not { } form || form.Elements.GetName("/Subtype") != "/Form") return;
             if (depth >= MaxFormDepth)
             {
@@ -431,16 +447,96 @@ internal static class ContentTextRemover
         private static bool IsWhite(byte b) => b is 0 or 9 or 10 or 12 or 13 or 32;
         private static bool IsDelimiter(byte b) => b is (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%';
 
+        /// <summary>
+        /// The next token, an array whole (its items read into it) and an inline image as one "BI" token reaching past
+        /// its "EI". Nothing here recurses on what the content holds: what is open (arrays being read, inline images whose
+        /// "ID" is still to come) is kept on <see cref="_open"/>, innermost last, and each token read goes to the
+        /// innermost one (an array keeps it, an inline image's dictionary skips it) or, when nothing is open, is returned.
+        /// The end of the stream closes what is open, innermost first. Arrays nested past
+        /// <see cref="MaxArrayNesting"/> stop the read (<see cref="_tooDeep"/>).
+        /// </summary>
         private Token? Next()
         {
             while (true)
             {
+                Token token;
+                if (!SkipWhiteAndComments())
+                {
+                    if (_tooDeep || _open.Count == 0) return null;
+                    token = Close(_open.Pop());
+                }
+                else if (src[_pos] == '[')
+                {
+                    if (_tooDeep || _arrays >= MaxArrayNesting)
+                    {
+                        _tooDeep = true;
+                        _pos = src.Length;
+                        return null;
+                    }
+                    _open.Push(new Token { Kind = Kind.Array, Start = _pos++ });
+                    _arrays++;
+                    continue;
+                }
+                else
+                {
+                    token = Simple();
+                    if (token.Kind == Kind.Operator && token.Text == "BI")
+                    {
+                        _open.Push(token);
+                        continue;
+                    }
+                }
+
+                // To the innermost open array or inline image; a "]" or an "ID" closes it, and it goes to the next.
+                while (true)
+                {
+                    if (_open.Count == 0) return token;
+                    var open = _open.Peek();
+                    if (open.Kind == Kind.Array)
+                    {
+                        if (token.Kind == Kind.Other && token.Text == "]")
+                        {
+                            token = Close(_open.Pop());
+                            continue;
+                        }
+                        open.Items.Add(token);
+                        break;
+                    }
+                    if (token.Kind == Kind.Operator && token.Text == "ID")
+                    {
+                        _open.Pop();
+                        SkipImageData();
+                        token = Close(open);
+                        continue;
+                    }
+                    break; // the inline image's dictionary
+                }
+            }
+        }
+
+        /// <summary>Past white space and comments; false at the end of the stream.</summary>
+        private bool SkipWhiteAndComments()
+        {
+            while (true)
+            {
                 while (_pos < src.Length && IsWhite(src[_pos])) _pos++;
-                if (_pos >= src.Length) return null;
-                if (src[_pos] != '%') break;
+                if (_pos >= src.Length) return false;
+                if (src[_pos] != '%') return true;
                 while (_pos < src.Length && src[_pos] is not (10 or 13)) _pos++;
             }
+        }
 
+        /// <summary>An array or inline image ending here (after its "]" or "EI", or at the end of the stream).</summary>
+        private Token Close(Token open)
+        {
+            if (open.Kind == Kind.Array) _arrays--;
+            open.End = _pos;
+            return open;
+        }
+
+        /// <summary>A token that is not an array (at <see cref="_pos"/>, past white space); "BI" is returned as read.</summary>
+        private Token Simple()
+        {
             var start = _pos;
             var c = src[_pos];
             switch (c)
@@ -452,14 +548,6 @@ internal static class ContentTextRemover
                     return new Token { Kind = Kind.Other, Start = start, End = _pos };
                 case (byte)'<':
                     return new Token { Kind = Kind.String, Start = start, Bytes = HexString(), End = _pos };
-                case (byte)'[':
-                {
-                    _pos++;
-                    var array = new Token { Kind = Kind.Array, Start = start };
-                    while (Next() is { } t && !(t.Kind == Kind.Other && t.Text == "]")) array.Items.Add(t);
-                    array.End = _pos;
-                    return array;
-                }
                 case (byte)']' or (byte)'{' or (byte)'}' or (byte)'>' or (byte)')':
                     _pos++;
                     return new Token { Kind = Kind.Other, Start = start, End = _pos, Text = ((char)c).ToString() };
@@ -474,7 +562,6 @@ internal static class ContentTextRemover
             var text = Encoding.Latin1.GetString(src, start, _pos - start);
             if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && (char.IsDigit(text[^1]) || text[^1] == '.'))
                 return new Token { Kind = Kind.Number, Start = start, End = _pos, Number = number, Text = text };
-            if (text == "BI") SkipInlineImage();
             return new Token { Kind = Kind.Operator, Start = start, End = _pos, Text = text };
         }
 
@@ -542,10 +629,10 @@ internal static class ContentTextRemover
             }
         }
 
-        /// <summary>Skips "… ID &lt;binary&gt; EI" after BI: binary data may contain anything, so look for a delimited EI.</summary>
-        private void SkipInlineImage()
+        /// <summary>Skips "&lt;binary&gt; EI" after an inline image's ID: binary data may contain anything, so look for a
+        /// delimited EI.</summary>
+        private void SkipImageData()
         {
-            while (Next() is { } t && !(t.Kind == Kind.Operator && t.Text == "ID")) { }
             if (_pos < src.Length) _pos++; // single whitespace after ID
             while (_pos + 2 < src.Length)
             {
