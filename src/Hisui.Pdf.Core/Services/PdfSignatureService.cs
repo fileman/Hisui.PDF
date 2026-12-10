@@ -19,10 +19,11 @@ namespace Hisui.Pdf.Core.Services;
 /// <summary>
 /// PAdES signatures (ETSI.CAdES.detached, SHA-256, ESS signing-certificate-v2, optional RFC 3161 time-stamp) on top of
 /// an incremental update written by hand, plus verification of the signatures a document carries.
-/// Signing appends an incremental update, so the signatures already in the file stay valid.
-/// ponytail: no LTV (DSS / revocation data) and no certification (DocMDP) signatures yet.
+/// Signing appends an incremental update, so the signatures already in the file stay valid. A certification (DocMDP)
+/// is written in the same update as its signature; see PdfSignatureService.Certification.cs.
+/// ponytail: no LTV (DSS / revocation data) yet.
 /// </summary>
-internal sealed class PdfSignatureService : IPdfSignatureService
+internal sealed partial class PdfSignatureService : IPdfSignatureService
 {
     private const string ByteRangePlaceholder = "0 0000000000 0000000000 0000000000";
 
@@ -42,9 +43,12 @@ internal sealed class PdfSignatureService : IPdfSignatureService
             try { return await SignIncrementalAsync(pdf, request, ct); }
             catch (InvalidDataException)
             {
-                // Damaged cross-reference data: let PDFsharp rebuild the file, then append to that.
+                // Damaged cross-reference data: let PDFsharp rebuild the file, then append to that. Never for a
+                // certification, nor when the rebuild would break signatures the file already carries.
+                if (request.Certify is not null) throw Refused(SigningRefusal.UnsupportedFile);
                 using var input = new MemoryStream(pdf, writable: false);
                 using var doc = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
+                if (MaySignatures(pdf, doc.Internals.Catalog, ct)) throw Refused(SigningRefusal.UnsupportedFile);
                 using var output = new MemoryStream();
                 doc.Save(output);
                 return await SignIncrementalAsync(output.ToArray(), request, ct);
@@ -59,15 +63,41 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         {
             using var stream = new MemoryStream(pdf, writable: false);
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
-            return doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is { } fields
-                ? SignatureFields(fields, "").Where(f => f.Field.Elements["/V"] is null).Select(f => f.Name).ToList()
-                : [];
+            return EmptySignatureFields(doc.Internals.Catalog, ct).Select(f => f.Name).Distinct().ToList();
         }, ct);
+    }
+
+    /// <summary>
+    /// The empty signature fields the app may sign into, with the widget that gets the appearance (null: none). A field
+    /// signable on its own route (see <see cref="SignatureFields"/>) is still left out when
+    /// another route gives it or one of its kids a value (a node shared with a signed field: signing it would overwrite
+    /// that signer's appearance), or a kid's /Parent names another field. Nothing is offered when the walk was cut off:
+    /// a route it did not reach could be such a one. (A kid reached only through a /Parent chain, not through /Fields,
+    /// is not seen by the walk: the /Parent check covers it.)
+    /// </summary>
+    private static List<(string Name, PdfDictionary Field, PdfDictionary? Widget)> EmptySignatureFields(PdfDictionary catalog, CancellationToken ct)
+    {
+        if (catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return [];
+        var walk = new PdfTreeWalk.RouteWalk("signature field");
+        var valued = PdfTreeWalk.NewVisited();
+        var candidates = SignatureFields(fields, "", walk, ct, valuedNodes: valued).Where(f => f.Signable).ToList();
+        if (walk.Exhausted) return [];
+        var result = new List<(string Name, PdfDictionary Field, PdfDictionary? Widget)>();
+        foreach (var (name, field, _) in candidates)
+        {
+            var kids = field.Elements.GetArray("/Kids")?.Elements.Select(Resolve).OfType<PdfDictionary>().ToList() ?? [];
+            if (valued.Contains(field) || kids.Any(valued.Contains) || !kids.All(k => k.Elements["/Parent"] is null || ReferenceEquals(Resolve(k.Elements["/Parent"]), field)))
+                continue;
+            result.Add((name, field, field.Elements.GetName("/Subtype") == "/Widget" ? field : kids.FirstOrDefault()));
+        }
+        return result;
     }
 
     private async Task<byte[]> SignIncrementalAsync(byte[] pdf, SignRequest request, CancellationToken ct)
     {
-        var update = new PdfIncrementalUpdate(pdf);
+        PdfIncrementalUpdate update;
+        try { update = new PdfIncrementalUpdate(pdf); }
+        catch (NotSupportedException) { throw Refused(SigningRefusal.UnsupportedFile); } // encrypted
         // Two readers: PDFsharp flattens the page tree as soon as Pages is touched, which rewrites /Parent and /Kids.
         // The objects written back come from `raw`, whose page tree is walked by hand; `geo` only measures pages.
         using var geoStream = new MemoryStream(pdf, writable: false);
@@ -75,6 +105,12 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         using var rawStream = new MemoryStream(pdf, writable: false);
         using var raw = PdfReader.Open(rawStream, PdfDocumentOpenMode.Import);
         var catalog = raw.Internals.Catalog;
+        // New objects get numbers above every object read, whatever the last trailer's /Size says.
+        update.ReserveAbove(raw.Internals.GetAllObjects().Select(o => o.Reference?.ObjectNumber ?? 0).DefaultIfEmpty(0).Max());
+        var refusal = Refusal(pdf, catalog, request.Certify is not null, ct);
+        // A certification declaration the app cannot confirm is removed in this revision, only when the caller asked.
+        var removeDeclaration = refusal == SigningRefusal.CertificationNotVerifiable && request.RemoveUnconfirmedCertification;
+        if (refusal is { } refused && !removeDeclaration) throw Refused(refused);
         var pages = PageTree(catalog).ToList();
         var signer = request.Certificate.GetNameInfo(X509NameType.SimpleName, false);
 
@@ -83,12 +119,10 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         PdfRectangle rect;
         if (request.FieldName is { } fieldName)
         {
-            var fields = catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields");
-            field = (fields is null ? null : SignatureFields(fields, "").FirstOrDefault(f => f.Name == fieldName && f.Field.Elements["/V"] is null).Field)
-                ?? throw new ArgumentException($"No empty signature field named {fieldName}.", nameof(request));
-            widget = field.Elements.GetName("/Subtype") == "/Widget" ? field
-                : field.Elements.GetArray("/Kids")?.Elements.Select(Resolve).OfType<PdfDictionary>().FirstOrDefault()
-                ?? throw new ArgumentException("The signature field has no widget.", nameof(request));
+            if (EmptySignatureFields(catalog, ct).Where(f => f.Name == fieldName).Select(f => (f.Field, f.Widget)).FirstOrDefault() is not ({ } named, var kid))
+                throw new ArgumentException($"No empty signature field named {fieldName}.", nameof(request));
+            field = named;
+            widget = kid ?? throw new ArgumentException("The signature field has no widget.", nameof(request));
             page = PageOf(widget, pages) ?? throw new ArgumentException("The signature field is not on a page.", nameof(request));
             rect = widget.Elements.GetRectangle("/Rect");
         }
@@ -123,6 +157,7 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         if (request.Reason is { Length: > 0 } reason) sig.Append(" /Reason ").Append(PdfIncrementalUpdate.Str(reason));
         if (request.Location is { Length: > 0 } location) sig.Append(" /Location ").Append(PdfIncrementalUpdate.Str(location));
         if (request.ContactInfo is { Length: > 0 } contact) sig.Append(" /ContactInfo ").Append(PdfIncrementalUpdate.Str(contact));
+        if (request.Certify is { } level) sig.Append(" /Reference [").Append(DocMdpReference(level)).Append(']');
         sig.Append(" /Prop_Build << /App << /Name /HisuiPDF >> >> >>");
         var sigText = sig.ToString();
         var sigAt = update.WriteObject(sigNum, 0, sigText);
@@ -172,7 +207,32 @@ internal sealed class PdfSignatureService : IPdfSignatureService
             update.Rewrite(field);
             if (!ReferenceEquals(widget, field)) update.Rewrite(widget);
         }
-        update.Rewrite(form.Reference is null ? catalog : form);
+        var rewriteCatalog = form.Reference is null;
+        if (form.Reference is not null) update.Rewrite(form);
+        if (request.Certify is not null)
+        {
+            // The catalog's permissions name the certification (existing entries kept; Refusal ruled out a /DocMDP).
+            var docMdp = new PdfLiteral($"{sigNum} 0 R");
+            if (catalog.Elements["/Perms"] is PdfReference { Value: PdfDictionary sharedPerms })
+            {
+                sharedPerms.Elements["/DocMDP"] = docMdp;
+                update.Rewrite(sharedPerms);
+            }
+            else
+            {
+                if (catalog.Elements["/Perms"] is not PdfDictionary perms) catalog.Elements["/Perms"] = perms = new PdfDictionary();
+                perms.Elements["/DocMDP"] = docMdp;
+                rewriteCatalog = true;
+            }
+        }
+        else if (catalog.Elements.ContainsKey("/Perms"))
+        {
+            // The signing revision's catalog is the one judged here, written back whole: a reader that would parse the
+            // original differently (a /Perms key listed twice) reads what was checked. Without /DocMDP when removed.
+            if (removeDeclaration) RemoveCertificationDeclaration(update, catalog);
+            rewriteCatalog = true;
+        }
+        if (rewriteCatalog) update.Rewrite(catalog);
 
         // Sign everything but the /Contents hex string.
         var bytes = update.Finish();
@@ -385,47 +445,96 @@ internal sealed class PdfSignatureService : IPdfSignatureService
     /// from).</summary>
     private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct)
     {
-        var result = new List<SignatureInfo>();
+        List<SignatureInfo> result;
         using (var stream = new MemoryStream(structure, writable: false))
         using (var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import))
-        {
-            if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is { } fields)
-                foreach (var (name, field) in SignatureFields(fields, ""))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
-                    result.Add(Check(signed, name, sig, downloadCertificates));
-                }
-        }
+            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct);
         // "No signatures" must not be said of a file that has some only because its decrypted copy lost them.
         if (result.Count == 0 && !ReferenceEquals(structure, signed) && HasByteRange(signed))
             throw new InvalidDataException("The signatures of the encrypted file could not be read from its decrypted copy.");
         return result;
     }
 
-    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates)
+    /// <summary>
+    /// Every filled signature field of <paramref name="catalog"/> (read from <paramref name="structure"/>) checked against
+    /// the bytes of <paramref name="signed"/>, and the certification confirmed (<see cref="Certify"/>) only when the walk
+    /// of the field tree was complete (no budget or depth cut-off): a signature it did not reach could be one signed
+    /// before the certification. A signature dictionary reached by several routes is checked once and listed under each
+    /// name, with one <see cref="SignatureInfo.DictionaryId"/> (so it blocks a certification as a duplicate, see
+    /// <see cref="Certify"/>).
+    /// When <paramref name="signed"/> is not <paramref name="structure"/> (a decrypted copy checked against its encrypted
+    /// file), the copy's object positions say nothing about the file's bytes: no dictionary can be tied to its gap
+    /// (<see cref="HoldsGap"/>), so integrity is checked on the ranges alone, what the dictionary declares is shown only
+    /// for an intact signature over the whole file (see <see cref="Check"/>), and no certification is reported.
+    /// </summary>
+    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct)
     {
-        var info = new SignatureInfo
+        var result = new List<SignatureInfo>();
+        if (catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
+        var tied = ReferenceEquals(structure, signed);
+        var certification = tied ? CertificationOf(catalog) : null;
+        var declared = DeclaredCertifier(catalog);
+        var dictionaries = new List<PdfDictionary>();
+        var checkedOnce = new Dictionary<PdfDictionary, SignatureInfo>(ReferenceEqualityComparer.Instance);
+        var certifying = -1;
+        var walk = new PdfTreeWalk.RouteWalk("signature field");
+        foreach (var (name, field, _) in SignatureFields(fields, "", walk, ct))
         {
-            FieldName = name,
-            Reason = NullIfEmpty(sig.Elements.GetString("/Reason")),
-            Location = NullIfEmpty(sig.Elements.GetString("/Location")),
-            SubFilter = sig.Elements.GetName("/SubFilter").TrimStart('/'),
-            SigningTime = PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
-            SignerName = sig.Elements.GetString("/Name"),
-        };
-        if (Resolve(sig.Elements["/ByteRange"]) is not PdfArray { Elements.Count: 4 } br)
-            return info with { Problem = "ByteRange" };
-        var r = br.Elements.Select(e => Resolve(e) switch { PdfInteger i => (long)i.Value, PdfLongInteger l => l.Value, PdfReal d => (long)d.Value, _ => -1L }).ToArray();
-        if (r.Any(v => v < 0) || r[0] + r[1] > pdf.Length || r[2] + r[3] > pdf.Length || r[2] < r[0] + r[1] + 2)
+            if (Resolve(field.Elements["/V"]) is not PdfDictionary sig) continue; // empty signature field
+            // The signature the catalog's /Perms /DocMDP names (once, even if two fields share it) may certify the document.
+            if (certifying < 0 && certification is { } c && ReferenceEquals(sig, c.Signature)) certifying = result.Count;
+            if (!checkedOnce.TryGetValue(sig, out var info))
+                checkedOnce[sig] = info = Check(signed, name, sig, downloadCertificates, tied) with
+                {
+                    DictionaryId = checkedOnce.Count,
+                    CertificationDeclared = ReferenceEquals(sig, declared),
+                };
+            result.Add(info with { FieldName = name });
+            dictionaries.Add(sig);
+        }
+        if (certifying >= 0 && !walk.Exhausted && Certify(signed, result, dictionaries, certifying, certification!.Value.Level, ct) is { } certified)
+            result[certifying] = result[certifying] with { Certification = certified.Level, ChangesAfterCertification = certified.Changes };
+        return result;
+    }
+
+    /// <summary>One signature's checks. What its dictionary declares (signer name, reason, location, time) is reported
+    /// only once the dictionary is tied to the gap: a copy claiming another signature's bytes reads "cannot be verified"
+    /// with nothing of its own shown. <paramref name="tie"/> false: <paramref name="sig"/> comes from a decrypted copy of
+    /// <paramref name="pdf"/>, so it cannot be tied (its position is the copy's, its /Contents may have been rewritten by
+    /// the decryption); the CMS in the gap is then checked over the ranges as such, and what the dictionary declares
+    /// (reason, location, time; not /Name) is shown only for an intact signature over the whole file.</summary>
+    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates, bool tie = true)
+    {
+        var info = new SignatureInfo { FieldName = name, SubFilter = sig.Elements.GetName("/SubFilter").TrimStart('/') };
+        if (ByteRange(sig) is not { } r) return info with { Problem = "ByteRange" };
+        // Each value within the file first, so no sum below can overflow (a wrapped sum would pass the checks and size
+        // the buffer of signed bytes from a huge value).
+        if (r.Any(v => v < 0 || v > pdf.Length) || checked(r[0] + r[1]) > pdf.Length || checked(r[2] + r[3]) > pdf.Length ||
+            r[2] < checked(r[0] + r[1] + 2))
             return info with { Problem = "ByteRange" };
         info = info with { CoversWholeDocument = r[0] == 0 && r[2] + r[3] >= TrimmedLength(pdf), SignedUpTo = r[2] + r[3] };
+        // The CMS checked must be this dictionary's: the gap between the ranges is a hex string, angle brackets
+        // included, which is the very /Contents token of this dictionary's object in the file, and whose bytes (padding
+        // too) are exactly its /Contents, a direct string. Otherwise the gap could carry another dictionary's signature,
+        // lending it to this one (a copy appended later, under a name and reason of its author's choosing).
+        if (pdf[r[0] + r[1]] != '<' || pdf[r[2] - 1] != '>' || (tie && !HoldsGap(pdf, sig, r[0] + r[1], r[2]))) return info with { Problem = "Contents" };
 
         try
         {
-            // The gap between the two ranges is exactly the /Contents hex string, angle brackets included.
             var hex = Encoding.ASCII.GetString(pdf, (int)(r[0] + r[1] + 1), (int)(r[2] - r[0] - r[1] - 2));
-            var der = TrimDer(Convert.FromHexString(Regex.Replace(hex, @"\s", "")));
+            var gap = Convert.FromHexString(Regex.Replace(hex, @"\s", ""));
+            if (tie)
+            {
+                if (sig.Elements["/Contents"] is not PdfString contents || !SameBytes(contents.Value, gap)) return info with { Problem = "Contents" };
+                info = info with
+                {
+                    Reason = NullIfEmpty(sig.Elements.GetString("/Reason")),
+                    Location = NullIfEmpty(sig.Elements.GetString("/Location")),
+                    SigningTime = PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
+                    SignerName = sig.Elements.GetString("/Name"),
+                };
+            }
+            var der = TrimDer(gap);
             var signed = new byte[r[1] + r[3]];
             Array.Copy(pdf, r[0], signed, 0, r[1]);
             Array.Copy(pdf, r[2], signed, r[1], r[3]);
@@ -440,6 +549,15 @@ internal sealed class PdfSignatureService : IPdfSignatureService
             catch (CryptographicException) { integrity = false; }
             if (!detached && integrity) // adbe.pkcs7.sha1: the CMS carries the SHA-1 of the ranges
                 integrity = cms.ContentInfo.Content.AsSpan().SequenceEqual(SHA1.HashData(signed));
+            // Untied (a decrypted copy): what the dictionary declares is shown only when the signed bytes are intact and
+            // nothing follows them, so the copy's dictionary is the one in those signed bytes, decrypted.
+            if (!tie && integrity && info.CoversWholeDocument)
+                info = info with
+                {
+                    Reason = NullIfEmpty(sig.Elements.GetString("/Reason")),
+                    Location = NullIfEmpty(sig.Elements.GetString("/Location")),
+                    SigningTime = PdfCommentService.ParseDate(sig.Elements.GetString("/M")),
+                };
 
             DateTime? stampTime = null;
             foreach (var attr in si.UnsignedAttributes)
@@ -479,6 +597,155 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         }
     }
 
+    /// <summary>A string PDFsharp read as bytes (one character per byte) holding exactly <paramref name="bytes"/>.</summary>
+    private static bool SameBytes(string value, byte[] bytes)
+    {
+        if (value.Length != bytes.Length) return false;
+        for (var i = 0; i < bytes.Length; i++)
+            if (value[i] != bytes[i]) return false;
+        return true;
+    }
+
+    /// <summary>Whether the hex string at pdf[<paramref name="from"/>..<paramref name="to"/>) is <paramref name="sig"/>'s own
+    /// /Contents token: read from the bytes where the cross-reference data puts the object ("N G obj &lt;&lt; … &gt;&gt;", N G
+    /// its own number), its dictionary has one /Contents key at the top level, whose value is a hex string starting at
+    /// <paramref name="from"/> and ending at <paramref name="to"/>. A copy of the dictionary (another object, or the same
+    /// number redefined in a later revision) does not hold the gap. False for a direct dictionary or one in an object
+    /// stream (no file position of its own).</summary>
+    private static bool HoldsGap(byte[] pdf, PdfDictionary sig, long from, long to)
+    {
+        if (sig.Reference is not { } reference || reference.Position < 0 || reference.Position >= pdf.Length) return false;
+        var i = (int)reference.Position;
+        if (!IsInteger(pdf, NextToken(pdf, ref i), reference.ObjectNumber) || !IsInteger(pdf, NextToken(pdf, ref i), reference.GenerationNumber) ||
+            !IsWord(pdf, NextToken(pdf, ref i), "obj") || NextToken(pdf, ref i).Kind != Token.DictOpen)
+            return false;
+        var count = 0;
+        (Token Kind, int Start, int End) contents = default;
+        while (true)
+        {
+            var key = NextToken(pdf, ref i);
+            if (key.Kind == Token.DictClose) break;
+            if (key.Kind != Token.Name) return false;
+            var value = NextToken(pdf, ref i);
+            if (IsName(pdf, key, "Contents"))
+            {
+                count++;
+                contents = value;
+            }
+            if (!SkipValue(pdf, ref i, value)) return false;
+        }
+        return count == 1 && contents.Kind == Token.HexString && contents.Start == from && contents.End == to;
+    }
+
+    private enum Token { End, Error, Number, Word, Name, LiteralString, HexString, DictOpen, DictClose, ArrayOpen, ArrayClose }
+
+    /// <summary>The next token from <paramref name="i"/> (white space and comments skipped), as file offsets [Start, End).</summary>
+    private static (Token Kind, int Start, int End) NextToken(byte[] pdf, ref int i)
+    {
+        while (i < pdf.Length && (IsWhite(pdf[i]) || pdf[i] == '%'))
+        {
+            if (pdf[i] != '%') i++;
+            else while (i < pdf.Length && pdf[i] is not ((byte)'\r' or (byte)'\n')) i++;
+        }
+        if (i >= pdf.Length) return (Token.End, i, i);
+        var start = i;
+        switch (pdf[i])
+        {
+            case (byte)'<' when i + 1 < pdf.Length && pdf[i + 1] == '<':
+                i += 2;
+                return (Token.DictOpen, start, i);
+            case (byte)'>' when i + 1 < pdf.Length && pdf[i + 1] == '>':
+                i += 2;
+                return (Token.DictClose, start, i);
+            case (byte)'<':
+                var close = Array.IndexOf(pdf, (byte)'>', i + 1);
+                if (close < 0) return (Token.Error, start, start);
+                i = close + 1;
+                return (Token.HexString, start, i);
+            case (byte)'[':
+                i++;
+                return (Token.ArrayOpen, start, i);
+            case (byte)']':
+                i++;
+                return (Token.ArrayClose, start, i);
+            case (byte)'(':
+                for (var depth = 0; i < pdf.Length; i++)
+                {
+                    if (pdf[i] == '\\') i++;
+                    else if (pdf[i] == '(') depth++;
+                    else if (pdf[i] == ')' && --depth == 0)
+                    {
+                        i++;
+                        return (Token.LiteralString, start, i);
+                    }
+                }
+                return (Token.Error, start, start);
+            case (byte)'/':
+                i++;
+                while (i < pdf.Length && IsRegular(pdf[i])) i++;
+                return (Token.Name, start, i);
+            default:
+                while (i < pdf.Length && IsRegular(pdf[i])) i++;
+                if (i == start) return (Token.Error, start, start); // a stray delimiter
+                var numeric = true;
+                for (var k = start; k < i && numeric; k++) numeric = pdf[k] is (>= (byte)'0' and <= (byte)'9') or (byte)'+' or (byte)'-' or (byte)'.';
+                return (numeric ? Token.Number : Token.Word, start, i);
+        }
+
+        static bool IsWhite(byte c) => c is 0 or 9 or 10 or 12 or 13 or 32;
+        static bool IsRegular(byte c) => !IsWhite(c) && c is not ((byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']'
+            or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%');
+    }
+
+    /// <summary>Skips the rest of a dictionary value that starts with <paramref name="first"/>: a nested dictionary or
+    /// array to its closing token, "N G R" as one value; false on a malformed value.</summary>
+    private static bool SkipValue(byte[] pdf, ref int i, (Token Kind, int Start, int End) first)
+    {
+        switch (first.Kind)
+        {
+            case Token.DictOpen or Token.ArrayOpen:
+                for (var depth = 1; depth > 0;)
+                {
+                    var t = NextToken(pdf, ref i);
+                    if (t.Kind is Token.End or Token.Error) return false;
+                    if (t.Kind is Token.DictOpen or Token.ArrayOpen) depth++;
+                    else if (t.Kind is Token.DictClose or Token.ArrayClose) depth--;
+                }
+                return true;
+            case Token.Number:
+                var after = i;
+                if (NextToken(pdf, ref i).Kind != Token.Number || !IsWord(pdf, NextToken(pdf, ref i), "R")) i = after; // not a reference
+                return true;
+            case Token.Name or Token.Word or Token.LiteralString or Token.HexString:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsInteger(byte[] pdf, (Token Kind, int Start, int End) t, int value) =>
+        t.Kind == Token.Number && Encoding.ASCII.GetString(pdf, t.Start, t.End - t.Start) == value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static bool IsWord(byte[] pdf, (Token Kind, int Start, int End) t, string word) =>
+        t.Kind == Token.Word && pdf.AsSpan(t.Start, t.End - t.Start).SequenceEqual(Encoding.ASCII.GetBytes(word));
+
+    /// <summary>The name token is /<paramref name="name"/>, #xx escapes decoded (/Cont#65nts is /Contents).</summary>
+    private static bool IsName(byte[] pdf, (Token Kind, int Start, int End) t, string name)
+    {
+        var decoded = new StringBuilder();
+        for (var k = t.Start + 1; k < t.End; k++)
+        {
+            if (pdf[k] == '#' && k + 2 < t.End && byte.TryParse(Encoding.ASCII.GetString(pdf, k + 1, 2), System.Globalization.NumberStyles.HexNumber, null, out var b))
+            {
+                decoded.Append((char)b);
+                k += 2;
+            }
+            else decoded.Append((char)pdf[k]);
+            if (decoded.Length > name.Length) return false;
+        }
+        return decoded.ToString() == name;
+    }
+
     /// <summary>File length without the trailing end-of-line a writer may add after %%EOF.</summary>
     private static long TrimmedLength(byte[] pdf)
     {
@@ -503,27 +770,56 @@ internal sealed class PdfSignatureService : IPdfSignatureService
         return header + len <= data.Length ? data[..(header + len)] : data;
     }
 
-    /// <summary>The signature fields below <paramref name="fields"/> with their full names. A field reached by two routes
-    /// comes out under each name; a /Kids loop stops where it closes and the walk is bounded (see
-    /// <see cref="PdfTreeWalk.RouteWalk"/>).</summary>
-    private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix) =>
-        SignatureFields(fields, prefix, new PdfTreeWalk.RouteWalk("signature field"));
-
-    private static IEnumerable<(string Name, PdfDictionary Field)> SignatureFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
+    /// <summary>
+    /// The signature fields below <paramref name="fields"/> with their full names: every node whose field type, its own
+    /// /FT or else the one inherited along the route (ISO 32000-1 Table 220), is /Sig, so that a signature value set on
+    /// a widget kid is still verified. A field reached by two routes comes out under each name; a /Kids loop stops where
+    /// it closes and the walk is bounded, every array entry counted (see <see cref="PdfTreeWalk.RouteWalk"/>).
+    /// Signable: an empty terminal field the app may sign into: it has a name of its own (/T), no node on its route
+    /// (itself included) has a value (/V), and its kids, if any, are plain widgets (no /T, /V or /Kids of their own). A
+    /// widget kid only inherits its field's type: it is never signable itself, so a signed field's widget is not offered
+    /// (nor written) as an empty field. Signable is decided on one route: see <see cref="EmptySignatureFields"/> for the
+    /// other routes. <paramref name="valuedNodes"/>, when given, collects every dictionary (of any field type) reached on
+    /// a route with a value.
+    /// </summary>
+    private static IEnumerable<(string Name, PdfDictionary Field, bool Signable)> SignatureFields(PdfArray fields, string prefix,
+        PdfTreeWalk.RouteWalk walk, CancellationToken ct, string? inheritedType = null, bool valueOnRoute = false,
+        HashSet<PdfDictionary>? valuedNodes = null)
     {
-        foreach (var f in fields.Elements.Select(Resolve).OfType<PdfDictionary>())
+        foreach (var item in fields.Elements)
         {
+            ct.ThrowIfCancellationRequested();
+            if (!walk.Scan()) yield break;
+            if (Resolve(item) is not PdfDictionary f) continue;
             if (!walk.Visit()) yield break;
             var t = f.Elements.GetString("/T");
             var name = t.Length == 0 ? prefix : prefix.Length == 0 ? t : prefix + "." + t;
-            if (f.Elements.GetName("/FT") == "/Sig") yield return (name, f);
-            if (f.Elements.GetArray("/Kids") is not { } kids || !walk.Enter(f)) continue;
+            var type = f.Elements.ContainsKey("/FT") ? (Resolve(f.Elements["/FT"]) as PdfName)?.Value : inheritedType;
+            var valued = valueOnRoute || f.Elements.ContainsKey("/V");
+            if (valued) valuedNodes?.Add(f);
+            var kids = f.Elements.GetArray("/Kids");
+            if (type == "/Sig") yield return (name, f, !valued && t.Length > 0 && PlainWidgets(kids, walk));
+            if (kids is null || !walk.Enter(f)) continue;
             try
             {
-                foreach (var child in SignatureFields(kids, name, walk)) yield return child;
+                foreach (var child in SignatureFields(kids, name, walk, ct, type, valued, valuedNodes)) yield return child;
             }
             finally { walk.Leave(f); }
         }
+    }
+
+    /// <summary>Every kid is a plain widget: no name, value or kids of its own (each entry counted against the walk).</summary>
+    private static bool PlainWidgets(PdfArray? kids, PdfTreeWalk.RouteWalk walk)
+    {
+        if (kids is null) return true;
+        foreach (var item in kids.Elements)
+        {
+            if (!walk.Scan()) return false;
+            if (Resolve(item) is PdfDictionary kid &&
+                (kid.Elements.ContainsKey("/T") || kid.Elements.ContainsKey("/V") || kid.Elements.ContainsKey("/Kids")))
+                return false;
+        }
+        return true;
     }
 
     private static string? NullIfEmpty(string s) => s.Length == 0 ? null : s;

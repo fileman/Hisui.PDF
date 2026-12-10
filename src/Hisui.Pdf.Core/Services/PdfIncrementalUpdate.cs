@@ -19,6 +19,7 @@ internal sealed partial class PdfIncrementalUpdate
     private readonly bool _xrefStream;
     private readonly string _trailerKeys; // /Root, /Info and /ID copied from the last trailer
     private int _size;
+    private readonly int _declaredSize; // the last trailer's /Size, as read
 
     /// <exception cref="InvalidDataException">The last cross-reference section cannot be located (damaged file).</exception>
     /// <exception cref="NotSupportedException">The file is encrypted.</exception>
@@ -51,7 +52,10 @@ internal sealed partial class PdfIncrementalUpdate
         var size = SizeKey().Match(dict);
         var root = RootKey().Match(dict);
         if (!size.Success || !root.Success) throw new InvalidDataException("trailer without /Size or /Root.");
-        _size = int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture);
+        // At most 8,388,607 objects (ISO 32000-1 Annex C), which also leaves room for the numbers Allocate hands out.
+        if (!int.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _size) || _size > 8_388_607)
+            throw new InvalidDataException("trailer /Size out of range.");
+        _declaredSize = _size;
         _trailerKeys = string.Join(" ", new[] { root, InfoKey().Match(dict), IdKey().Match(dict) }.Where(m => m.Success).Select(m => m.Value));
 
         _out.Write(original);
@@ -61,9 +65,22 @@ internal sealed partial class PdfIncrementalUpdate
     /// <summary>Reserves a new object number.</summary>
     public int Allocate() => _size++;
 
-    /// <summary>Writes one object; returns the absolute offset of <paramref name="body"/> (to patch placeholders in it later).</summary>
+    /// <summary>New numbers start above <paramref name="highest"/>, the highest object number a reader found in the file:
+    /// a last trailer declaring a /Size below its objects must not make <see cref="Allocate"/> hand out numbers that
+    /// already exist (the update would redefine them).</summary>
+    /// <exception cref="InvalidDataException">The number is out of range.</exception>
+    public void ReserveAbove(int highest)
+    {
+        if (highest >= 8_388_607) throw new InvalidDataException("object number out of range.");
+        _size = Math.Max(_size, highest + 1);
+    }
+
+    /// <summary>Writes one object; returns the absolute offset of <paramref name="body"/> (to patch placeholders in it later).
+    /// An object written again in the same update (one object reached as two roles, e.g. a /Perms that is also the
+    /// form) replaces its entry: the cross-reference section lists each number once, at its last body.</summary>
     public long WriteObject(int num, int gen, string body, byte[]? stream = null)
     {
+        _entries.RemoveAll(e => e.Num == num);
         _entries.Add((num, gen, _out.Position));
         Write($"{num} {gen} obj\n");
         var bodyAt = _out.Position;
@@ -79,9 +96,12 @@ internal sealed partial class PdfIncrementalUpdate
     }
 
     /// <summary>Writes a changed object of the original file under its own number.</summary>
+    /// <exception cref="InvalidDataException">The number is not below the last trailer's /Size: readers that honour /Size
+    /// do not see that object, so the file is inconsistent.</exception>
     public void Rewrite(PdfObject obj)
     {
         var r = obj.Reference ?? throw new NotSupportedException("Only indirect objects can be rewritten.");
+        if (r.ObjectNumber >= _declaredSize) throw new InvalidDataException("An object to rewrite lies beyond the trailer /Size.");
         var (body, stream) = Serialize(obj, Identity);
         WriteObject(r.ObjectNumber, r.GenerationNumber, body, stream);
     }

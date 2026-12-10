@@ -10,8 +10,9 @@ namespace Hisui.Pdf.App.ViewModels;
 /// <summary>Certificate (PAdES) signing and signature verification.</summary>
 public partial class MainViewModel
 {
-    /// <summary>Set by the view: certificate, reason, time-stamp… for a signature (null = cancelled). The bool asks for an invisible signature.</summary>
-    public Func<bool, Task<SignRequest?>>? PromptSignatureAsync { get; set; }
+    /// <summary>Set by the view: certificate, reason, time-stamp, signature or certification… (null = cancelled). The bool
+    /// asks for an invisible signature; the string, when set, is why certifying is refused (shown if the user picks it).</summary>
+    public Func<bool, string?, Task<SignRequest?>>? PromptSignatureAsync { get; set; }
 
     /// <summary>Digital signature tool: the dragged area becomes the visible signature; then sign, save, reopen.</summary>
     private async Task SignAreaAsync(PdfRect area) => await SignCoreAsync(area);
@@ -35,9 +36,52 @@ public partial class MainViewModel
             await RunBusyAsync(_loc["Status.Preparing"], async ct => current = await _pageService.BuildFromSessionAsync(_session, ct));
         if (current is null) return;
 
-        var broken = (await _signatures.VerifyAsync(current)).Count(s => !s.IntegrityOk);
-        if (broken > 0 && (ChooseAsync is null ||
-            await ChooseAsync(_loc.Format("Sign.ExistingWarning", broken), [_loc["Dialog.Cancel"], _loc["Sign.Continue"]]) != 1)) return;
+        // A certification with no changes allowed takes no further signature; a file that cannot be extended as is is
+        // not rebuilt over its signatures. Certifying is offered only to the document's first signature. Then the
+        // signatures already in the file, for their integrity. One busy, cancellable step.
+        SigningRefusal? refusal = null, notCertifiable = null;
+        IReadOnlyList<SignatureInfo>? existing = null;
+        IReadOnlyList<string>? offered = null;
+        await RunBusyAsync(_loc["Sign.Verifying"], async ct =>
+        {
+            refusal = await _signatures.CheckSigningAsync(current, certify: false, ct);
+            if (refusal is not (null or SigningRefusal.CertificationNotVerifiable)) return;
+            notCertifiable = await _signatures.CheckSigningAsync(current, certify: true, ct);
+            existing = await _signatures.VerifyAsync(current, ct);
+            if (fieldName is not null) offered = await _signatures.ListEmptySignatureFieldsAsync(current, ct);
+        });
+        if (refusal is { } refused && refused != SigningRefusal.CertificationNotVerifiable)
+        {
+            if (ChooseAsync is not null) await ChooseAsync(RefusalText(refused), [_loc["Dialog.Close"]]);
+            return;
+        }
+        if (existing is null) return; // cancelled or failed (the status says which)
+        // A "Sign here" box the form shows as empty that signing would not accept (it shares a widget or a route with a
+        // signed field, or the field tree is too large to check): said now, before any other question.
+        if (fieldName is not null && offered?.Contains(fieldName) != true)
+        {
+            if (ChooseAsync is not null) await ChooseAsync(_loc["Sign.FieldNotSignable"], [_loc["Dialog.Close"]]);
+            return;
+        }
+        // A declared certification that cannot be confirmed (planted, damaged, or broken by edits made here): signing
+        // only with the user's consent, and the signed file no longer declares it. One question: that removal, then the
+        // other signatures the changes break or that cannot be verified, each counted once (a signature reached through
+        // several fields is one), the declared certifying signature left to the removal text.
+        var removeCertification = refusal == SigningRefusal.CertificationNotVerifiable;
+        var certifyRefusal = notCertifiable is { } why ? RefusalText(why) : null;
+        var others = existing.DistinctBy(s => s.DictionaryId).Where(s => !(removeCertification && s.CertificationDeclared)).ToList();
+        var broken = others.Count(s => s.IntegrityChecked && !s.IntegrityOk);
+        var unverifiable = others.Count(s => !s.IntegrityChecked);
+        var warning = (broken, unverifiable) switch
+        {
+            ( > 0, > 0) => _loc.Format("Sign.ExistingWarningBoth", broken, unverifiable),
+            ( > 0, _) => _loc.Format("Sign.ExistingWarning", broken),
+            (_, > 0) => _loc.Format("Sign.ExistingUnverifiable", unverifiable),
+            _ => null,
+        };
+        if (removeCertification) warning = _loc["Sign.RemoveCertification"] + "\n\n" + (warning ?? _loc["Sign.AskContinue"]);
+        if (warning is not null && (ChooseAsync is null ||
+            await ChooseAsync(warning, [_loc["Dialog.Cancel"], _loc["Sign.Continue"]]) != 1)) return;
 
         var field = fieldName;
         if (chooseField && await _signatures.ListEmptySignatureFieldsAsync(current) is { Count: > 0 } empty)
@@ -48,9 +92,12 @@ public partial class MainViewModel
             if (pick <= empty.Count) field = empty[pick - 1];
         }
 
-        if (await PromptSignatureAsync(area is null && field is null) is not { } request) return;
+        if (await PromptSignatureAsync(area is null && field is null, certifyRefusal) is not { } request) return;
         // The tool's area is relative to the page as shown; the built document has the session rotation baked in.
-        request = request with { PageIndex = pageIndex, Rect = area?.RotateClockwise(PageTurns), FieldName = field };
+        request = request with
+        {
+            PageIndex = pageIndex, Rect = area?.RotateClockwise(PageTurns), FieldName = field, RemoveUnconfirmedCertification = removeCertification,
+        };
 
         var name = _currentPath is null ? "documento" : Path.GetFileNameWithoutExtension(_currentPath);
         var path = await _dialogs.SavePdfAsync(name + "-firmato.pdf");
@@ -62,15 +109,46 @@ public partial class MainViewModel
         var outcome = OutputProtection.AsBefore;
         await RunBusyAsync(_loc["Sign.Signing"], async ct =>
         {
-            var signed = await _signatures.SignAsync(current, request, ct);
+            byte[] signed;
+            try { signed = await _signatures.SignAsync(current, request, ct); }
+            catch (SigningRefusedException ex)
+            {
+                // A refusal the check before could not foresee (a file found inconsistent only while writing).
+                StatusMessage = RefusalText(ex.Refusal);
+                return;
+            }
             // Not encrypted (encrypting would rewrite the bytes the signature covers): the user is told.
             outcome = await WriteOutputAsync(path, zone, password, OutputKind.PdfUnencrypted, signed, ct); // marked: the signed file is reopened below with this zone
             ok = true;
         });
         if (!ok) return;
         await OpenPathAsync(path); // continue on the signed file: further edits would have to be signed again
-        StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Sign.Done", Path.GetFileName(path)), outcome);
+        StatusMessage = OutputProtections.Notice(_loc,
+            _loc.Format(request.Certify is null ? "Sign.Done" : "Sign.CertifyDone", Path.GetFileName(path)), outcome);
     }
+
+    private string RefusalText(SigningRefusal refusal) => _loc[refusal switch
+    {
+        SigningRefusal.AlreadySigned => "Sign.Refused.AlreadySigned",
+        SigningRefusal.AlreadyCertified => "Sign.Refused.AlreadyCertified",
+        SigningRefusal.CertifiedNoChanges => "Sign.Refused.CertifiedNoChanges",
+        // CertificationNotVerifiable is not a refusal here: the user is asked (Sign.RemoveCertification).
+        _ => "Sign.Refused.UnsupportedFile",
+    }];
+
+    private string LevelText(CertificationLevel level) => _loc[level switch
+    {
+        CertificationLevel.NoChanges => "Sign.Cert.Level1",
+        CertificationLevel.FormFillingAndSigning => "Sign.Cert.Level2",
+        _ => "Sign.Cert.Level3",
+    }];
+
+    /// <summary>The certifying signature's own checks, shown wherever "Certified by" is.</summary>
+    private string CertifierState(bool integrityOk, bool trusted) =>
+        _loc[!integrityOk ? "Sign.Cert.StateBroken" : trusted ? "Sign.Cert.StateTrusted" : "Sign.Cert.StateUntrusted"];
+
+    private string ChangesText(CertificationChanges? changes) =>
+        _loc[changes == CertificationChanges.None ? "Sign.Cert.NoChanges" : "Sign.Cert.NotChecked"];
 
     /// <summary>Lists the document's signatures with integrity, coverage, certificate trust and time-stamp.</summary>
     [RelayCommand(CanExecute = nameof(HasDocument))]
@@ -97,7 +175,21 @@ public partial class MainViewModel
         foreach (var s in infos)
         {
             var valid = s.IntegrityOk && s.CoversWholeDocument && s.CertificateTrusted;
-            sb.AppendLine((valid ? "✔ " : s.IntegrityOk ? "⚠ " : "✖ ") + _loc.Format("Sign.Line", s.SignerName, s.FieldName));
+            var signer = string.IsNullOrWhiteSpace(s.SignerName) ? _loc["Sign.Bar.UnknownSigner"] : s.SignerName;
+            var glyph = valid ? "✔ " : s.IntegrityOk ? "⚠ " : s.IntegrityChecked ? "✖ " : "? ";
+            sb.AppendLine(glyph + _loc.Format("Sign.Line", signer, s.FieldName));
+            if (!s.IntegrityChecked)
+            {
+                // Nothing was checked: no integrity, coverage or certificate verdict to give.
+                sb.AppendLine("   " + _loc["Sign.NotCheckable"]);
+                sb.AppendLine();
+                continue;
+            }
+            if (s.Certification is { } level)
+            {
+                sb.AppendLine("   " + _loc.Format("Sign.Cert.Line", LevelText(level), CertifierState(s.IntegrityOk, s.CertificateTrusted)));
+                sb.AppendLine("   " + Capitalize(ChangesText(s.ChangesAfterCertification)));
+            }
             if (s.SigningTime is { } t) sb.AppendLine("   " + _loc.Format(s.HasTimestamp ? "Sign.TimeStamped" : "Sign.TimeDeclared", t.ToString("g")));
             if (s.Issuer is not null) sb.AppendLine("   " + _loc.Format("Sign.Issuer", s.Issuer, s.CertificateNotAfter?.ToString("d") ?? "?"));
             if (s.Reason is not null) sb.AppendLine("   " + _loc.Format("Sign.Reason", s.Reason));
@@ -235,7 +327,10 @@ public partial class MainViewModel
         {
             if (check.Summary is null && !check.Failed) return false;          // no signatures
             if (asIsKeepsSignatures && IsCheckedFileAsIs(check)) return false; // written verbatim: they stay valid
-            message = check.Summary is { } summary ? _loc.Format("Sign.SaveWarning", summary.Count) : _loc["Sign.SaveWarningUnknown"];
+            message = check.Summary is not { } summary ? _loc["Sign.SaveWarningUnknown"]
+                : summary.Certification is { } certification
+                    ? _loc.Format("Sign.SaveWarningCertified", LevelText(certification.Level), summary.Count)
+                    : _loc.Format("Sign.SaveWarning", summary.Count);
         }
         else if (_signatureCheckTask is { IsCompleted: false })
         {
@@ -292,9 +387,18 @@ public partial class MainViewModel
                     SignatureState.Invalid => _loc["Sign.Bar.Invalid"],
                     _ => _loc["Sign.Bar.Unknown"],
                 };
-            return _loc.Format("Sign.Bar.Text", who, what);
+            var text = _loc.Format("Sign.Bar.Text", who, what);
+            if (summary.Certification is not { } cert || check.Decrypted) return text;
+            var certifier = string.IsNullOrWhiteSpace(cert.SignerName) ? _loc["Sign.Bar.UnknownSigner"] : cert.SignerName;
+            // Edited here: what was appended in the file no longer describes the document shown.
+            return text + " " + (bar.EditedHere
+                ? _loc.Format("Sign.Bar.CertifiedShort", certifier, LevelText(cert.Level), CertifierState(cert.IntegrityOk, cert.CertificateTrusted))
+                : _loc.Format("Sign.Bar.Certified", certifier, LevelText(cert.Level), CertifierState(cert.IntegrityOk, cert.CertificateTrusted),
+                    ChangesText(cert.Changes)));
         }
     }
+
+    private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
     private void RaiseSignatureBarChanged()
     {

@@ -399,7 +399,8 @@ public class CyclicStructureTests
         var pdf = Pdf([.. objects]);
 
         Assert.Same(pdf, await _forms.FillFieldsAsync(pdf, new Dictionary<string, string> { ["none"] = "x" }, ct));
-        Assert.Contains("L0", await new PdfSignatureService(new HttpClient()).ListEmptySignatureFieldsAsync(pdf, ct));
+        // The walk ends (bounded) and, cut off, offers no field for signing: a route it did not reach could give one a value.
+        Assert.Empty(await new PdfSignatureService(new HttpClient()).ListEmptySignatureFieldsAsync(pdf, ct));
     }
 
     // ── form XObjects (text removal behind text edits) ───────────────────────

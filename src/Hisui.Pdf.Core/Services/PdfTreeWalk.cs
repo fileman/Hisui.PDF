@@ -72,11 +72,24 @@ internal static class PdfTreeWalk
             return false;
         }
 
-        /// <summary>The walk ran out of a budget: what it produced is incomplete.</summary>
-        public bool Exhausted => _visits > maxVisits || _scans > 10L * maxVisits;
+        /// <summary>The walk ran out of a budget, or left kids unvisited because the route was too deep: what it produced
+        /// is incomplete. (A loop closing on the route is not a cut-off: those nodes were reached.)</summary>
+        public bool Exhausted => _visits > maxVisits || _scans > 10L * maxVisits || _tooDeep;
+
+        private bool _tooDeep;
 
         /// <summary>Steps into <paramref name="node"/>'s kids; false when it is already on the route or the route is too deep.</summary>
-        public bool Enter(PdfDictionary node) => _route.Count < MaxDepth && _route.Add(node);
+        public bool Enter(PdfDictionary node)
+        {
+            if (_route.Contains(node)) return false;
+            if (_route.Count >= MaxDepth)
+            {
+                if (!_tooDeep) Trace.TraceWarning($"Hisui.Pdf: {what} walk stopped at depth {MaxDepth}; the result is incomplete.");
+                _tooDeep = true;
+                return false;
+            }
+            return _route.Add(node);
+        }
 
         public void Leave(PdfDictionary node) => _route.Remove(node);
     }

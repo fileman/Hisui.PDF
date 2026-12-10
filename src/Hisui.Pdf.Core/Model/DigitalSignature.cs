@@ -19,6 +19,62 @@ public sealed record SignRequest
     public Uri? TimestampServer { get; init; }
     /// <summary>Optional handwritten-signature image (PNG/JPEG) drawn in the visible box.</summary>
     public byte[]? Image { get; init; }
+    /// <summary>Certification (DocMDP) with the changes it allows; null = an ordinary (approval) signature. A
+    /// certification must be the document's first signature.</summary>
+    public CertificationLevel? Certify { get; init; }
+    /// <summary>Approval signature on a document whose catalog declares a certification (/Perms /DocMDP) the app cannot
+    /// confirm (<see cref="SigningRefusal.CertificationNotVerifiable"/>): true signs anyway and removes /DocMDP from the
+    /// catalog's /Perms in the signing revision (other permissions kept), so the new signature is never attached to that
+    /// declaration; false (the default) refuses. A confirmed certification is never removed, and its rules stay (no
+    /// changes allowed: still refused).</summary>
+    public bool RemoveUnconfirmedCertification { get; init; }
+}
+
+/// <summary>Changes a certification (DocMDP, ISO 32000-1 §12.8.2.2) allows after it: the /P value of its transform.</summary>
+public enum CertificationLevel
+{
+    /// <summary>No changes: any change invalidates the certification.</summary>
+    NoChanges = 1,
+    /// <summary>Filling in forms, instantiating page templates and signing.</summary>
+    FormFillingAndSigning = 2,
+    /// <summary>As <see cref="FormFillingAndSigning"/>, plus annotations (comments).</summary>
+    FormFillingSigningAndAnnotations = 3,
+}
+
+/// <summary>Whether anything was appended to a certified document after its certification, decided from the certifying
+/// signature's byte ranges alone (what was appended is never analysed).</summary>
+public enum CertificationChanges
+{
+    /// <summary>No later revision: the certifying signature's signed bytes are the whole file but the gap between its
+    /// byte ranges, a hex string equal to its own /Contents (trailing end-of-line bytes after %%EOF aside).</summary>
+    None,
+    /// <summary>Changed after the certification (a later approval signature included): the app does not check whether
+    /// the changes are within what the certification allows.</summary>
+    NotChecked,
+}
+
+/// <summary>Why the app refuses to sign (or certify) a document.</summary>
+public enum SigningRefusal
+{
+    /// <summary>Certify: the document already carries a signature (a certification must be the first one).</summary>
+    AlreadySigned,
+    /// <summary>Certify: the document already declares a certification (/Perms /DocMDP).</summary>
+    AlreadyCertified,
+    /// <summary>The document is certified with no changes allowed: a further signature would invalidate it.</summary>
+    CertifiedNoChanges,
+    /// <summary>Approval signature: the document declares a certification (/Perms /DocMDP) that the app cannot confirm
+    /// (no intact certifying signature in a signature field: planted, incomplete, damaged, or broken by an edit). The
+    /// only refusal a caller may override, with <see cref="SignRequest.RemoveUnconfirmedCertification"/>.</summary>
+    CertificationNotVerifiable,
+    /// <summary>The file cannot be extended by an incremental update (encrypted, damaged cross-reference data, or a
+    /// catalog / permissions dictionary that cannot be rewritten), and rebuilding it would lose what it carries.</summary>
+    UnsupportedFile,
+}
+
+/// <summary>The document cannot be signed as requested (see <see cref="Refusal"/>); nothing was written.</summary>
+public sealed class SigningRefusedException(SigningRefusal refusal, string message) : InvalidOperationException(message)
+{
+    public SigningRefusal Refusal { get; } = refusal;
 }
 
 /// <summary>Result of checking one signature of a document.</summary>
@@ -47,6 +103,19 @@ public sealed record SignatureInfo
     /// <summary>Chain problems, or the reason the signature could not be checked.</summary>
     public string? Problem { get; init; }
     public DateTime? CertificateNotAfter { get; init; }
+    /// <summary>This signature certifies the document, at this level: the catalog's /Perms /DocMDP names it and its
+    /// /Reference holds a readable DocMDP transform, in the revision it signed as in the latest one; its signed bytes are
+    /// intact and start at 0; it is the earliest signature. Null = an approval signature, or a certification that cannot
+    /// be read or confirmed.</summary>
+    public CertificationLevel? Certification { get; init; }
+    /// <summary>For the certification signature: whether anything was appended after it (null for other signatures).</summary>
+    public CertificationChanges? ChangesAfterCertification { get; init; }
+    /// <summary>Which signature dictionary this is, within one verification result: entries with the same id are one
+    /// signature reached through several fields (listed under each field name), so count signatures by it.</summary>
+    public int DictionaryId { get; init; }
+    /// <summary>The catalog's /Perms /DocMDP points at this signature: a declaration only, confirmed or not (see
+    /// <see cref="Certification"/> for a certification the app confirms).</summary>
+    public bool CertificationDeclared { get; init; }
 }
 
 /// <summary>Overall outcome of the checks <see cref="SignatureInfo"/> reports, worst signature first.</summary>
@@ -68,7 +137,12 @@ public enum SignatureState
 /// <summary>Short summary of a document's signatures (for an information bar): how many, who signed first, overall state.</summary>
 public sealed record SignatureSummary(int Count, string FirstSignerName, SignatureState State)
 {
-    /// <summary>Summary of <paramref name="signatures"/> (null when there are none). The first signer is the one whose
+    /// <summary>The document's certification (level, whether it changed afterwards, certifier); null when it is not
+    /// certified.</summary>
+    public CertificationSummary? Certification { get; init; }
+
+    /// <summary>Summary of <paramref name="signatures"/> (null when there are none), counted by signature dictionary
+    /// (<see cref="SignatureInfo.DictionaryId"/>). The first signer is the one whose
     /// signed bytes end earliest (signing order, not field order); the state is the worst one: Invalid, then Unknown,
     /// then Modified, then CertificateNotTrusted, else Valid.</summary>
     public static SignatureSummary? From(IReadOnlyList<SignatureInfo> signatures)
@@ -77,7 +151,14 @@ public sealed record SignatureSummary(int Count, string FirstSignerName, Signatu
         if (signatures.Count == 0) return null;
         var state = signatures.Select(StateOf).Max(s => Rank(s));
         var first = signatures.OrderBy(s => s.SignedUpTo ?? long.MaxValue).First(); // stable: ties keep field order
-        return new SignatureSummary(signatures.Count, first.SignerName, Ranked[state]);
+        var certifying = signatures.FirstOrDefault(s => s.Certification is not null);
+        // One signature reached through several fields counts once.
+        return new SignatureSummary(signatures.DistinctBy(s => s.DictionaryId).Count(), first.SignerName, Ranked[state])
+        {
+            Certification = certifying is null ? null : new CertificationSummary(certifying.Certification!.Value,
+                certifying.ChangesAfterCertification ?? CertificationChanges.NotChecked, certifying.SignerName,
+                certifying.IntegrityOk, certifying.CertificateTrusted),
+        };
     }
 
     private static SignatureState StateOf(SignatureInfo s) =>
@@ -93,3 +174,9 @@ public sealed record SignatureSummary(int Count, string FirstSignerName, Signatu
 
     private static int Rank(SignatureState s) => Array.IndexOf(Ranked, s);
 }
+
+/// <summary>A document's certification: the level it allows, whether anything was appended after it, who certified,
+/// and the certifying signature's own checks (its signed bytes intact; its certificate chaining to a root this computer
+/// trusts).</summary>
+public sealed record CertificationSummary(CertificationLevel Level, CertificationChanges Changes, string SignerName,
+    bool IntegrityOk, bool CertificateTrusted);

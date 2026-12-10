@@ -74,7 +74,7 @@ public partial class DocumentView : UserControl
         };
         viewModel.PromptRedactionPatternsAsync = () => NavigationDialogs.PromptRedactionPatternsAsync(Owner);
         viewModel.PromptProfileAsync = (initial, title, check) => ConformanceDialog.ShowAsync(Owner, initial, title, check);
-        viewModel.PromptSignatureAsync = invisible => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible);
+        viewModel.PromptSignatureAsync = (invisible, certifyRefusal) => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible, certifyRefusal);
         viewModel.PromptOcrLanguagesAsync = (store, current) => ToolDialogs.PromptOcrLanguagesAsync(Owner, store, current);
         viewModel.PromptBatchAsync = () => ToolDialogs.PromptBatchAsync(Owner);
         viewModel.PromptProtectAsync = () => SecurityDialogs.PromptProtectAsync(Owner);
