@@ -529,7 +529,11 @@ public partial class DocumentView : UserControl
                 break;
             // The object layer handles Del while focused; this covers focus lost to the busy overlay after an edit (the
             // window routes keys with no focus here). Not while typing, and the page list's own Del binding comes first.
-            case Key.Delete when vm.IsObjectEditMode && e.KeyModifiers == KeyModifiers.None && !InTextInput(e):
+            // Not from an open menu (Del there is the menu's own key), and an object that cannot be deleted is explained
+            // as the layer's own handler does.
+            case Key.Delete when vm.IsObjectEditMode && e.KeyModifiers == KeyModifiers.None && !InTextInput(e) && !InMenu(e):
+                if (!vm.DeleteSelectedObjectCommand.CanExecute(null) && vm.SelectedObject is { } undeletable && !vm.IsBusy)
+                    vm.ExplainNotDeletable(undeletable);
                 RunShortcut(vm.DeleteSelectedObjectCommand, e);
                 break;
             case Key.PageDown or Key.PageUp or Key.Home or Key.End when !vm.IsAnnotationActive && e.Source is not TextBox && !ctrl:
@@ -583,6 +587,14 @@ public partial class DocumentView : UserControl
 
     /// <summary>Focus is in a text input (or a control built on one, e.g. a numeric box).</summary>
     private static bool InTextInput(KeyEventArgs e) => (e.Source as Visual)?.FindAncestorOfType<TextBox>(includeSelf: true) is not null;
+
+    /// <summary>The key comes from a menu item or from inside a context menu / popup.</summary>
+    private static bool InMenu(KeyEventArgs e) =>
+        e.Source is MenuItem
+        || (e.Source as Visual) is { } v
+           && (v.FindAncestorOfType<MenuItem>(includeSelf: true) is not null
+               || v.FindAncestorOfType<ContextMenu>(includeSelf: true) is not null
+               || v.FindAncestorOfType<Avalonia.Controls.Primitives.PopupRoot>(includeSelf: true) is not null);
 
     /// <summary>A shortcut's gesture is consumed even when its command can't run (the KeyBinding contract).</summary>
     private static void RunShortcut(ICommand command, KeyEventArgs e)

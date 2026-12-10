@@ -52,6 +52,20 @@ public partial class MainViewModel
     /// <summary>Object to select once the page is listed again after an edit (its index in the new listing).</summary>
     private int? _reselectObjectIndex;
 
+    /// <summary>The last object selected in a listing, by source page (not by <see cref="PageItemViewModel"/>: undo and redo
+    /// rebuild the page list, so every page item is replaced) with its index and fingerprint. Survives the listing being cleared;
+    /// consumed when a listing of the same source page completes: the object is kept selected if the object at that index still
+    /// has the fingerprint. Dropped when the user deselects or the mode goes off.</summary>
+    private (int Source, int Page, int Index, PdfObjectFingerprint Fingerprint)? _selectionMemo;
+
+    /// <summary>The bytes of the last edit this mode applied, its source and its status text: when the source's bytes are no
+    /// longer those (an undo or redo), the text is dropped from the status bar.</summary>
+    private byte[]? _ownEditBytes;
+
+    private int _ownEditSource;
+
+    private string? _ownEditStatus;
+
     /// <summary>Clipped or soft-masked objects the user already chose to move anyway, this page visit: by index and the
     /// fingerprint the object had when confirmed (indices shift after a deletion; a moved object's fingerprint changes,
     /// so the key of its new place is added after each successful move).</summary>
@@ -107,6 +121,8 @@ public partial class MainViewModel
             _objectListTarget = null;
             IsListingObjects = false;
             _mayDifferConfirmed.Clear();
+            _selectionMemo = null;
+            (_ownEditStatus, _ownEditBytes) = (null, null);
             SetObjectListing(null, null, null);
             if (StatusMessage == _loc["ObjectEdit.Hint"]) StatusMessage = _loc["Status.Ready"];
         }
@@ -116,11 +132,20 @@ public partial class MainViewModel
 
     partial void OnSelectedObjectChanged(PdfPageObject? value)
     {
+        if (value is not null && ObjectListingPage is { } listed)
+            _selectionMemo = (listed.SourceDocumentId, listed.SourcePageIndex, value.Index, value.Fingerprint);
         OnPropertyChanged(nameof(SelectedObjectText));
         RaiseObjectEditCanExecute();
     }
 
     partial void OnIsListingObjectsChanged(bool value) => OnPropertyChanged(nameof(ObjectEditSummary));
+
+    /// <summary>The panel texts are computed from the localizer: raised again after a language switch.</summary>
+    private void RaiseObjectEditTextsChanged()
+    {
+        OnPropertyChanged(nameof(ObjectEditSummary));
+        OnPropertyChanged(nameof(SelectedObjectText));
+    }
 
     private void RaiseObjectEditCanExecute()
     {
@@ -132,6 +157,7 @@ public partial class MainViewModel
     private void EnsureObjectListingFresh()
     {
         if (!IsObjectEditMode) return;
+        DropStaleEditStatus(); // before the clear path below: undo empties the page list first
         if (_session is not { } session || SelectedPage is not { } page || !HasDocument)
         {
             _ = RefreshObjectsAsync(); // clears
@@ -140,6 +166,19 @@ public partial class MainViewModel
         if (_objectListTarget is { } target && ReferenceEquals(target.Page, page)
             && ReferenceEquals(target.Bytes, session.GetSource(page.SourceDocumentId))) return;
         _ = RefreshObjectsAsync();
+    }
+
+    /// <summary>An undo or redo changed the bytes of the source this mode last edited: the edit's status text (or the
+    /// not-redaction notice that replaced it) no longer describes the page.</summary>
+    private void DropStaleEditStatus()
+    {
+        if (_ownEditStatus is not { } text || _ownEditBytes is not { } own || _session is not { } session) return;
+        byte[] current;
+        try { current = session.GetSource(_ownEditSource); }
+        catch (KeyNotFoundException) { current = []; } // the source is gone: stale
+        if (ReferenceEquals(current, own)) return;
+        if (StatusMessage == text) StatusMessage = _loc["Status.Ready"];
+        (_ownEditStatus, _ownEditBytes) = (null, null);
     }
 
     /// <summary>
@@ -210,8 +249,15 @@ public partial class MainViewModel
             else if (samePage && previous is not null && (uint)previous.Index < (uint)objects.Count
                      && objects[previous.Index].Fingerprint == previous.Fingerprint)
                 select = objects[previous.Index];
+            else if (_selectionMemo is { } memo && memo.Source == page.SourceDocumentId && memo.Page == page.SourcePageIndex
+                     && (uint)memo.Index < (uint)objects.Count && objects[memo.Index].Fingerprint == memo.Fingerprint)
+                select = objects[memo.Index]; // same index and fingerprint only: a look-alike elsewhere is another object
         }
-        if (listing is not null) _reselectObjectIndex = null;
+        if (listing is not null)
+        {
+            _reselectObjectIndex = null;
+            _selectionMemo = null; // consumed; a selection made now sets it again
+        }
         SelectedObject = select;
         OnPropertyChanged(nameof(ObjectListing));
         OnPropertyChanged(nameof(ObjectEditSummary));
@@ -220,7 +266,11 @@ public partial class MainViewModel
     }
 
     /// <summary>Selection from the page layer (null: none).</summary>
-    public void SelectObject(PdfPageObject? obj) => SelectedObject = obj;
+    public void SelectObject(PdfPageObject? obj)
+    {
+        if (obj is null) _selectionMemo = null; // a deliberate deselection is not restored
+        SelectedObject = obj;
+    }
 
     // ── Panel texts ───────────────────────────────────────────────────────────
 
@@ -417,6 +467,9 @@ public partial class MainViewModel
             if (!ReferenceEquals(_session, session) || !ReferenceEquals(session.GetSource(sourceId), source)) return;
             session.UpdateSource(sourceId, pdf);
             applied = true;
+            _ownEditBytes = pdf;
+            _ownEditSource = sourceId;
+            _ownEditStatus = doneStatus;
             _reselectObjectIndex = result.Object?.Index;
             // A clipped object the user chose to move keeps that choice at its new place (new fingerprint).
             if (result.Object is { } edited && _mayDifferConfirmed.Contains((sourceId, pageIndex, obj.Index, obj.Fingerprint)))
@@ -438,7 +491,7 @@ public partial class MainViewModel
     /// text, which no longer has a deleted run, and covers no image or group.</summary>
     private async Task TellMayRetainAsync()
     {
-        StatusMessage = _loc["ObjectEdit.MayRetain"];
+        StatusMessage = _ownEditStatus = _loc["ObjectEdit.MayRetain"];
         if (ChooseAsync is null || ReferenceEquals(_retainNoticeShownFor, _session)) return;
         _retainNoticeShownFor = _session;
         await ChooseAsync(_loc["ObjectEdit.MayRetain.Long"], [_loc["Dialog.Ok"]]);
