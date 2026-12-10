@@ -49,14 +49,25 @@ public partial class MainViewModel
 
     [ObservableProperty] private PdfPageObject? _selectedObject;
 
-    /// <summary>Object to select once the page is listed again after an edit (its index in the new listing).</summary>
-    private int? _reselectObjectIndex;
+    /// <summary>What to select once the bytes an edit of this mode produced are listed: the edited object as the service
+    /// listed it in those bytes (index and new fingerprint), or nothing (Fingerprint null: a deletion). Final for a listing
+    /// of exactly those bytes; consumed by any listing that completes.</summary>
+    private (int Source, int Page, byte[] Bytes, int? Index, PdfObjectFingerprint? Fingerprint)? _reselectAfterEdit;
 
-    /// <summary>The last object selected in a listing, by source page (not by <see cref="PageItemViewModel"/>: undo and redo
-    /// rebuild the page list, so every page item is replaced) with its index and fingerprint. Survives the listing being cleared;
-    /// consumed when a listing of the same source page completes: the object is kept selected if the object at that index still
-    /// has the fingerprint. Dropped when the user deselects or the mode goes off.</summary>
-    private (int Source, int Page, int Index, PdfObjectFingerprint Fingerprint)? _selectionMemo;
+    /// <summary>The selected object, kept only while its fingerprint is the only one of its kind in the listing it was
+    /// selected in. Survives the listing being cleared (undo and redo rebuild the page list, so it is by source page, not by
+    /// <see cref="PageItemViewModel"/>); replaced or dropped when a listing completes. Dropped when the user deselects, the
+    /// mode goes off, another document or another page is listed, or the source page's bytes change a second time before a
+    /// listing completes.</summary>
+    private SelectionMemo? _selectionMemo;
+
+    /// <summary><see cref="Session"/>: the document it is of (source ids restart in a new session). <see cref="Next"/>: the
+    /// one other version of the page's bytes the memo may be restored in (an undo or redo is one change: two changes could
+    /// swap an object for a look-alike).</summary>
+    private sealed record SelectionMemo(PdfDocumentSession Session, int Source, int Page, byte[] Bytes, int Index, PdfObjectFingerprint Fingerprint)
+    {
+        public byte[]? Next { get; set; }
+    }
 
     /// <summary>The bytes of the last edit this mode applied, its source and its status text: when the source's bytes are no
     /// longer those (an undo or redo), the text is dropped from the status bar.</summary>
@@ -122,6 +133,7 @@ public partial class MainViewModel
             IsListingObjects = false;
             _mayDifferConfirmed.Clear();
             _selectionMemo = null;
+            _reselectAfterEdit = null;
             (_ownEditStatus, _ownEditBytes) = (null, null);
             SetObjectListing(null, null, null);
             if (StatusMessage == _loc["ObjectEdit.Hint"]) StatusMessage = _loc["Status.Ready"];
@@ -132,8 +144,7 @@ public partial class MainViewModel
 
     partial void OnSelectedObjectChanged(PdfPageObject? value)
     {
-        if (value is not null && ObjectListingPage is { } listed)
-            _selectionMemo = (listed.SourceDocumentId, listed.SourcePageIndex, value.Index, value.Fingerprint);
+        if (value is not null) RememberSelection(value);
         OnPropertyChanged(nameof(SelectedObjectText));
         RaiseObjectEditCanExecute();
     }
@@ -198,6 +209,16 @@ public partial class MainViewModel
         }
         var bytes = session.GetSource(page.SourceDocumentId);
         var pageIndex = page.SourcePageIndex;
+        if (_selectionMemo is { } memo)
+        {
+            // Another document or page: its bytes may change unseen while it is shown (Next follows only this page's listings).
+            if (!ReferenceEquals(memo.Session, session) || memo.Source != page.SourceDocumentId || memo.Page != pageIndex) _selectionMemo = null;
+            else if (!ReferenceEquals(bytes, memo.Bytes))
+            {
+                if (memo.Next is null) memo.Next = bytes;
+                else if (!ReferenceEquals(memo.Next, bytes)) _selectionMemo = null; // a second change since it was taken
+            }
+        }
         var cts = _objectListCts = new CancellationTokenSource();
         _objectListTarget = (page, bytes);
         // Outlines of another page or of the bytes before an edit would sit over the wrong content: they go at once.
@@ -234,31 +255,28 @@ public partial class MainViewModel
 
     private void SetObjectListing(PageItemViewModel? page, byte[]? bytes, PdfPageObjects? listing)
     {
-        var previous = SelectedObject;
-        var samePage = ReferenceEquals(page, ObjectListingPage);
         ObjectListing = listing;
         ObjectListingPage = listing is null ? null : page;
         _objectListingBytes = listing is null ? null : bytes;
 
-        // Keep the selection on the object just edited, or on the same object when the page was only listed again.
+        // Keep the selection only on an object that is provably the same: the one object of the listing with the
+        // remembered fingerprint, never one look-alike among several (indices shift when an earlier object comes back).
         PdfPageObject? select = null;
-        if (listing is { Status: PdfObjectEditStatus.Ok } && page is not null)
+        if (listing is { Status: PdfObjectEditStatus.Ok } && page is not null && bytes is not null)
         {
-            var objects = listing.Objects;
-            if (_reselectObjectIndex is { } index && (uint)index < (uint)objects.Count) select = objects[index];
-            else if (samePage && previous is not null && (uint)previous.Index < (uint)objects.Count
-                     && objects[previous.Index].Fingerprint == previous.Fingerprint)
-                select = objects[previous.Index];
-            else if (_selectionMemo is { } memo && memo.Source == page.SourceDocumentId && memo.Page == page.SourcePageIndex
-                     && (uint)memo.Index < (uint)objects.Count && objects[memo.Index].Fingerprint == memo.Fingerprint)
-                select = objects[memo.Index]; // same index and fingerprint only: a look-alike elsewhere is another object
+            if (_reselectAfterEdit is { } own && own.Source == page.SourceDocumentId && own.Page == page.SourcePageIndex
+                && ReferenceEquals(own.Bytes, bytes))
+                select = own.Fingerprint is { } edited ? UniqueMatch(listing, edited, own.Index) : null; // deleted: nothing
+            else if (_selectionMemo is { } memo && ReferenceEquals(memo.Session, _session)
+                     && memo.Source == page.SourceDocumentId && memo.Page == page.SourcePageIndex)
+            {
+                if (ReferenceEquals(bytes, memo.Bytes)) select = UniqueMatch(listing, memo.Fingerprint, memo.Index);
+                else if (ReferenceEquals(bytes, memo.Next)) select = UniqueMatch(listing, memo.Fingerprint, null);
+            }
         }
-        if (listing is not null)
-        {
-            _reselectObjectIndex = null;
-            _selectionMemo = null; // consumed; a selection made now sets it again
-        }
+        if (listing is not null) _reselectAfterEdit = null;
         SelectedObject = select;
+        if (listing is not null) RememberSelection(select); // consumed, and set again for what is selected now (also when equal)
         OnPropertyChanged(nameof(ObjectListing));
         OnPropertyChanged(nameof(ObjectEditSummary));
         OnPropertyChanged(nameof(SelectedObjectText));
@@ -270,6 +288,30 @@ public partial class MainViewModel
     {
         if (obj is null) _selectionMemo = null; // a deliberate deselection is not restored
         SelectedObject = obj;
+    }
+
+    /// <summary>Remembers <paramref name="obj"/> of the listing shown, when it is the only object there with its
+    /// fingerprint (a look-alike could take its place later); otherwise nothing is remembered.</summary>
+    private void RememberSelection(PdfPageObject? obj) =>
+        _selectionMemo = obj is not null && _session is { } session && ObjectListingPage is { } listed && ObjectListing is { } listing
+                         && _objectListingBytes is { } bytes && UniqueMatch(listing, obj.Fingerprint, obj.Index) is not null
+            ? new SelectionMemo(session, listed.SourceDocumentId, listed.SourcePageIndex, bytes, obj.Index, obj.Fingerprint)
+            : null;
+
+    /// <summary>The one object of <paramref name="listing"/> with <paramref name="fingerprint"/> (also at
+    /// <paramref name="index"/>, when given); null when none, several, or the listing is truncated (an object not listed
+    /// may have it too).</summary>
+    private static PdfPageObject? UniqueMatch(PdfPageObjects listing, PdfObjectFingerprint fingerprint, int? index)
+    {
+        if (listing.Status != PdfObjectEditStatus.Ok || listing.Truncated) return null;
+        PdfPageObject? match = null;
+        foreach (var o in listing.Objects)
+        {
+            if (o.Fingerprint != fingerprint) continue;
+            if (match is not null) return null; // a look-alike: neither is provably the one
+            match = o;
+        }
+        return match is not null && (index is null || match.Index == index) ? match : null;
     }
 
     // ── Panel texts ───────────────────────────────────────────────────────────
@@ -470,10 +512,13 @@ public partial class MainViewModel
             _ownEditBytes = pdf;
             _ownEditSource = sourceId;
             _ownEditStatus = doneStatus;
-            _reselectObjectIndex = result.Object?.Index;
+            // The service lists the edited object in the new bytes (same inventory and classification as a listing).
+            _reselectAfterEdit = (sourceId, pageIndex, pdf, result.Object?.Index, result.Object?.Fingerprint);
             // A clipped object the user chose to move keeps that choice at its new place (new fingerprint).
             if (result.Object is { } edited && _mayDifferConfirmed.Contains((sourceId, pageIndex, obj.Index, obj.Fingerprint)))
                 _mayDifferConfirmed.Add((sourceId, pageIndex, edited.Index, edited.Fingerprint));
+            // A deletion shifts the later objects' indices: a choice keyed by index could pass to a look-alike.
+            if (result.Object is null) _mayDifferConfirmed.Clear();
             InvalidatePageCache(sourceId, pageIndex);
             await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnail
             await UpdatePreviewAsync(SelectedPage);
