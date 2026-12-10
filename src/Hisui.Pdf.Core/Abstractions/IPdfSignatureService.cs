@@ -31,8 +31,11 @@ public interface IPdfSignatureService
     /// is shown only for an intact signature over the whole file; otherwise only the signature's own data (certificate,
     /// time-stamp) and integrity. Throws
     /// <see cref="InvalidDataException"/> when <paramref name="signedFile"/> holds signatures the copy no longer has (a
-    /// rebuild that dropped its form).</summary>
-    Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null);
+    /// rebuild that dropped its form). <paramref name="longTermValidation"/> false: the long-term validation material is
+    /// not looked at (<see cref="SignatureInfo.LtvMaterial"/> stays <see cref="LtvMaterial.NotChecked"/>), for a caller
+    /// that reads only the other checks.</summary>
+    Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null,
+        bool longTermValidation = true);
 
     /// <summary>
     /// Count, first signer and overall state of the filled signature fields (the checks of <see cref="VerifyAsync"/>),

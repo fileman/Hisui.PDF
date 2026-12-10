@@ -47,7 +47,7 @@ public partial class MainViewModel
             refusal = await _signatures.CheckSigningAsync(current, certify: false, ct);
             if (refusal is not (null or SigningRefusal.CertificationNotVerifiable)) return;
             notCertifiable = await _signatures.CheckSigningAsync(current, certify: true, ct);
-            existing = await _signatures.VerifyAsync(current, ct);
+            existing = await _signatures.VerifyAsync(current, ct, longTermValidation: false); // integrity only
             if (fieldName is not null) offered = await _signatures.ListEmptySignatureFieldsAsync(current, ct);
         });
         if (refusal is { } refused && refused != SigningRefusal.CertificationNotVerifiable)
@@ -196,6 +196,13 @@ public partial class MainViewModel
             sb.AppendLine("   " + _loc[s.IntegrityOk ? "Sign.IntegrityOk" : "Sign.IntegrityBad"]);
             if (s.IntegrityOk) sb.AppendLine("   " + _loc[s.CoversWholeDocument ? "Sign.Covers" : "Sign.ChangedAfter"]);
             sb.AppendLine("   " + (s.CertificateTrusted ? _loc["Sign.Trusted"] : _loc.Format("Sign.Untrusted", s.Problem ?? "")));
+            sb.AppendLine("   " + _loc[s.LtvMaterial switch
+            {
+                LtvMaterial.Embedded => "Sign.Ltv.Embedded",
+                LtvMaterial.Partial => "Sign.Ltv.Partial",
+                LtvMaterial.None => "Sign.Ltv.None",
+                _ => "Sign.Ltv.NotChecked",
+            }]);
             sb.AppendLine("   " + _loc.Format("Sign.Format", s.SubFilter == "ETSI.CAdES.detached" ? "PAdES" : s.SubFilter));
             sb.AppendLine();
         }

@@ -21,7 +21,7 @@ namespace Hisui.Pdf.Core.Services;
 /// an incremental update written by hand, plus verification of the signatures a document carries.
 /// Signing appends an incremental update, so the signatures already in the file stay valid. A certification (DocMDP)
 /// is written in the same update as its signature; see PdfSignatureService.Certification.cs.
-/// ponytail: no LTV (DSS / revocation data) yet.
+/// Long-term validation: the material a file embeds is reported (PdfSignatureService.Ltv.cs, offline); signing embeds none.
 /// </summary>
 internal sealed partial class PdfSignatureService : IPdfSignatureService
 {
@@ -418,10 +418,11 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
 
     // ── verification ─────────────────────────────────────────────────────────
 
-    public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null)
+    public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null,
+        bool longTermValidation = true)
     {
         ArgumentNullException.ThrowIfNull(pdf);
-        return Task.Run(() => Verify(pdf, signedFile ?? pdf, downloadCertificates: true, ct), ct);
+        return Task.Run(() => Verify(pdf, signedFile ?? pdf, downloadCertificates: true, ct, longTermValidation ? new LtvWork() : null), ct);
     }
 
     public async Task<SignatureSummary?> SummarizeAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null)
@@ -442,13 +443,13 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
 
     /// <summary>The signatures <paramref name="structure"/> lists, each checked against the bytes of
     /// <paramref name="signed"/> (the same array, or the encrypted file <paramref name="structure"/> was decrypted
-    /// from).</summary>
-    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct)
+    /// from). <paramref name="ltv"/> (not null): also report the long-term validation material (<see cref="SetLtvMaterial"/>).</summary>
+    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct, LtvWork? ltv = null)
     {
         List<SignatureInfo> result;
         using (var stream = new MemoryStream(structure, writable: false))
         using (var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import))
-            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct);
+            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct, ltv);
         // "No signatures" must not be said of a file that has some only because its decrypted copy lost them.
         if (result.Count == 0 && !ReferenceEquals(structure, signed) && HasByteRange(signed))
             throw new InvalidDataException("The signatures of the encrypted file could not be read from its decrypted copy.");
@@ -466,8 +467,11 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     /// file), the copy's object positions say nothing about the file's bytes: no dictionary can be tied to its gap
     /// (<see cref="HoldsGap"/>), so integrity is checked on the ranges alone, what the dictionary declares is shown only
     /// for an intact signature over the whole file (see <see cref="Check"/>), and no certification is reported.
+    /// <paramref name="ltv"/> (not null): the long-term validation material is reported too (<see cref="SetLtvMaterial"/>), only
+    /// when the dictionaries are tied to the bytes (not for a decrypted copy).
     /// </summary>
-    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct)
+    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct,
+        LtvWork? ltv = null)
     {
         var result = new List<SignatureInfo>();
         if (catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
@@ -494,6 +498,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
         }
         if (certifying >= 0 && !walk.Exhausted && Certify(signed, result, dictionaries, certifying, certification!.Value.Level, ct) is { } certified)
             result[certifying] = result[certifying] with { Certification = certified.Level, ChangesAfterCertification = certified.Changes };
+        if (ltv is not null && tied) SetLtvMaterial(signed, catalog, result, dictionaries, ltv, ct);
         return result;
     }
 
