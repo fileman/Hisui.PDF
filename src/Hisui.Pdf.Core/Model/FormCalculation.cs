@@ -48,4 +48,17 @@ public sealed record FormCalculationResult(byte[] Pdf)
     public IReadOnlyList<string> Locked { get; init; } = [];
     /// <summary>The calculation order, the operands or the script text were too many: only part of the calculations ran.</summary>
     public bool LimitReached { get; init; }
+    /// <summary>Names a fill asked for that it did not write: no form, or no field of that name in the form's
+    /// /Fields tree (a widget only listed in a page's /Annots). Their value in the document is not the one asked for.</summary>
+    public IReadOnlyList<string> NotFilled { get; init; } = [];
+    /// <summary>An appearance, rich value or XFA data a write dropped is still referred to from
+    /// elsewhere in the document, so the file may still hold the old value (not shown by the field, but readable with a
+    /// PDF tool).</summary>
+    public bool MayRetainRemovedData { get; init; }
 }
+
+/// <summary>A field delete refused because the form's XFA data, which holds the field's
+/// value, is also referred to from elsewhere in the document: deleting the field would not remove its value from the
+/// file. The app tells it in the user's language.</summary>
+public sealed class FieldValueRetainedException()
+    : InvalidOperationException("This form's XFA data is also referred to from elsewhere in the document: deleting the field would not remove its value from the file.");

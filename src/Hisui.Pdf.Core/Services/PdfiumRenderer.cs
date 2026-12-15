@@ -223,28 +223,55 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(password);
         return WithOneOffDocument<byte[]?>(pdf, password,
+            static document => SaveCopy(document),
+            static error => error == PdfiumNative.ErrPassword
+                ? null
+                : throw new InvalidOperationException($"PDFium could not open the document ({PdfiumDocument.DescribeError(error)})."));
+    }
+
+    /// <summary><see cref="SaveWithoutSecurity"/> with no password, and the number of pages PDFium reads in
+    /// <paramref name="pdf"/> (what its thumbnails and renders are indexed by). The count is read first: a
+    /// copy PDFium can't write is null, the count still told.</summary>
+    internal static (byte[]? Copy, int PageCount)? SaveWithPageCount(byte[] pdf)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        return WithOneOffDocument<(byte[]? Copy, int PageCount)?>(pdf, "",
             static document =>
             {
-                using var output = new MemoryStream();
-                var handle = GCHandle.Alloc(output);
+                var count = PdfiumNative.FPDF_GetPageCount(document);
                 try
                 {
-                    unsafe
-                    {
-                        var writer = new PdfiumNative.FileWrite { Version = 1, WriteBlock = &WriteBlock, Output = GCHandle.ToIntPtr(handle) };
-                        if (PdfiumNative.FPDF_SaveAsCopy(document, &writer, new CULong(PdfiumNative.FpdfRemoveSecurity)) == 0)
-                            throw new InvalidOperationException("PDFium could not write the document without its encryption.");
-                    }
+                    return (SaveCopy(document), count);
                 }
-                finally
+                catch (InvalidOperationException)
                 {
-                    handle.Free();
+                    return (null, count);
                 }
-                return output.ToArray();
             },
             static error => error == PdfiumNative.ErrPassword
                 ? null
                 : throw new InvalidOperationException($"PDFium could not open the document ({PdfiumDocument.DescribeError(error)})."));
+    }
+
+    /// <summary>PDFium's full save of <paramref name="document"/>, without its security handler.</summary>
+    private static byte[] SaveCopy(IntPtr document)
+    {
+        using var output = new MemoryStream();
+        var handle = GCHandle.Alloc(output);
+        try
+        {
+            unsafe
+            {
+                var writer = new PdfiumNative.FileWrite { Version = 1, WriteBlock = &WriteBlock, Output = GCHandle.ToIntPtr(handle) };
+                if (PdfiumNative.FPDF_SaveAsCopy(document, &writer, new CULong(PdfiumNative.FpdfRemoveSecurity)) == 0)
+                    throw new InvalidOperationException("PDFium could not write the document without its encryption.");
+            }
+        }
+        finally
+        {
+            handle.Free();
+        }
+        return output.ToArray();
     }
 
     /// <summary><c>FPDF_FILEWRITE.WriteBlock</c>: appends a block to the stream <see cref="PdfiumNative.FileWrite.Output"/>

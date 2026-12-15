@@ -47,14 +47,30 @@ internal sealed partial class PdfFormService : IPdfFormService
         return (await FillAndCalculateAsync(pdf, values, ct)).Pdf;
     }
 
-    /// <summary>Writes <paramref name="values"/> into the named fields; true when any was found.</summary>
-    private static bool FillValues(PdfArray fields, IReadOnlyDictionary<string, string> values)
+    /// <summary>Writes <paramref name="values"/> into the named fields; the names found (a caller tells the
+    /// others as not written). Only a field that holds a value is written: not a parent of named fields (its
+    /// kids hold theirs), a signature (its /V is the signature) or a push button (a form data import
+    /// naming one). A field reached by more than one route is written once (each write goes
+    /// through all its widgets): another of its names counts as filled only when it asked for the same value.</summary>
+    private static HashSet<string> FillValues(PdfDocument doc, PdfArray fields, IReadOnlyDictionary<string, string> values, CancellationToken ct)
     {
-        var changed = false;
+        var filled = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<PdfDictionary, List<PdfDictionary>>? byField = null;
+        var reads = new FieldReads();
+        var written = new Dictionary<PdfDictionary, string>(ReferenceEqualityComparer.Instance);
         foreach (var (name, field) in WalkFields(fields, ""))
         {
             if (!values.TryGetValue(name, out var value)) continue;
-            var widgets = WidgetsOf(field);
+            if (!HoldsAValue(field, reads)) continue;
+            if (written.TryGetValue(field, out var first))
+            {
+                if (first == value) filled.Add(name);
+                continue;
+            }
+            written[field] = value;
+            DetachInheritedValue(field, reads, byField ??= WidgetsByField(doc), ct); // no parent keeps the old value for it
+            // Every widget of the field, those the pages list without its /Kids listing them too.
+            var widgets = AllWidgets(field, byField ??= WidgetsByField(doc));
             switch (InheritedName(field, "/FT"))
             {
                 case "/Btn" when (InheritedInt(field, "/Ff") & RadioFlag) != 0:
@@ -70,22 +86,247 @@ internal sealed partial class PdfFormService : IPdfFormService
                     break;
                 default: // text and choice fields; viewers regenerate the appearance (/NeedAppearances)
                     field.Elements.SetString("/V", value);
+                    DropValueCopies(field, byField); // no old appearance or rich value left to show the old value
                     break;
             }
-            changed = true;
+            filled.Add(name);
         }
-        return changed;
+        return filled;
     }
+
+    /// <summary>After a text or choice field's /V is written, what still showed its old value: each widget's
+    /// appearance (/AP) and the rich value (/RV) of the field and its widgets. Viewers draw the field from /V under
+    /// /NeedAppearances (PDFium does, with or without it); one that does not draws nothing, never
+    /// the old value. A field that also lists widgets with names of their own (/T: fields) is left to those.
+    /// And the selected indices (/I) of a list or combo box, which with /Opt name the old
+    /// choice (viewers may select by them). The widgets are also those a page lists whose
+    /// /Parent is the field without the field listing them in its /Kids (<paramref name="byField"/>), as PDFium finds a
+    /// field's widgets from the pages. And a widget's own /V (PDFium draws the field's; a
+    /// viewer reading the widget's would show the old value). What goes is noted (<see cref="Drop"/>).</summary>
+    private static void DropValueCopies(PdfDictionary field, Dictionary<PdfDictionary, List<PdfDictionary>> byField)
+    {
+        Drop(field, "/RV");
+        Drop(field, "/AP");
+        field.Elements.Remove("/I");
+        foreach (var widget in AllWidgets(field, byField))
+        {
+            Drop(widget, "/AP");
+            Drop(widget, "/RV");
+            widget.Elements.Remove("/I");
+            if (!ReferenceEquals(widget, field)) Drop(widget, "/V");
+        }
+    }
+
+    /// <summary>The widgets of <paramref name="field"/> (<see cref="WidgetsOf"/>) and those the pages list whose
+    /// /Parent is the field without its /Kids listing them (<paramref name="byField"/>), each once.</summary>
+    private static List<PdfDictionary> AllWidgets(PdfDictionary field, Dictionary<PdfDictionary, List<PdfDictionary>> byField)
+    {
+        var all = WidgetsOf(field);
+        if (!byField.TryGetValue(field, out var listed)) return all;
+        var seen = new HashSet<PdfDictionary>(all, ReferenceEqualityComparer.Instance);
+        foreach (var widget in listed)
+            if (seen.Add(widget)) all.Add(widget);
+        return all;
+    }
+
+    /// <summary>The objects a write dropped from a document (an appearance, a rich value, a
+    /// widget's value, the XFA), by document: gone from the saved file only when nothing else refers to them
+    /// (<see cref="MayRetainDropped"/>).</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfDocument, List<PdfObject>> Dropped = new();
+
+    /// <summary>Removes <paramref name="key"/> from <paramref name="dictionary"/>, noting what it held when that is an
+    /// object (a direct string or number goes with the key).</summary>
+    private static void Drop(PdfDictionary dictionary, string key)
+    {
+        if (Resolve(dictionary.Elements[key]) is PdfObject dropped && dictionary.Owner is { } doc)
+            Dropped.GetOrCreateValue(doc).Add(dropped);
+        dictionary.Elements.Remove(key);
+    }
+
+    /// <summary>Whether something a write dropped from <paramref name="doc"/> is still
+    /// referred to from elsewhere (or may be: the document is too large to tell), so the saved file may still hold it
+    /// (<see cref="PdfObjectEditService.StillReferenced"/>, as for a deleted object).</summary>
+    private static bool MayRetainDropped(PdfDocument doc, CancellationToken ct) =>
+        Dropped.TryGetValue(doc, out var dropped) && dropped.Count > 0 && PdfObjectEditService.StillReferenced(doc, dropped, ct);
+
+    /// <summary>Every widget the pages list (/Annots), by the field it belongs to
+    /// (<see cref="Terminal"/>: its /Parent chain, whether or not that field lists it in /Kids).</summary>
+    private static Dictionary<PdfDictionary, List<PdfDictionary>> WidgetsByField(PdfDocument doc)
+    {
+        var result = new Dictionary<PdfDictionary, List<PdfDictionary>>(ReferenceEqualityComparer.Instance);
+        foreach (var page in doc.Pages)
+        {
+            if (Resolve(page.Elements["/Annots"]) is not PdfArray annots) continue;
+            foreach (var item in annots.Elements)
+            {
+                if (Resolve(item) is not PdfDictionary w || NameEntry(w, "/Subtype") != "/Widget") continue;
+                var field = Terminal(w);
+                if (!result.TryGetValue(field, out var widgets)) result[field] = widgets = [];
+                widgets.Add(w);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>A parent of <paramref name="field"/> with a /V of its own holds the value
+    /// every field under it without one shows (the field's old value too, when it had none). Before the field's value is
+    /// written or reset, that /V is given to each other field under the parent that took it from there (it shows the same
+    /// value as before) and removed from the parent, so no parent keeps the old value.
+    /// One walk for all those parents, each dictionary and /Kids array once (it walked every
+    /// parent's /Kids again, by every route, reading each field's type and nearest /V up its whole /Parent chain: 200
+    /// parents over a tree of 100 000 routes was billions of steps). Which parent a field took its value from is read
+    /// before anything changes, once per dictionary (<see cref="FieldReads.Owner"/>); the pass's steps are capped
+    /// (<see cref="FieldReads.MaxDetachWork"/>: past it a field under the parents is not given the value, which still
+    /// goes from every parent) and <paramref name="ct"/> is checked.
+    /// The fields given a parent's value share one object for it (a direct array or
+    /// dictionary was copied whole for each: a 500 000-string array given to 50 000 fields filled the memory)
+    /// (<see cref="SharedValue"/>).: the widgets of a parent, and of a field above others that showed
+    /// a parent's value (its unnamed kids, and those the pages list with it as /Parent: <paramref name="byField"/>), drew
+    /// that value: their appearances, rich values and selected indices go too (not a button's or a signature's).</summary>
+    private static void DetachInheritedValue(PdfDictionary field, FieldReads reads,
+        Dictionary<PdfDictionary, List<PdfDictionary>> byField, CancellationToken ct)
+    {
+        var parents = PdfTreeWalk.SelfAndAncestors(field).Skip(1).Where(d => d.Elements.ContainsKey("/V")).ToList(); // nearest first
+        if (parents.Count == 0) return;
+        reads.ForgetValueOwners(); // values written or handed on since the last time
+        var values = new Dictionary<PdfDictionary, PdfItem>(ReferenceEqualityComparer.Instance);
+        foreach (var parent in parents) values[parent] = parent.Elements["/V"]!; // present: ContainsKey
+        var given = new List<(PdfDictionary Field, PdfItem Value)>();
+        var showing = new HashSet<PdfDictionary>(parents, ReferenceEqualityComparer.Instance); // their widgets drew a parent's value
+        var unnamed = new List<PdfDictionary>(); // widgets (no /T) listed in the /Kids of one of those
+        var seen = PdfTreeWalk.NewVisited();
+        var arrays = new Dictionary<PdfArray, bool>(ReferenceEqualityComparer.Instance); // each /Kids array: whether its widgets drew the value
+        var pending = new Stack<PdfArray>();
+        void Walk(PdfArray kids, bool shows)
+        {
+            if (!arrays.TryGetValue(kids, out var walked) || (shows && !walked)) // walked again (once) when it turns out to show
+            {
+                arrays[kids] = shows;
+                pending.Push(kids);
+            }
+        }
+        foreach (var parent in parents)
+            if (Resolve(parent.Elements["/Kids"]) is PdfArray kids) Walk(kids, shows: true);
+        var steps = 0;
+        while (pending.Count > 0 && !reads.DetachExhausted)
+        {
+            var kids = pending.Pop();
+            var shows = arrays[kids];
+            for (var i = 0; i < kids.Elements.Count; i++)
+            {
+                if ((++steps & 0x3FF) == 0) ct.ThrowIfCancellationRequested();
+                if (!reads.DetachStep()) break;
+                if (Resolve(kids.Elements[i]) is not PdfDictionary other) continue;
+                if (PartialName(other).Length == 0)
+                {
+                    if (shows && NameEntry(other, "/Subtype") == "/Widget") unnamed.Add(other);
+                    continue;
+                }
+                if (!seen.Add(other)) continue;
+                if (!ReferenceEquals(other, field) && reads.Owner(other, "/V", charged: true) is { } owner && !ReferenceEquals(owner, other) &&
+                    values.TryGetValue(owner, out var value))
+                {
+                    if (reads.HoldsAValue(other)) given.Add((other, value));
+                    else showing.Add(other); // a field above others, shown with the parent's value
+                }
+                if (Resolve(other.Elements["/Kids"]) is PdfArray more) Walk(more, showing.Contains(other));
+            }
+        }
+        var shared = new Dictionary<PdfItem, PdfItem>(ReferenceEqualityComparer.Instance);
+        for (var g = 0; g < given.Count; g++)
+        {
+            if ((g & 0x3FF) == 0) ct.ThrowIfCancellationRequested();
+            var (other, value) = given[g];
+            if (!shared.TryGetValue(value, out var item)) shared[value] = item = SharedValue(value, field.Owner);
+            other.Elements["/V"] = item;
+        }
+        foreach (var parent in parents) parent.Elements.Remove("/V");
+        // What drew the value removed from the parents, as DropValueCopies does for a field
+        // written (a button's appearances are its states; a signature's is the signature).
+        foreach (var shower in showing)
+        {
+            if (reads.FieldType(shower) is "/Btn" or "/Sig") continue;
+            Drop(shower, "/RV");
+            Drop(shower, "/AP");
+            shower.Elements.Remove("/I");
+            if (byField.TryGetValue(shower, out var listed))
+                foreach (var widget in listed)
+                    if (!ReferenceEquals(widget, shower)) DropWidgetCopies(widget);
+        }
+        foreach (var widget in unnamed)
+            if (reads.FieldType(widget) is not ("/Btn" or "/Sig")) DropWidgetCopies(widget);
+    }
+
+    /// <summary>A widget's appearance, rich value, selected indices and own /V, noted
+    /// (<see cref="Drop"/>).</summary>
+    private static void DropWidgetCopies(PdfDictionary widget)
+    {
+        Drop(widget, "/AP");
+        Drop(widget, "/RV");
+        widget.Elements.Remove("/I");
+        Drop(widget, "/V");
+    }
+
+    /// <summary><paramref name="value"/> (a parent's /V) as the fields it is given to hold
+    /// it: a reference as it is; a direct array or dictionary as one new indirect object of <paramref name="doc"/>, a
+    /// copy made once for all of them; a string, name or number copied (its text is shared, not copied).</summary>
+    private static PdfItem SharedValue(PdfItem value, PdfDocument? doc)
+    {
+        if (value is PdfReference) return value;
+        if (value is not PdfObject obj || doc is null) return value.Clone();
+        var copy = (PdfObject)obj.Clone();
+        doc.Internals.AddObject(copy);
+        return copy.Reference!;
+    }
+
+    /// <summary>Whether <paramref name="field"/> holds a value of its own (<see cref="FieldReads.HoldsAValue"/>).</summary>
+    private static bool HoldsAValue(PdfDictionary field, FieldReads reads) => reads.HoldsAValue(field);
+
+    /// <summary>An XFA form (/AcroForm /XFA) keeps its own copy of every value (the datasets packet), which
+    /// XFA viewers show instead of /V: once a value is written, the XFA is dropped (and the catalog's /NeedsRendering), so
+    /// the form is the AcroForm the app edits and shows, and no old value stays in the file.</summary>
+    private static void DropXfa(PdfDocument doc, PdfDictionary acro)
+    {
+        Drop(acro, "/XFA"); // noted
+        doc.Internals.Catalog.Elements.Remove("/NeedsRendering");
+    }
+
+    /// <summary>Whether <paramref name="widget"/> (a text or choice field's) holds its value elsewhere than /V,
+    /// which can show another value: an appearance, a rich value, or the document's XFA data. Or selected
+    /// indices (/I), a parent's /V (#7), or a /V that is not a string (a text stream, #3: written back
+    /// as one). Or a /V of the widget's own, beside its field's. The XFA data only when it may hold a value of this field (<see cref="FieldReads.XfaHolds"/>: a
+    /// blank field of a hybrid form was written, dropping all of the XFA, merely for being left), and an appearance only
+    /// when it may show one (<see cref="FieldReads.AppearanceShows"/>: an empty one, as forms are made, shows none).
+    /// A blank list box's appearance drawing only its options shows none.</summary>
+    private static bool HoldsValueCopies(PdfDictionary widget, PdfDictionary field, bool xfa, FieldReads reads) =>
+        (xfa && reads.XfaHolds(widget.Owner, field)) || reads.AppearanceShows(widget, BlankListOptions(widget, field)) ||
+        widget.Elements.ContainsKey("/RV") || field.Elements.ContainsKey("/RV") ||
+        widget.Elements.ContainsKey("/I") || field.Elements.ContainsKey("/I") ||
+        (!ReferenceEquals(widget, field) && widget.Elements.ContainsKey("/V")) ||
+        PdfTreeWalk.SelfAndAncestors(field).Skip(1).Any(d => d.Elements.ContainsKey("/V")) ||
+        Resolve(field.Elements["/V"]) is PdfDictionary;
+
+    /// <summary>The options (/Opt) of <paramref name="field"/> when it is a list box with no
+    /// value and nothing selected (no /I, no /V of its own or of <paramref name="widget"/>, an empty /V), whose appearance
+    /// draws its options as viewers draw a list box: that text is no copy of a value. Null for any other field.</summary>
+    private static PdfArray? BlankListOptions(PdfDictionary widget, PdfDictionary field) =>
+        InheritedName(field, "/FT") == "/Ch" && (InheritedInt(field, "/Ff") & ComboFlag) == 0 &&
+        !widget.Elements.ContainsKey("/I") && !field.Elements.ContainsKey("/I") &&
+        (ReferenceEquals(widget, field) || !widget.Elements.ContainsKey("/V")) &&
+        Inherited(field, "/V") is null or PdfString { Value.Length: 0 } or PdfArray { Elements.Count: 0 } &&
+        Inherited(widget, "/Opt") is PdfArray opt
+            ? opt
+            : null;
 
     public Task<IReadOnlyList<PdfFormWidget>> ReadWidgetsAsync(byte[] pdf, int pageIndex, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run<IReadOnlyList<PdfFormWidget>>(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
+            using var stream = new MemoryStream(UnreliableRead.ForListing(pdf, ct), writable: false); // as edits read it
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             if ((uint)pageIndex >= (uint)doc.PageCount) return [];
-            return PageWidgets(doc.Pages[pageIndex], pageIndex, new CalcReader(doc));
+            return PageWidgets(doc.Pages[pageIndex], pageIndex, new CalcReader(doc), ct);
         }, ct);
     }
 
@@ -94,28 +335,30 @@ internal sealed partial class PdfFormService : IPdfFormService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run<IReadOnlyList<IReadOnlyList<PdfFormWidget>>>(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
+            using var stream = new MemoryStream(UnreliableRead.ForListing(pdf, ct), writable: false); // as edits read it
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             var result = new IReadOnlyList<PdfFormWidget>[doc.PageCount];
             var calc = new CalcReader(doc); // one per read: scripts shared by many fields are parsed once
             for (var p = 0; p < result.Length; p++)
             {
                 ct.ThrowIfCancellationRequested();
-                result[p] = PageWidgets(doc.Pages[p], p, calc);
+                result[p] = PageWidgets(doc.Pages[p], p, calc, ct);
             }
             return result;
         }, ct);
     }
 
-    private static IReadOnlyList<PdfFormWidget> PageWidgets(PdfPage page, int pageIndex, CalcReader calc)
+    private static IReadOnlyList<PdfFormWidget> PageWidgets(PdfPage page, int pageIndex, CalcReader calc, CancellationToken ct)
     {
         {
             var annots = page.Elements.GetArray("/Annots");
             if (annots is null) return [];
 
             var result = new List<PdfFormWidget>();
+            var xfa = Resolve(page.Owner.Internals.Catalog.Elements["/AcroForm"]) is PdfDictionary acroForm && acroForm.Elements.ContainsKey("/XFA");
             for (var i = 0; i < annots.Elements.Count; i++)
             {
+                if ((i & 0xFF) == 0) ct.ThrowIfCancellationRequested();
                 if (Resolve(annots.Elements[i]) is not PdfDictionary w || NameEntry(w, "/Subtype") != "/Widget") continue;
                 var ff = InheritedInt(w, "/Ff");
                 var type = InheritedName(w, "/FT") switch
@@ -131,18 +374,18 @@ internal sealed partial class PdfFormService : IPdfFormService
                 if (type == PdfFormFieldType.Unknown) continue;
 
                 var field = Terminal(w);
-                var v = Inherited(w, "/V");
+                var v = Inherited(field, "/V"); // the field's, as PDFium draws it, not a widget's own
                 var (format, decimals, pattern) = ParseFormat(calc.FormatScript(w));
                 string? value = type switch
                 {
                     PdfFormFieldType.CheckBox => (NameEntry(w, "/AS") is { Length: > 0 } a && a != "/Off") ? "true" : "false",
                     PdfFormFieldType.RadioButton => v is PdfName n && n.Value != "/Off" ? n.Value[1..] : null,
                     PdfFormFieldType.Signature => v is null ? null : "signed", // /V is the signature dictionary
-                    _ => v switch
+                    // An indirect string or a text stream is listed as PDFium draws it. A stream read once for the whole listing, every read charged to one budget.
+                    _ => calc.Values.TextValue(v) ?? v switch
                     {
-                        PdfString str => str.Value,
                         PdfName n => n.Value[1..],
-                        PdfArray arr when arr.Elements.Count > 0 => (Resolve(arr.Elements[0]) as PdfString)?.Value,
+                        PdfArray arr when arr.Elements.Count > 0 => calc.Values.TextValue(Resolve(arr.Elements[0])),
                         _ => null,
                     },
                 };
@@ -167,6 +410,8 @@ internal sealed partial class PdfFormService : IPdfFormService
                     Decimals = decimals,
                     DatePattern = pattern,
                     Calculation = type == PdfFormFieldType.Text ? calc.Read(field).Kind : FieldCalculationKind.None,
+                    HoldsValueCopies = type is PdfFormFieldType.Text or PdfFormFieldType.ComboBox or PdfFormFieldType.ListBox &&
+                                       HoldsValueCopies(w, field, xfa, calc.Values),
                 });
             }
             return result;
@@ -195,8 +440,7 @@ internal sealed partial class PdfFormService : IPdfFormService
 
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
 
             // Existing /AcroForm (or a new one) and the field names already taken.
             var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
@@ -461,7 +705,7 @@ internal sealed partial class PdfFormService : IPdfFormService
     /// <summary>Longest fully qualified field name walked; real ones are a few dozen characters.</summary>
     internal const int MaxFullNameLength = FormCalculationScript.MaxNameLength;
 
-    private static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
+    internal static IEnumerable<(string Name, PdfDictionary Field)> WalkFields(PdfArray fields, string prefix, PdfTreeWalk.RouteWalk walk)
     {
         for (var i = 0; i < fields.Elements.Count; i++)
         {
@@ -508,7 +752,7 @@ internal sealed partial class PdfFormService : IPdfFormService
     private static PdfDictionary? Parent(PdfDictionary d) => Resolve(d.Elements["/Parent"]) as PdfDictionary;
 
     /// <summary>A field's own name part (/T); empty when missing or not a string (GetString would throw on a wrong type).</summary>
-    private static string PartialName(PdfDictionary d) => Resolve(d.Elements["/T"]) switch
+    internal static string PartialName(PdfDictionary d) => Resolve(d.Elements["/T"]) switch
     {
         PdfString t => t.Value,
         PdfStringObject t => t.Value, // an indirect string

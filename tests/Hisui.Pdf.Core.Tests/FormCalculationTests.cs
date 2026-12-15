@@ -568,7 +568,7 @@ public class FormCalculationTests
         Assert.Equal("0", (await ValuesAsync(result.Pdf))["total"]); // /V 12 is not text: an empty operand
     }
 
-    // ── round 2: open, edits, copies ─────────────────────────────────────────
+    // ── open, edits, copies ─────────────────────────────────────────
 
     [Fact]
     public async Task OpenAndSaveAs_WithoutEdits_ReturnsTheOriginalBytes()
@@ -757,7 +757,7 @@ public class FormCalculationTests
         Assert.DoesNotContain("/HisuiCalcOrder", Encoding.Latin1.GetString(built));
     }
 
-    // ── round 2: document scripts and signatures (fail-closed) ───────────────
+    // ── document scripts and signatures (fail-closed) ───────────────
 
     /// <summary>a (4) and total = SUM(a) in /CO, with extra catalog and AcroForm entries and extra objects.</summary>
     private static byte[] SimpleForm(string catalogExtra = "", string acroExtra = "", string totalExtra = "", (int Id, string Body)[]? packed = null,
@@ -1052,7 +1052,7 @@ public class FormCalculationTests
         Assert.Equal(["total"], result.Locked);
     }
 
-    // ── round 2: bounded hostile input ───────────────────────────────────────
+    // ── bounded hostile input ───────────────────────────────────────
 
     [Fact(Timeout = 60_000)]
     public async Task SharedSignatureReferences_AreReadOnce()
@@ -1118,7 +1118,7 @@ public class FormCalculationTests
         Assert.Equal("4", total);
     }
 
-    // ── round 3: script budget, renames, reports ─────────────────────────────
+    // ── script budget, renames, reports ─────────────────────────────
 
     /// <summary>A Flate stream of a few hundred bytes that inflates to <paramref name="size"/> bytes: <paramref name="text"/>
     /// followed by spaces.</summary>
@@ -1289,11 +1289,11 @@ public class FormCalculationTests
         Assert.Equal(["other"], removed.Unresolved);
     }
 
-    // ── round 4: compressed input, ambiguous names, appearances ──────────────
+    // ── compressed input, ambiguous names, appearances ──────────────
 
     /// <summary>A zlib stream of <paramref name="blocks"/> empty stored blocks and a final one: about 5 bytes per block,
     /// inflating to nothing.</summary>
-    private static byte[] EmptyDeflateBlocks(int blocks)
+    internal static byte[] EmptyDeflateBlocks(int blocks)
     {
         var data = new byte[2 + 5 * (blocks + 1) + 4];
         (data[0], data[1]) = (0x78, 0x01);

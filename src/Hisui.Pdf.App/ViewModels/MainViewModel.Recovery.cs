@@ -159,7 +159,11 @@ public partial class MainViewModel
         var cts = _recoveryCts = new CancellationTokenSource();
         try
         {
-            var bytes = await _pageService.BuildFromSessionAsync(copy, cts.Token);
+            // A page kept whole with content of a deleted page: the copy holds it as a save would, and a restore must
+            // say so on its outputs as the save would have.
+            var leftOut = new LeftOutContentReport();
+            var bytes = await _pageService.BuildFromSessionAsync(copy, cts.Token, leftOut);
+            info = info with { MayHoldLeftOutContent = leftOut.MayHoldLeftOutContent };
             // Closed, saved or replaced meanwhile (those cancel), copies turned off, or encrypted content merged in.
             if (cts.IsCancellationRequested || !RecoveryEnabled || _openedFromEncrypted) return;
             if (bytes.Length > MaxRecoveryBytes)
@@ -261,6 +265,8 @@ public partial class MainViewModel
                 _restoredFrom = original;
                 _originalStamp = entry.Info.OriginalStamp; // carried as it is: never the copy's time
                 _recoveredTitle = entry.Info.Title;
+                // The copy may hold content of pages deleted before it was made: every output of it says so.
+                if (entry.Info.MayHoldLeftOutContent) _session!.NoteMayHoldContentOfPagesLeftOut(_firstSourceId);
                 Title = $"Hisui PDF — {_loc.Format("Recovery.TitleSuffix", DocumentName)}";
                 if (RecoveryEnabled)
                 {

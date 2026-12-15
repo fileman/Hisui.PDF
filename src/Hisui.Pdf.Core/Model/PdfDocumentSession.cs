@@ -140,19 +140,22 @@ public sealed class PdfDocumentSession
     /// one undo step; returns the copies' indices. <paramref name="copies"/> holds those pages, in that order, as a
     /// document of their own (<see cref="Abstractions.IPdfPageService.BuildPagesAsync"/>: rotation applied, uncropped);
     /// it becomes a new source, so each copy is an independent page (edits to one don't show on the other). A copy
-    /// takes its original's crop.
+    /// takes its original's crop, or the one given in <paramref name="crops"/> (in document order, in the copy's own
+    /// coordinates: a copy made an image of its page has other boxes than its original).
     /// </summary>
-    public IReadOnlyList<int> Duplicate(IReadOnlyList<int> indices, byte[] copies, int copiesPageCount)
+    public IReadOnlyList<int> Duplicate(IReadOnlyList<int> indices, byte[] copies, int copiesPageCount, IReadOnlyList<PageBox?>? crops = null)
     {
         ArgumentNullException.ThrowIfNull(copies);
         var sorted = PageOrder.Validate(_pages.Count, indices);
         if (sorted.Count == 0) return [];
         if (copiesPageCount != sorted.Count)
             throw new ArgumentException($"{sorted.Count} pages to copy, {copiesPageCount} in the copy.", nameof(copiesPageCount));
+        if (crops is not null && crops.Count != sorted.Count)
+            throw new ArgumentException($"{sorted.Count} pages to copy, {crops.Count} crops.", nameof(crops));
 
         Snapshot();
         Touch();
-        var crops = sorted.Select(i => _pages[i].Crop).ToList();
+        crops ??= sorted.Select(i => _pages[i].Crop).ToList();
         var id = Register(copies, copiesPageCount);
         var at = sorted[^1] + 1;
         _labels = PageLabelRanges.AfterInsert(_labels, at, sorted.Count, _pages.Count);
@@ -238,7 +241,42 @@ public sealed class PdfDocumentSession
         var id = _nextSourceId++;
         _sources[id] = pdfBytes;
         _sourcePageCounts[id] = pageCount;
+        if (_copiesCarrying.TryGetValue(pdfBytes, out var carried)) _carried[id] = carried;
         return id;
+    }
+
+    // Sources made from this session's pages (BuildPagesAsync: a copy) that may hold content of other pages of it: the
+    // copied pages had to be kept whole with something they share with those, which could not be checked. By source id,
+    // the (source, page) whose content they may hold; noted on the copy's bytes, taken when they are registered.
+    private readonly Dictionary<int, IReadOnlySet<(int Source, int Page)>> _carried = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], IReadOnlySet<(int Source, int Page)>> _copiesCarrying = new();
+
+    /// <summary>Notes that <paramref name="copy"/>, pages of this session made into a document of their own, may hold
+    /// content of the pages <paramref name="pages"/> (source id, source page) too. Any thread.</summary>
+    internal void NoteCopyMayHold(byte[] copy, IReadOnlySet<(int Source, int Page)> pages) => _copiesCarrying.AddOrUpdate(copy, pages);
+
+    /// <summary>The (source id, source page) whose content source <paramref name="sourceDocumentId"/> may hold besides
+    /// its own pages: none unless it is a copy noted with <see cref="NoteCopyMayHold"/>.</summary>
+    internal IReadOnlySet<(int Source, int Page)> MayHoldContentOf(int sourceDocumentId) =>
+        _carried.TryGetValue(sourceDocumentId, out var pages) ? pages : NoPages;
+
+    private static readonly IReadOnlySet<(int Source, int Page)> NoPages = new HashSet<(int Source, int Page)>();
+
+    /// <summary>A page of no source of this session: what a source noted with <see cref="NoteMayHoldContentOfPagesLeftOut"/>
+    /// may hold content of.</summary>
+    private static readonly (int Source, int Page) PageNotInTheSession = (-1, -1);
+
+    /// <summary>
+    /// Notes that source <paramref name="sourceDocumentId"/> may hold content of pages that are not in this session: a
+    /// recovery copy written after pages were left out of the document while a kept page carried something of theirs
+    /// (<see cref="LeftOutContentReport"/>). Every output later built from it with a report says so, as the output the
+    /// copy was made from would have. No undo step; kept by <see cref="CopyCurrent"/>.
+    /// </summary>
+    public void NoteMayHoldContentOfPagesLeftOut(int sourceDocumentId)
+    {
+        if (!_sources.ContainsKey(sourceDocumentId))
+            throw new KeyNotFoundException($"Source {sourceDocumentId} not found.");
+        _carried[sourceDocumentId] = new HashSet<(int Source, int Page)>(MayHoldContentOf(sourceDocumentId)) { PageNotInTheSession };
     }
 
     // A source page appears at most once in the document (a duplicate is a page of its own source, see Duplicate).
@@ -281,6 +319,7 @@ public sealed class PdfDocumentSession
         var copy = new PdfDocumentSession(_maxUndoSteps, _maxHistoryBytes);
         foreach (var (id, bytes) in _sources) copy._sources[id] = bytes;
         foreach (var (id, count) in _sourcePageCounts) copy._sourcePageCounts[id] = count;
+        foreach (var (id, carried) in _carried) copy._carried[id] = carried;
         copy._pages.AddRange(Clone(_pages));
         copy._labels = _labels; // immutable lists: shared
         copy._initialLabels = _initialLabels;
@@ -293,6 +332,9 @@ public sealed class PdfDocumentSession
 
     /// <summary>Bytes of a source document previously registered with <see cref="AddSource"/>.</summary>
     public byte[] GetSource(int sourceDocumentId) => _sources[sourceDocumentId];
+
+    /// <summary>The page count a source was registered with (<see cref="AddSource"/>): the pages the user was shown.</summary>
+    public int SourcePageCount(int sourceDocumentId) => _sourcePageCounts[sourceDocumentId];
 
     /// <summary>
     /// Replaces the bytes of an existing source (e.g. after burn-in annotation or text edit) and

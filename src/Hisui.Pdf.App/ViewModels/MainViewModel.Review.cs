@@ -55,27 +55,55 @@ public partial class MainViewModel
 
         // Preview on the document as shown, then redact each source (whose own coordinates the redaction needs).
         var preview = new List<TextSearchResult>();
-        await RunBusyAsync(_loc["Redact.Searching"], async ct =>
-        {
-            var current = await _pageService.BuildUncroppedAsync(_session, ct); // uncropped, as the preview shows it
-            foreach (var p in patterns) preview.AddRange(await _textExtractor.SearchPatternAsync(current, p, ct));
-        });
+        // A preview that was refused (a page tree read apart), failed or was cancelled found nothing: the status
+        // bar keeps saying why, never "no matches".
+        if (!await RunBusyAsync(_loc["Redact.Searching"], async ct =>
+            {
+                var current = await _pageService.BuildUncroppedAsync(_session, ct); // uncropped, as the preview shows it
+                foreach (var p in patterns) preview.AddRange(await _textExtractor.SearchPatternAsync(current, p, ct));
+            })) return;
         if (preview.Count == 0) { StatusMessage = _loc["Redact.NoneFound"]; return; }
         ShowMarks(preview.OrderBy(r => r.PageIndex).ToList(), _loc.Format("Redact.Found", preview.Count));
         if (ChooseAsync is null || await ChooseAsync(
                 _loc.Format("Redact.Confirm", preview.Count, preview.Select(r => r.PageIndex).Distinct().Count()),
                 [_loc["Dialog.Cancel"], _loc["Redact.Apply"]]) != 1) return;
 
-        await EditAllSourcesAsync(_loc["Redact.Applying"], async (_, src, ct) =>
+        // The matches redacted are the ones each source's own search finds, which can differ
+        // from the preview's (a source read apart). Counted as the preview counts them: once per page shown.
+        var shown = _session.Pages.GroupBy(p => (p.SourceDocumentId, p.SourcePageIndex)).ToDictionary(g => g.Key, g => g.Count());
+        var redacted = 0;
+        int? left = null; // matches of the patterns still in the document after the redaction; null: not searched
+        var kept = await EditAllSourcesAsync(_loc["Redact.Applying"], async (id, src, ct) =>
         {
             var regions = new List<(int, PdfRect)>();
             foreach (var p in patterns)
                 foreach (var hit in await _textExtractor.SearchPatternAsync(src, p, ct))
+                {
                     regions.AddRange(hit.Boxes.Select(b => (hit.PageIndex, Inflate(b))));
+                    if (hit.Boxes.Count > 0) redacted += shown.GetValueOrDefault((id, hit.PageIndex));
+                }
             return regions.Count == 0 ? src : await _redaction.RedactAsync(src, regions, 300, ct);
+        }, after: async ct =>
+        {
+            // The counts can agree while a match shown is still there (another one redacted in
+            // its place): the document as now shown is searched again as the preview was, in the same busy operation.
+            var current = await _pageService.BuildUncroppedAsync(_session, ct);
+            var found = 0;
+            foreach (var p in patterns) found += (await _textExtractor.SearchPatternAsync(current, p, ct)).Count;
+            left = found;
         });
         InvalidateSearch();
-        StatusMessage = _loc.Format("Redact.Done", preview.Count);
+        // Refused, failed, cancelled or overtaken: nothing was redacted, and the status bar keeps saying why
+        // (as Search.cs ReplaceAllAsync). Only a redaction kept in the document is told done.
+        // Not searched again (cancelled or failed after the redaction was kept): the status bar says why, never
+        // "done".
+        if (!kept || left is not { } remaining) return;
+        // Told as many as were redacted; none, or fewer than the preview showed, said plainly. Done only
+        // when no match is left.
+        var gone = Math.Min(redacted, preview.Count - Math.Min(remaining, preview.Count));
+        StatusMessage = remaining == 0 ? _loc.Format("Redact.Done", preview.Count)
+            : gone <= 0 ? _loc["Redact.NothingRedacted"]
+            : _loc.Format("Redact.Partial", gone, preview.Count);
 
         static PdfRect Inflate(PdfRect r) => new(Math.Max(0, r.Left - 0.002), Math.Max(0, r.Top - 0.002), Math.Min(1, r.Right + 0.002), Math.Min(1, r.Bottom + 0.002));
     }

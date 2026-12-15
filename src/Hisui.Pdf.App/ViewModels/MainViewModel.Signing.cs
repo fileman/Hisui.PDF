@@ -27,7 +27,7 @@ public partial class MainViewModel
     private async Task SignCoreAsync(PdfRect? area, bool chooseField = false, string? fieldName = null)
     {
         if (_session is null || SelectedPage is null || PromptSignatureAsync is null) return;
-        await FlushFieldEditAsync();
+        if (!await FlushFieldEditAsync()) return; // a value typed not written: not signed over, the refusal stays shown
         var pageIndex = Pages.IndexOf(SelectedPage);
         // The signature is appended to the file as opened, so the signatures already in it stay valid; edits made
         // since opening need the document rebuilt first, which invalidates them (warned below).

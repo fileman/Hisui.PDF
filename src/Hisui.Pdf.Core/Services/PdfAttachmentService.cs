@@ -14,7 +14,7 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run<IReadOnlyList<PdfAttachment>>(() =>
         {
-            using var doc = Open(pdf, PdfDocumentOpenMode.Import);
+            using var doc = OpenImport(pdf);
             var entries = EmbeddedFileTree.Entries(doc, ct);
             var result = new List<PdfAttachment>(entries.Count);
             for (var i = 0; i < entries.Count; i++)
@@ -41,7 +41,7 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
         var name = AttachmentNames.SafeFileName(fileName);
         return Task.Run(() =>
         {
-            using var doc = Open(pdf, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             var entries = EmbeddedFileTree.Entries(doc, ct);
             var key = EmbeddedFileTree.UniqueKey(name, new HashSet<string>(entries.Select(e => e.Key), StringComparer.Ordinal));
 
@@ -87,7 +87,7 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
         ArgumentNullException.ThrowIfNull(attachment);
         return Task.Run(() =>
         {
-            using var doc = Open(pdf, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             var entries = EmbeddedFileTree.Entries(doc, ct);
             var target = Find(entries, attachment);
             EmbeddedFileTree.Write(doc, entries.Where(e => !ReferenceEquals(e, target)).Select(e => (e.KeyItem, e.Key, e.Value)));
@@ -110,7 +110,7 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
         ArgumentNullException.ThrowIfNull(destination);
         return Task.Run(() =>
         {
-            using var doc = Open(pdf, PdfDocumentOpenMode.Import);
+            using var doc = OpenImport(pdf);
             var target = Find(EmbeddedFileTree.Entries(doc, ct), attachment);
             var name = attachment.DisplayName; // messages reach the status line: never the raw name
             var file = EmbeddedFileTree.FileStream(target.Spec)
@@ -139,8 +139,10 @@ internal sealed class PdfAttachmentService : IPdfAttachmentService
             ? entries[attachment.Index]
             : throw new InvalidOperationException($"\"{attachment.DisplayName}\" is no longer in the document.");
 
-    private static PdfDocument Open(byte[] pdf, PdfDocumentOpenMode mode) =>
-        PdfReader.Open(new MemoryStream(pdf, writable: false), mode);
+    /// <summary>A read-only open (no mode passed in, so no caller can make it a Modify open, which flattens the
+    /// page tree as PDFsharp reads it; edits open through <see cref="UnreliableRead.OpenForEdit(byte[], CancellationToken)"/>).</summary>
+    private static PdfDocument OpenImport(byte[] pdf) =>
+        PdfReader.Open(new MemoryStream(pdf, writable: false), PdfDocumentOpenMode.Import);
 
     private static byte[] Save(PdfDocument doc)
     {

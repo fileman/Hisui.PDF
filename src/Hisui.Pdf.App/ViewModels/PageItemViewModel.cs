@@ -82,6 +82,10 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> _fields = [];
 
+    /// <summary>The source bytes <see cref="Fields"/> were read from (null: none read); an edit naming widgets by
+    /// index is refused when the source is no longer these bytes.</summary>
+    internal byte[]? FieldsReadFrom { get; set; }
+
     /// <summary>Annotations placed on this page (selectable, movable, resizable and editable from the Annotate panel).</summary>
     [ObservableProperty]
     private IReadOnlyList<Hisui.Pdf.Core.Model.PlacedAnnotation> _placed = [];
@@ -89,6 +93,10 @@ public partial class PageItemViewModel : ObservableObject
     /// <summary>Link annotations on this page (clickable in normal viewing).</summary>
     [ObservableProperty]
     private IReadOnlyList<Hisui.Pdf.Core.Model.PdfLink> _links = [];
+
+    /// <summary>The source bytes <see cref="Links"/> were read from (null: none read); a link deleted by its index
+    /// is refused when the source is no longer these bytes.</summary>
+    internal byte[]? LinksReadFrom { get; set; }
 
     /// <summary>Text words of this page in reading order (for mouse selection and copy).</summary>
     [ObservableProperty]

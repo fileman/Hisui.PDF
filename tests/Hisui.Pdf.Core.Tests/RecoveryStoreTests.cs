@@ -271,6 +271,30 @@ public sealed class RecoveryStoreTests : IDisposable
         Assert.Null(entries[half].Info.OriginalStamp);
     }
 
+    /// <summary>The flag (a copy that may hold content of pages left out): written and read back; an entry written
+    /// before copies carried it reads as not holding any, and the rest of it still reads.</summary>
+    [Fact]
+    public void MayHoldLeftOutContent_RoundTrips_AndOlderEntriesHaveItFalse()
+    {
+        var store = Store();
+        var holding = RecoveryStore.NewId();
+        store.Write(holding, [1], Info() with { MayHoldLeftOutContent = true });
+        var clean = RecoveryStore.NewId();
+        store.Write(clean, [1], Info());
+        var old = RecoveryStore.NewId(); // written before copies carried the flag
+        File.WriteAllText(Path.Combine(_folder, old + ".json"),
+            """{ "OriginalPath": "C:\\docs\\a.pdf", "Title": "a.pdf", "SavedAtUtc": "2026-12-01T10:00:00Z", "Zone": 3 }""");
+        File.WriteAllBytes(Path.Combine(_folder, old + ".pdf"), [1]);
+
+        var entries = store.List().ToDictionary(e => e.Id);
+
+        Assert.True(entries[holding].Info.MayHoldLeftOutContent);
+        Assert.False(entries[clean].Info.MayHoldLeftOutContent);
+        Assert.False(entries[old].Info.MayHoldLeftOutContent);
+        Assert.Equal(3, entries[old].Info.Zone);
+        Assert.Equal("a.pdf", entries[old].Info.Title);
+    }
+
     [Fact]
     public void Zone_RoundTrips_AndOlderEntriesHaveNone()
     {

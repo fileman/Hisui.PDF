@@ -22,7 +22,8 @@ internal sealed class PdfRedactionService : IPdfRedactionService
         byte[] pdf,
         IReadOnlyList<(int PageIndex, PdfRect Rect)> regions,
         int renderDpi = 300,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ISet<int>? imagePages = null)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(regions);
@@ -52,9 +53,29 @@ internal sealed class PdfRedactionService : IPdfRedactionService
             processedImages[pageIdx] = BurnRegions(pngBytes, rects);
         }
 
-        // Build the output PDF: copy unchanged pages, replace redacted pages with image pages.
-        return await Task.Run(() => BuildRedactedPdf(pdf, processedImages, ct), ct);
+        // Build the output PDF: copy unchanged pages, replace redacted pages with image pages. A kept page that would bring
+        // along resources it shares with a redacted page and may not draw (what it draws can't be told) is rebuilt from
+        // its render too, without boxes. Each round only adds pages; from MaxRasteriseRounds on, every such page goes at once.
+        for (var round = 1; ; round++)
+        {
+            var (output, alsoRasterise) = await Task.Run(() => BuildRedactedPdf(pdf, processedImages, ct), ct);
+            if (output is not null)
+            {
+                imagePages?.UnionWith(processedImages.Keys);
+                return output;
+            }
+            foreach (var pageIdx in round < MaxRasteriseRounds ? alsoRasterise.Leaky : alsoRasterise.Undetermined)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!processedImages.ContainsKey(pageIdx))
+                    processedImages[pageIdx] = await _renderer.RenderPageToPngAsync(pdf, pageIdx, renderDpi, ct);
+            }
+        }
     }
+
+    /// <summary>Rounds in which only the kept pages found leaking are rebuilt from their render (rebuilding one may make
+    /// another leak, through what they shared); after them, every kept page with resources it may not draw is.</summary>
+    private const int MaxRasteriseRounds = 3;
 
     private static byte[] BurnRegions(byte[] pngBytes, IReadOnlyList<PdfRect> rects)
     {
@@ -79,14 +100,29 @@ internal sealed class PdfRedactionService : IPdfRedactionService
         return encoded.ToArray();
     }
 
-    private static byte[] BuildRedactedPdf(
+    /// <summary>The redacted file, or (null and) the kept pages to rebuild from their render first: those whose import
+    /// would bring along something a redacted page reaches (<see cref="PageImport.Cut.LeakyPages"/>), and every kept page
+    /// whose resources could not all be pruned to what it draws.</summary>
+    private static (byte[]? Pdf, (IReadOnlyCollection<int> Leaky, IReadOnlyCollection<int> Undetermined) AlsoRasterise) BuildRedactedPdf(
         byte[] originalPdf,
         Dictionary<int, byte[]> processedImages,
         CancellationToken ct)
     {
-        using var inputStream = new MemoryStream(originalPdf, writable: false);
-        using var sourceDoc = PdfReader.Open(inputStream, PdfDocumentOpenMode.Import);
+        // PDFium's own save of the file, read by PDFsharp (the pages and objects PDFium renders from).
+        using var sourceDoc = UnreliableRead.OpenAsPdfiumReads(originalPdf, PdfDocumentOpenMode.Import, ct);
         using var outputDoc = new PdfDocument();
+
+        // A kept page must not bring a redacted page's original back into the file (page import copies all a page
+        // reaches): its links are re-pointed at the output pages afterwards, every other path to a redacted page is cut,
+        // and the resources it shares with one are pruned to what it draws.
+        var kept = Enumerable.Range(0, sourceDoc.PageCount).Where(i => !processedImages.ContainsKey(i)).ToList();
+        var links = kept.ToDictionary(i => i, i => PageImport.DetachInternalLinks(sourceDoc, sourceDoc.Pages[i]));
+        // Application private data (/PieceInfo: e.g. every artboard's text) is never drawn: cut rather than checked.
+        using var cut = PageImport.CutPathsToPagesLeftOut(sourceDoc, kept, ct, dropPrivateData: true);
+        if (cut.LeakyPages.Count > 0) return (null, (cut.LeakyPages, cut.UndeterminedPages));
+        // Optional content: the source's configuration, for the groups the kept pages hold (page import drops it).
+        var layers = new PageImport.OptionalContentCarrier();
+        using var mark = layers.Mark(sourceDoc, cut, ct);
 
         for (var i = 0; i < sourceDoc.PageCount; i++)
         {
@@ -101,8 +137,12 @@ internal sealed class PdfRedactionService : IPdfRedactionService
             // Replace page with the rasterised (text-free) image.
             var srcPage = sourceDoc.Pages[i];
             var newPage = outputDoc.AddPage();
-            newPage.Width = srcPage.Width;
-            newPage.Height = srcPage.Height;
+            // The image is the page as PDFium renders it (CropBox ∩ MediaBox, /Rotate applied): the new page is that box,
+            // upright, so the image fills it unstretched (MainViewModel.CropOnImage relies on it for a duplicate made an image).
+            var geometry = PdfPageService.GeometryOf(srcPage);
+            var (visualWidth, visualHeight) = PageCrop.DisplayedSize(geometry.VisibleBox, geometry.Rotate);
+            newPage.Width = XUnit.FromPoint(visualWidth);
+            newPage.Height = XUnit.FromPoint(visualHeight);
 
             using var gfx = XGraphics.FromPdfPage(newPage);
             using var imgStream = new MemoryStream(pngBytes);
@@ -117,8 +157,17 @@ internal sealed class PdfRedactionService : IPdfRedactionService
             }
         }
 
+        // The output keeps the page order: a link goes to the page now at its target's place (the rebuilt one included).
+        foreach (var (pageIndex, pageLinks) in links)
+            foreach (var (annot, target) in pageLinks)
+                if ((uint)target < (uint)outputDoc.PageCount &&
+                    outputDoc.Pages[pageIndex].Elements.GetArray("/Annots") is { } annots && annot < annots.Elements.Count &&
+                    OutlineIO.Resolve(annots.Elements[annot]) is PdfDictionary link)
+                    link.Elements["/Dest"] = new PdfArray(outputDoc, outputDoc.Pages[target].Reference!, new PdfName("/Fit"));
+
+        layers.Carry(outputDoc);
         using var output = new MemoryStream();
         outputDoc.SaveStamped(output);
-        return output.ToArray();
+        return (output.ToArray(), ([], []));
     }
 }

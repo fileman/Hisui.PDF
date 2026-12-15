@@ -322,12 +322,15 @@ public sealed partial class PdfObjectEditServiceTests
     public async Task Delete_OfAnImageWhoseIdenticalCopyStaysUnderAnotherNumber_SaysDataMayStay(bool identical, string copyEntries)
     {
         // Object 35 is stored as the deleted Im2 is, byte for byte (pages imported or merged twice keep a copy each): its
-        // data stays in the file. A stream of the same length holding other bytes is no copy.
+        // data stays in the file. A stream of the same length holding other bytes is no copy. Im1 holds other
+        // pixels (the edit is made on PDFium's save, which stores Im2 Flate-encoded as it stores Im1: the same green would
+        // be a copy), and Im2's copy under a filter of its own is still found.
         var ct = TestContext.Current.CancellationToken;
-        var copy = Green8x8();
-        if (!identical) copy[0] = 1;
+        var deleted = OneByteOffGreen8x8();
+        var copy = (byte[])deleted.Clone();
+        if (!identical) copy[1] ^= 1;
         var pdf = PageWith("q 100 0 0 80 250 250 cm /Im2 Do Q\n", "/Im2 30 0 R", catalog: "<< /Type /Catalog /Pages 2 0 R /Other 35 0 R >>",
-            more: raw => raw.Stream(30, ImageDict, Green8x8(), flate: false).Stream(35, ImageDict + copyEntries, copy, flate: false));
+            more: raw => raw.Stream(30, ImageDict, deleted, flate: false).Stream(35, ImageDict + copyEntries, copy, flate: false));
         var image = (await _sut.ListObjectsAsync(pdf, 0, ct)).Objects.Single(o => o.Kind == PdfPageObjectKind.Image && o.PageBounds.Left > 200);
 
         var result = await _sut.DeleteAsync(pdf, image.Ref(0), ct);

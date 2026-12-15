@@ -50,7 +50,7 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
             var inventory = ReadInventory(pdf, pageIndex, ct);
             if (inventory.Status != PdfObjectEditStatus.Ok) return Failed(inventory);
             ct.ThrowIfCancellationRequested();
-            using var doc = OpenPdfSharp(pdf, PdfDocumentOpenMode.Import);
+            using var doc = OpenPdfSharp(pdf);
             if (doc is null || doc.PageCount != inventory.PageSizes.Length)
                 return Failed(inventory with { Status = PdfObjectEditStatus.DocumentUnreadable, Detail = "PDFsharp cannot read the document" });
             try
@@ -140,9 +140,9 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
             var mayRetain = false;
             try
             {
-            using (var doc = OpenPdfSharp(pdf, PdfDocumentOpenMode.Modify))
+            using (var doc = UnreliableRead.OpenForEdit(pdf, ct)) // as PDFium reads it (refused: up to the caller)
             {
-                if (doc is null || doc.PageCount != inventory.PageSizes.Length)
+                if (doc.PageCount != inventory.PageSizes.Length)
                     return PdfObjectEditResult.Fail(PdfObjectEditStatus.DocumentUnreadable, "PDFsharp cannot read the document", signed);
                 var page = doc.Pages[target.PageIndex];
                 var classification = Classify(inventory, page, ct);
@@ -447,7 +447,8 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
 
     /// <summary>Exceptions PDFsharp throws on structures it does not expect (wrong types, unsupported filters): the
     /// document is reported unreadable instead of the exception reaching the caller.</summary>
-    private static bool IsStructureError(Exception ex) => ex is not (OperationCanceledException or OutOfMemoryException or RefusalException);
+    private static bool IsStructureError(Exception ex) =>
+        ex is not (OperationCanceledException or OutOfMemoryException or RefusalException or IrregularPageTreeException);
 
     private static string StructureDetail(Exception ex) => $"the document's structure could not be read ({ex.GetType().Name})";
 
@@ -459,11 +460,12 @@ internal sealed partial class PdfObjectEditService : IPdfObjectEditService
         return (rounded == 0 ? 0 : rounded).ToString("0.#########", CultureInfo.InvariantCulture);
     }
 
-    private static PdfDocument? OpenPdfSharp(byte[] pdf, PdfDocumentOpenMode mode)
+    /// <summary>A read-only PDFsharp open (Import only, no mode passed in), null when PDFsharp can't read it.</summary>
+    private static PdfDocument? OpenPdfSharp(byte[] pdf)
     {
         try
         {
-            return PdfReader.Open(new MemoryStream(pdf, writable: false), mode);
+            return PdfReader.Open(new MemoryStream(pdf, writable: false), PdfDocumentOpenMode.Import);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {

@@ -75,6 +75,8 @@ public partial class MainViewModel : ObservableObject
 
     private PdfDocumentSession? _session;
     private CancellationTokenSource? _cts;
+    // Cancelled when the tab closes; long form-field listings stop with it.
+    private readonly CancellationTokenSource _closing = new();
 
     public MainViewModel(
         IPdfPageService pageService,
@@ -207,6 +209,7 @@ public partial class MainViewModel : ObservableObject
         _signatureCts?.Cancel();
         _selectionCts?.Cancel();
         _objectListCts?.Cancel();
+        _closing.Cancel();
         CloseRecovery();
         var buffers = OpenBuffers().ToList();
         _previewCache.Clear();
@@ -496,14 +499,26 @@ public partial class MainViewModel : ObservableObject
     private async Task SaveToAsync(string path)
     {
         if (IsBusy) return; // RunBusyAsync would skip it anyway; don't ask about signatures for a save that won't run
-        await FlushFieldEditAsync(); // part of what is saved, so part of "was the signed document changed?"
+        // Part of what is saved, so part of "was the signed document changed?". Not written (refused, failed,
+        // overtaken): nothing is saved, and the status bar keeps saying why.
+        if (!await FlushFieldEditAsync()) return;
         if (await ConfirmSignatureLossAsync() is not { } lossAccepted) return;
         // The Mark of the Web the file gets: the most restrictive of its sources' (taken here, on the UI thread) and, over
         // the same file, of its own (the move below would drop that).
         var sourcesZone = MostRestrictiveSourceZone();
+        // The field values not written that the save is for (the document saved as shown); one
+        // refused while it runs (busy) is not in the file and stays unsaved, and told.
+        var unappliedBefore = _unappliedFieldEditCount;
         await RunBusyAsync(_loc["Status.Saving"], async ct =>
         {
-            var bytes = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            // The version the bytes are built from, recorded as saved once they are written.
+            // Built from a copy of the document as it is now (as the recovery copy is): the build
+            // reads it on the thread pool, and an undo or a field write meanwhile would be in the file under the version
+            // taken here (undo, then redo: the file holds the undone state, taken for saved).
+            var copy = _session!.CopyCurrent();
+            var version = copy.Version;
+            var bytes = await _pageService.BuildFromSessionAsync(copy, ct, leftOut);
             var sameFile = SamePath(_currentPath, path);
             // Write beside the target (a temporary file of its own) and swap, so a failure mid-write never leaves a
             // truncated original; an error names the target.
@@ -523,7 +538,8 @@ public partial class MainViewModel : ObservableObject
             _currentPath = path;
             _originalStamp = stamp; // the file as written: what a restore of this tab's later copies compares with
             Title = $"Hisui PDF — {Path.GetFileName(path)}";
-            _savedVersion = _session!.Version;
+            _savedVersion = version;
+            _unappliedFieldEdits.RemoveAll(u => u.Seq < unappliedBefore); // the user saved the document as shown, the fields' values as they are
             DeleteRecoveryEntry(); // saved: nothing left to recover
             _signatureBarDismissed = false; // a new file on disk: its signatures are worth showing again
             NoteSignatureLoss(lossAccepted); // written: don't ask again for this document
@@ -531,19 +547,64 @@ public partial class MainViewModel : ObservableObject
             _restrictionsRemoved = false; // the file written is unrestricted already: Save may write over it
             CheckSignatures(bytes, decrypted: false); // describe the signatures of the file as written
             OnPropertyChanged(nameof(HasUnsavedChanges));
-            StatusMessage = _loc.Format("Status.Saved", Path.GetFileName(path));
+            StatusMessage = LeftOutNotice(_loc.Format("Status.Saved", Path.GetFileName(path)), leftOut);
+            if (HasUnappliedFieldEdit) // one refused while saving: still told
+                StatusMessage += " " + _unappliedFieldEdits.Last(u => ReferenceEquals(u.Session, _session)).Status;
         });
     }
 
     private long _savedVersion;
 
-    /// <summary>Edits made since the document was opened or last saved (undoing back to that point clears it).</summary>
-    public bool HasUnsavedChanges => _session is not null && (_session.Version != _savedVersion || _pendingFieldEdit is not null);
+    /// <summary>Edits made since the document was opened or last saved (undoing back to that point clears it). Also a field value typed that was not written (<see cref="HasUnappliedFieldEdit"/>).</summary>
+    public bool HasUnsavedChanges => _session is not null &&
+        (_session.Version != _savedVersion || _pendingFieldEdit is not null || HasUnappliedFieldEdit);
 
-    /// <summary>Saves for a close prompt; true when nothing unsaved is left (false: Save As cancelled or failed).</summary>
+    /// <summary>Field values typed or chosen that were not written (refused, failed, overtaken), with the document,
+    /// the widget and the status that said so; until the document is saved (or that widget's value is written
+    /// later). The editors show the source's value again, but the user meant another: closing asks, and Save in that
+    /// prompt does not close the tab over it.</summary>
+    private readonly List<(PdfDocumentSession Session, (int Source, int Page, int AnnotIndex) Widget, string Status, long Seq)> _unappliedFieldEdits = [];
+
+    /// <summary>How many unapplied field edits were recorded so far (each entry's <c>Seq</c>), so a save forgets
+    /// only those recorded before it started.</summary>
+    private long _unappliedFieldEditCount;
+
+    /// <summary>A field value typed in this document was not written and the document was not saved since.</summary>
+    public bool HasUnappliedFieldEdit => _unappliedFieldEdits.Any(u => ReferenceEquals(u.Session, _session));
+
+    /// <summary>Records a value of <paramref name="page"/>'s widget <paramref name="annotIndex"/> not written in
+    /// <paramref name="session"/> (captured before the write), with the status now shown.</summary>
+    private void RecordUnappliedFieldEdit(PdfDocumentSession session, PageItemViewModel page, int annotIndex)
+    {
+        var widget = (page.SourceDocumentId, page.SourcePageIndex, annotIndex);
+        _unappliedFieldEdits.RemoveAll(u => !ReferenceEquals(u.Session, _session) || u.Widget == widget);
+        if (ReferenceEquals(session, _session)) _unappliedFieldEdits.Add((session, widget, StatusMessage, _unappliedFieldEditCount++));
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    /// <summary>That widget's value was written since: what was typed before is no longer
+    /// unsaved intent.</summary>
+    private void ForgetUnappliedFieldEdit(PdfDocumentSession session, PageItemViewModel page, int annotIndex)
+    {
+        var widget = (page.SourceDocumentId, page.SourcePageIndex, annotIndex);
+        if (_unappliedFieldEdits.RemoveAll(u => ReferenceEquals(u.Session, session) && u.Widget == widget) > 0)
+            OnPropertyChanged(nameof(HasUnsavedChanges));
+    }
+
+    /// <summary>For a close: writes a field value still being typed and tells whether the user must be asked
+    /// (unsaved changes, or a value typed that was not written).</summary>
+    public async Task<bool> NeedsClosePromptAsync() => !await FlushFieldEditAsync() || HasUnsavedChanges;
+
+    /// <summary>Saves for a close prompt; true when nothing unsaved is left (false: Save As cancelled or failed). False, nothing saved, when a field value typed was not written: the tab stays, showing the source's value and
+    /// why.</summary>
     public async Task<bool> SaveBeforeCloseAsync()
     {
-        await FlushFieldEditAsync();
+        if (!await FlushFieldEditAsync()) return false;
+        if (HasUnappliedFieldEdit)
+        {
+            StatusMessage = _unappliedFieldEdits.Last(u => ReferenceEquals(u.Session, _session)).Status;
+            return false;
+        }
         if (!HasUnsavedChanges) return true;
         await SaveCommand.ExecuteAsync(null);
         return !HasUnsavedChanges;
@@ -640,10 +701,13 @@ public partial class MainViewModel : ObservableObject
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Extracting"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            var extracted = await _pageService.ExtractPagesAsync(current, indices, ct);
+            var built = new LeftOutContentReport(); // deleted pages: told about only for the pages extracted
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, built);
+            var leftOut = new LeftOutContentReport();
+            var extracted = await _pageService.ExtractPagesAsync(current, indices, ct, leftOut);
             var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, extracted, ct);
-            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.PageExtracted", Path.GetFileName(path)), outcome);
+            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.PageExtracted", Path.GetFileName(path)), outcome),
+                leftOut.MayHoldLeftOutContent || built.OutputPagesKeptWhole.Any(indices.Contains));
         });
     }
 
@@ -659,8 +723,9 @@ public partial class MainViewModel : ObservableObject
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Splitting"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
-            var chunks = await _pageService.SplitEveryAsync(current, 1, ct);
+            var leftOut = new LeftOutContentReport();
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
+            var chunks = await _pageService.SplitEveryAsync(current, 1, ct, leftOut);
             var outcome = OutputProtection.AsBefore;
             for (var i = 0; i < chunks.Count; i++)
             {
@@ -669,9 +734,16 @@ public partial class MainViewModel : ObservableObject
                 var bytes = chunks[i];
                 outcome = await WriteOutputAsync(file, zone, password, OutputKind.Pdf, bytes, ct);
             }
-            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome);
+            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome), leftOut);
         });
     }
+
+    /// <summary><paramref name="status"/>, and when a kept page was copied with content of the pages left out that could
+    /// not be checked (<paramref name="report"/>), that the file may still hold parts of those pages.</summary>
+    private string LeftOutNotice(string status, LeftOutContentReport report) => LeftOutNotice(status, report.MayHoldLeftOutContent);
+
+    private string LeftOutNotice(string status, bool mayHoldLeftOutContent) =>
+        mayHoldLeftOutContent ? _loc.Format("Output.LeftOutContentMayRemain", status) : status;
 
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private async Task MakeSearchableAsync()
@@ -686,7 +758,8 @@ public partial class MainViewModel : ObservableObject
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Ocr"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
 
             // Detect first so we can give a clear message instead of silently producing an identical file.
             var scanned = await _ocr.DetectScannedPagesAsync(current, ct);
@@ -701,7 +774,7 @@ public partial class MainViewModel : ObservableObject
                 var searchable = await _ocr.MakeSearchableAsync(current, CurrentOcrOptions(), ct);
                 var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, searchable, ct);
                 NoteSignatureLoss(lossAccepted);
-                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path)), outcome);
+                StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.OcrSaved", scanned.Count, Path.GetFileName(path)), outcome), leftOut);
             }
             catch (OcrUnavailableException ex)
             {
@@ -724,12 +797,13 @@ public partial class MainViewModel : ObservableObject
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Printing"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages: the temporary file holds what a save would
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
             // A temporary copy for the system's print handler, written unencrypted: a viewer would ask for the password
             // again, and the lp fallback can't print an encrypted file at all.
             var launched = await _print.PrintViaShellAsync(current, ct);
             StatusMessage = launched
-                ? OutputProtections.Notice(_loc, _loc["Status.PrintSent"], OutputProtections.Of(password, OutputKind.PdfUnencrypted))
+                ? LeftOutNotice(OutputProtections.Notice(_loc, _loc["Status.PrintSent"], OutputProtections.Of(password, OutputKind.PdfUnencrypted)), leftOut)
                 : _loc["Status.PrintFailed"];
         });
     }
@@ -777,7 +851,8 @@ public partial class MainViewModel : ObservableObject
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.Compressing"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
             var compressed = await _optimizer.OptimizeAsync(current, options: null, ct);
 
             // Never hand back a file that isn't actually smaller: if there was nothing left to squeeze,
@@ -790,13 +865,13 @@ public partial class MainViewModel : ObservableObject
             if (gained)
             {
                 var percent = (int)Math.Round(100.0 * compressed.Length / current.Length);
-                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Compressed",
-                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent), outcome);
+                StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Compressed",
+                    Path.GetFileName(path), FormatSize(current.Length), FormatSize(compressed.Length), percent), outcome), leftOut);
             }
             else
             {
-                StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.CompressedNoGain",
-                    Path.GetFileName(path), FormatSize(current.Length)), outcome);
+                StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.CompressedNoGain",
+                    Path.GetFileName(path), FormatSize(current.Length)), outcome), leftOut);
             }
         });
     }
@@ -1252,15 +1327,39 @@ public partial class MainViewModel : ObservableObject
         RaisePageNavigationChanged(); // the page box shows the selected page's label
     }
 
-    private Task RunBusyAsync(string status, Func<Task> action) =>
+    private Task<bool> RunBusyAsync(string status, Func<Task> action) =>
         RunBusyAsync(status, _ => action());
 
-    private async Task RunBusyAsync(string status, Func<CancellationToken, Task> action)
+    /// <summary>The status text for an edit that failed: a source refused as irregular (an edit opens it as
+    /// PDFium reads it, or not at all; in the words of an edit, not of a cut) as in
+    /// <see cref="RunBusyAsync(string, Func{CancellationToken, Task}, bool)"/> with <c>edit</c>.</summary>
+    private string EditErrorText(Exception ex) => ex is IrregularPageTreeException
+        ? _loc["Status.IrregularPageTreeEdit"]
+        : _loc.Format("Status.Error", ex.Message);
+
+    /// <summary>Whether an edit of source <paramref name="sourceId"/> made from <paramref name="read"/> may
+    /// replace it: the document and that source are still the ones read. An edit that runs beside another (field, comment
+    /// and outline edits take <see cref="_fieldGate"/>, the busy ones <see cref="IsBusy"/>) and replaced a source changed
+    /// meanwhile would drop that change, a redaction too. Checked right before the replacement, with no await between.</summary>
+    private bool IsCurrentSource(PdfDocumentSession session, int sourceId, byte[] read) =>
+        ReferenceEquals(_session, session) && ReferenceEquals(session.GetSource(sourceId), read);
+
+    /// <param name="edit">An edit of the sources: a refusal of an irregular page tree is told in an edit's words.</param>
+    /// <returns>Whether <paramref name="action"/> ran to its end: false when it did not start, was cancelled or failed
+    /// (the status bar then says why). A caller must not overwrite that status with a success or "nothing
+    /// found".</returns>
+    private async Task<bool> RunBusyAsync(string status, Func<CancellationToken, Task> action, bool edit = false)
     {
         // Guard against re-entrancy: a second operation starting mid-await would clobber the shared
         // _cts (making Cancel target the wrong op) and reset IsBusy while the first is still running.
-        if (IsBusy) return;
-        await FlushFieldEditAsync(); // field text still being typed is part of this operation's input
+        if (IsBusy) return false;
+        // Field text still being typed is part of this operation's input. Not written (refused, failed,
+        // overtaken): the operation does not start (no save, extract, split, redaction told done over it), and the status
+        // bar keeps saying why.
+        if (!await FlushFieldEditAsync()) return false;
+        // The flush waits for field writes with IsBusy still false, so another
+        // busy command may have started meanwhile: checked again, with no await between this check and IsBusy = true.
+        if (IsBusy) return false;
 
         using var cts = new CancellationTokenSource();
         _cts = cts;
@@ -1271,6 +1370,7 @@ public partial class MainViewModel : ObservableObject
             StatusMessage = status;
             await action(cts.Token);
             if (StatusMessage == status) StatusMessage = _loc["Status.Ready"];
+            return true;
         }
         catch (OperationCanceledException)
         {
@@ -1279,6 +1379,11 @@ public partial class MainViewModel : ObservableObject
         catch (AttachmentException ex)
         {
             StatusMessage = AttachmentErrorText(ex);
+        }
+        catch (IrregularPageTreeException)
+        {
+            // Refused: the pages cut, or the pages edited, may not be the pages shown.
+            StatusMessage = _loc[edit ? "Status.IrregularPageTreeEdit" : "Status.IrregularPageTree"];
         }
         catch (Exception ex)
         {
@@ -1290,5 +1395,6 @@ public partial class MainViewModel : ObservableObject
             CanCancel = false;
             _cts = null;
         }
+        return false;
     }
 }

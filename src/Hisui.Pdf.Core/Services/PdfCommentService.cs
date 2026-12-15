@@ -23,7 +23,7 @@ internal sealed class PdfCommentService : IPdfCommentService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run<IReadOnlyList<PdfComment>>(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
+            using var stream = new MemoryStream(UnreliableRead.ForListing(pdf, ct), writable: false); // as edits read it
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             var result = new List<PdfComment>();
             for (var p = 0; p < doc.PageCount; p++)
@@ -124,8 +124,7 @@ internal sealed class PdfCommentService : IPdfCommentService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             if ((uint)pageIndex >= (uint)doc.PageCount) throw new ArgumentOutOfRangeException(nameof(pageIndex));
             var page = doc.Pages[pageIndex];
             var annots = page.Elements.GetArray("/Annots");

@@ -206,8 +206,17 @@ public partial class MainViewModel
     {
         var outline = _outlines[sourceId].Select(ToBookmark).ToList();
         _savingOutline = true; // the tree in memory is already current: no re-read (it would drop the selection)
-        try { await EditSourceAsync(sourceId, null, src => _navigation.WriteOutlineAsync(src, outline)); }
+        bool kept;
+        try { kept = await EditSourceAsync(sourceId, null, src => _navigation.WriteOutlineAsync(src, outline)); }
         finally { _savingOutline = false; }
+        if (!kept)
+        {
+            // Refused, failed or overtaken: the tree in memory shows an edit the document does not hold (a
+            // bookmark deleted that a save keeps). Read again from the sources, now or when the panel is next shown.
+            _outlineVersion = -1;
+            await RefreshBookmarksAsync(force: true);
+            return;
+        }
         _outlineVersion = _session?.Version ?? -1;
         RebuildBookmarkRows(select);
 
@@ -225,6 +234,7 @@ public partial class MainViewModel
         var all = await CachedReadAsync(_linkCache, item.SourceDocumentId, bytes, () => _navigation.ReadLinksAsync(bytes));
         var links = all.Where(l => l.PageIndex == item.SourcePageIndex).ToList();
         if (!links.SequenceEqual(item.Links)) item.Links = links;
+        item.LinksReadFrom = bytes; // the list is these bytes' (equal or applied)
         await LoadWordsAsync(item, bytes);
     }
 
@@ -283,8 +293,12 @@ public partial class MainViewModel
         Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
     }
 
+    /// <summary>The link is deleted by its /Annots index, so only on the bytes it was listed
+    /// from (a link of the page's list, as read): on others the index may name another annotation (<c>Status.EditStale</c>,
+    /// the links read again).</summary>
     public Task DeleteLinkAsync(PageItemViewModel page, PdfLink link) =>
-        EditSourceAsync(page.SourceDocumentId, page, src => _navigation.DeleteLinkAsync(src, page.SourcePageIndex, link.AnnotIndex));
+        EditSourceAsync(page.SourceDocumentId, page, src => _navigation.DeleteLinkAsync(src, page.SourcePageIndex, link.AnnotIndex),
+            listed: page.Links.Contains(link) ? page.LinksReadFrom ?? NotListed : NotListed);
 
     /// <summary>Link tool: asks for the target and adds the link over <paramref name="rect"/> of the selected page.</summary>
     private async Task AddLinkAsync(PdfRect rect)
@@ -338,25 +352,38 @@ public partial class MainViewModel
     // ── Shared ────────────────────────────────────────────────────────────────
 
     /// <summary>Rewrites one source (one undo step); repaints <paramref name="page"/> when given.</summary>
-    private async Task EditSourceAsync(int sourceId, PageItemViewModel? page, Func<byte[], Task<byte[]>> edit)
+    /// <returns>Whether the edit is in the document; false when it failed, was refused or overtaken (the status bar says
+    /// so).</returns>
+    /// <param name="listed">For an edit by index, the bytes the item was listed from; another source now: nothing
+    /// is done (<c>Status.EditStale</c>) and <paramref name="page"/>'s links are read again.</param>
+    private async Task<bool> EditSourceAsync(int sourceId, PageItemViewModel? page, Func<byte[], Task<byte[]>> edit, byte[]? listed = null)
     {
-        if (_session is null) return;
+        if (_session is not { } session) return false;
         await _fieldGate.WaitAsync();
         try
         {
-            _session.UpdateSource(sourceId, await edit(_session.GetSource(sourceId)));
-            if (page is not null)
+            var source = session.GetSource(sourceId);
+            if (listed is not null && !ReferenceEquals(listed, source))
             {
-                InvalidatePageCache(sourceId, page.SourcePageIndex);
-                await RenderThumbnailsAsync();
-                if (ReferenceEquals(page, SelectedPage)) await UpdatePreviewAsync(page);
-                else EnsurePagePreview(page);
+                StatusMessage = _loc["Status.EditStale"];
+                if (page is not null) _ = LoadLinksAsync(page); // not awaited under the gate: a read may be running
+                return false;
             }
+            var updated = await edit(source);
+            // A busy edit (a redaction) replaced the source meanwhile: this one would undo it.
+            if (!IsCurrentSource(session, sourceId, source)) { StatusMessage = _loc["Status.EditStale"]; return false; }
+            session.UpdateSource(sourceId, updated);
+            RefreshSourceRenders(sourceId); // an outline edit too: every page of the source drawn again
+            await RenderThumbnailsAsync();
+            await UpdatePreviewAsync(SelectedPage);
+            if (page is not null && !ReferenceEquals(page, SelectedPage)) EnsurePagePreview(page);
             RaiseCanExecute();
+            return true;
         }
         catch (Exception ex)
         {
-            StatusMessage = _loc.Format("Status.Error", ex.Message);
+            StatusMessage = EditErrorText(ex);
+            return false;
         }
         finally
         {

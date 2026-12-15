@@ -256,6 +256,7 @@ internal sealed class PdfSecurityService : IPdfSecurityService
 
             // Try Modify mode (requires owner password) for a full-fidelity decrypt.
             // Fall back to Import+rebuild if only the user password is available.
+            RefuseUnboundedPageTree(pdf, password); // both flatten the page tree
             try
             {
                 using var s = new MemoryStream(pdf, writable: false);
@@ -344,6 +345,7 @@ internal sealed class PdfSecurityService : IPdfSecurityService
     private static byte[]? DecryptWithPdfium(byte[] pdf, string password)
     {
         if (PdfiumRenderer.SaveWithoutSecurity(pdf, password) is not { } plain) return null;
+        RefuseUnboundedPageTree(plain, null);
         using var input = new MemoryStream(plain, writable: false);
         using var rebuilt = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
         // PDFium writes a PDF 2.0 file (every file PDFsharp encrypts with AES-256) as "%PDF-1.0": the file's own version
@@ -352,6 +354,28 @@ internal sealed class PdfSecurityService : IPdfSecurityService
         using var output = new MemoryStream();
         rebuilt.SaveStamped(output);
         return output.ToArray();
+    }
+
+    /// <summary>A page tree PDFsharp's flattening (inside a Modify open, or on the first page of an Import one)
+    /// recurses on until the stack overflows (a /Kids cycle), which no catch survives: refused
+    /// (<see cref="IrregularPageTreeException"/>) on an Import open, which flattens nothing. A file that open can't read is
+    /// left to the open that follows, as before.</summary>
+    private static void RefuseUnboundedPageTree(byte[] pdf, string? password)
+    {
+        using var stream = new MemoryStream(pdf, writable: false);
+        PdfDocument doc;
+        try
+        {
+            doc = password is null
+                ? PdfReader.Open(stream, PdfDocumentOpenMode.Import, args => args.Abort = true)
+                : PdfReader.Open(stream, password, PdfDocumentOpenMode.Import);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return;
+        }
+        if (doc is null) return;
+        using (doc) PageTreeCheck.RefuseUnbounded(doc);
     }
 
     /// <summary>PDF versions there are (1.2 to 1.7, 2.0; PDFsharp 6.2.4's Version setter takes 12 to 20 and throws an

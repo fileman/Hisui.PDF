@@ -36,6 +36,10 @@ internal sealed partial class PdfFormService
         {
             var widgets = annotIndices.Distinct().Select(i => WidgetAt(annots, i)).ToList();
             foreach (var widget in widgets) RemoveWidget(doc, annots, widget);
+            // The XFA data keeps the value of a field deleted: it goes, as after a fill.
+            if (Resolve(doc.Internals.Catalog.Elements["/AcroForm"]) is PdfDictionary acro) DropXfa(doc, acro);
+            // Refused when it stays in the file all the same (referred to from elsewhere).
+            if (MayRetainDropped(doc, ct)) throw new FieldValueRetainedException(); // told in the user's language
         });
 
     public Task<byte[]> ReorderWidgetsAsync(byte[] pdf, int pageIndex, IReadOnlyList<int> widgetOrder, CancellationToken ct = default) =>
@@ -56,8 +60,7 @@ internal sealed partial class PdfFormService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             if ((uint)pageIndex >= (uint)doc.PageCount) throw new ArgumentOutOfRangeException(nameof(pageIndex));
             var page = doc.Pages[pageIndex];
             var annots = page.Elements.GetArray("/Annots") ?? throw new ArgumentOutOfRangeException(nameof(pageIndex), "The page has no annotations.");
@@ -104,7 +107,7 @@ internal sealed partial class PdfFormService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
+            using var stream = new MemoryStream(UnreliableRead.ForListing(pdf, ct), writable: false); // as edits read it
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
             var annots = doc.Pages[pageIndex].Elements.GetArray("/Annots") ?? throw new ArgumentOutOfRangeException(nameof(annotIndex));
             var widget = WidgetAt(annots, annotIndex);
@@ -151,8 +154,7 @@ internal sealed partial class PdfFormService
         ArgumentNullException.ThrowIfNull(props);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             var annots = doc.Pages[pageIndex].Elements.GetArray("/Annots") ?? throw new ArgumentOutOfRangeException(nameof(annotIndex));
             var widget = WidgetAt(annots, annotIndex);
             var field = Terminal(widget);
@@ -219,7 +221,8 @@ internal sealed partial class PdfFormService
             // Totals follow the edit, and a new or changed calculation shows its result right away (same rewrite, one undo step).
             var outcome = Recalculate(doc, ct);
             if (outcome.Updated > 0) acro.Elements.SetBoolean("/NeedAppearances", true); // a total changed, whatever was edited
-            return (outcome with { LimitReached = outcome.LimitReached || calc.LimitReached }).ToResult(Save(doc));
+            var mayRetain = MayRetainDropped(doc, ct); // a total's old appearance
+            return (outcome with { LimitReached = outcome.LimitReached || calc.LimitReached }).ToResult(Save(doc)) with { MayRetainRemovedData = mayRetain };
         }, ct);
 
         static int Flag(int value, int flag, bool on) => on ? value | flag : value & ~flag;
@@ -322,16 +325,18 @@ internal sealed partial class PdfFormService
     {
         var result = new List<(string, PdfDictionary, string)>();
         if (doc.Internals.Catalog.Elements.GetDictionary("/AcroForm")?.Elements.GetArray("/Fields") is not { } fields) return result;
+        var reads = new FieldReads(); // each stream and /Kids read once
         foreach (var (name, field) in WalkFields(fields, ""))
         {
-            if (field.Elements.GetArray("/Kids") is { } kids && kids.Elements.Select(Resolve).OfType<PdfDictionary>().Any(k => StringEntry(k, "/T").Length > 0))
-                continue; // a parent of named fields holds no value
-            var ft = InheritedName(field, "/FT");
+            if (!reads.IsTerminalField(field)) continue; // a parent of named fields holds no value
+            var ft = reads.FieldType(field); // once per dictionary, as /Ff and /V
             if (ft is "" or "/Sig") continue;
-            if (ft == "/Btn" && (InheritedInt(field, "/Ff") & PushButtonFlag) != 0) continue;
-            var value = Inherited(field, "/V") switch
+            if (ft == "/Btn" && (reads.FieldFlags(field) & PushButtonFlag) != 0) continue;
+            var value = (reads.Owner(field, "/V") is { } owner ? Resolve(owner.Elements["/V"]) : null) switch
             {
                 PdfString s => s.Value,
+                PdfStringObject s => s.Value, // an indirect string
+                PdfDictionary { Stream: not null } d => reads.TextValue(d) ?? "", // a text stream
                 PdfName n => n.Value[1..],
                 PdfArray a when a.Elements.Count > 0 => (Resolve(a.Elements[0]) as PdfString)?.Value ?? "",
                 _ => ft == "/Btn" ? "Off" : "",
@@ -526,25 +531,38 @@ internal sealed partial class PdfFormService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            // A source with no form, as an edit reads it, is left as it is before anything refuses it (a merged
+            // document's form reset is not refused for a source without fields whose page tree can't be edited).
+            using var doc = UnreliableRead.OpenForEditIf(pdf, bytes => HasForm(bytes, needsFields: false), ct); // as PDFium reads it
+            if (doc is null) return new FormCalculationResult(pdf);
             var acro = doc.Internals.Catalog.Elements.GetDictionary("/AcroForm");
             if (acro is null) return new FormCalculationResult(pdf);
+            var reset = false;
+            var byField = WidgetsByField(doc);
+            var reads = new FieldReads();
+            var done = PdfTreeWalk.NewVisited(); // a field reached by many routes is reset once
             foreach (var (name, field, _) in TerminalValues(doc))
             {
                 if (names is not null && !names.Contains(name)) continue;
+                if (!done.Add(field)) continue;
+                DetachInheritedValue(field, reads, byField, ct); // a parent's /V no longer gives it the old value
                 var dv = Inherited(field, "/DV");
                 if (dv is null) field.Elements.Remove("/V");
                 else field.Elements["/V"] = dv.Clone();
                 if (InheritedName(field, "/FT") == "/Btn")
                 {
                     var state = (dv as PdfName)?.Value ?? "/Off";
-                    foreach (var w in WidgetsOf(field)) w.Elements.SetName("/AS", OnState(w) == state.TrimStart('/') ? state : "/Off");
+                    // Every widget, those the pages list without the field's /Kids listing them too.
+                    foreach (var w in AllWidgets(field, byField)) w.Elements.SetName("/AS", OnState(w) == state.TrimStart('/') ? state : "/Off");
                 }
+                else DropValueCopies(field, byField); // the value reset is not shown by an old appearance or rich value
+                reset = true;
             }
+            if (reset) DropXfa(doc, acro); // nor by the XFA data
             var outcome = Recalculate(doc, ct); // totals follow the reset values, as after any change
             acro.Elements.SetBoolean("/NeedAppearances", true);
-            return outcome.ToResult(Save(doc));
+            var mayRetain = MayRetainDropped(doc, ct);
+            return outcome.ToResult(Save(doc)) with { MayRetainRemovedData = mayRetain };
         }, ct);
     }
 
@@ -559,8 +577,7 @@ internal sealed partial class PdfFormService
         GlobalFontSettings.FontResolver ??= new BundledFontResolver();
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             var calc = new CalcReader(doc); // format scripts read once each, under one budget
             for (var p = 0; p < doc.PageCount; p++)
             {

@@ -138,11 +138,12 @@ public partial class MainViewModel
         var password = DocumentOutputPassword();
         await RunBusyAsync(_loc["Status.SavingMetadata"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
             var updated = await _metadata.WriteAsync(current, metadata, ct);
             var outcome = await WriteOutputAsync(path, zone, password, OutputKind.Pdf, updated, ct);
             NoteSignatureLoss(lossAccepted);
-            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Saved", Path.GetFileName(path)), outcome);
+            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Saved", Path.GetFileName(path)), outcome), leftOut);
         });
     }
 
@@ -178,11 +179,12 @@ public partial class MainViewModel
         var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Unlocking"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
             // Without a password: what this command is for.
             await WriteOutputAsync(path, zone, OutputPassword.None, OutputKind.PdfAsChosen, current, ct);
             NoteSignatureLoss(lossAccepted);
-            StatusMessage = _loc.Format("Status.Unlocked", Path.GetFileName(path));
+            StatusMessage = LeftOutNotice(_loc.Format("Status.Unlocked", Path.GetFileName(path)), leftOut);
         });
     }
 

@@ -10,6 +10,10 @@ public sealed record CommentItem(PdfComment Comment, PageItemViewModel Page, boo
     public string Header => $"{Page.PageNumber} · {Comment.Author ?? "—"}{(Comment.Modified is { } m ? " · " + m.ToString("g") : "")}";
     public string Text => Comment.Text.Length > 0 ? Comment.Text : "(" + Comment.Subtype + ")";
     public Avalonia.Thickness Indent => new(IsReply ? 16 : 0, 0, 0, 0);
+
+    /// <summary>The source bytes the comment was listed from; an edit of it on other bytes is refused as stale
+    /// (its index may name another annotation there).</summary>
+    internal byte[]? ListedFrom { get; init; }
 }
 
 public partial class MainViewModel
@@ -45,13 +49,14 @@ public partial class MainViewModel
             var items = new List<CommentItem>();
             foreach (var id in _session.Pages.Select(p => p.SourceDocumentId).Distinct().ToList())
             {
-                var comments = await _commentService.ReadCommentsAsync(_session.GetSource(id));
+                var bytes = _session.GetSource(id);
+                var comments = await _commentService.ReadCommentsAsync(bytes);
                 foreach (var page in Pages.Where(p => p.SourceDocumentId == id))
                 {
                     var onPage = comments.Where(c => c.PageIndex == page.SourcePageIndex).ToList();
                     void Add(PdfComment c, bool reply)
                     {
-                        items.Add(new CommentItem(c, page, reply));
+                        items.Add(new CommentItem(c, page, reply) { ListedFrom = bytes });
                         foreach (var r in onPage.Where(x => x.InReplyTo == c.AnnotIndex)) Add(r, true);
                     }
                     foreach (var c in onPage.Where(c => c.InReplyTo is null)) Add(c, false);
@@ -69,10 +74,10 @@ public partial class MainViewModel
     }
 
     public Task AddCommentAsync(PageItemViewModel page, PdfRect at, string text) =>
-        EditCommentsAsync(page, src => _commentService.AddCommentAsync(src, page.SourcePageIndex, at, text, CommentAuthor));
+        EditCommentsAsync(page, src => _commentService.AddCommentAsync(src, page.SourcePageIndex, at, text, CommentAuthor), byIndex: false);
 
     public Task MoveCommentAsync(CommentItem item, double dx, double dy) =>
-        EditCommentsAsync(item.Page, src => _commentService.MoveAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex, dx, dy));
+        EditCommentsAsync(item.Page, src => _commentService.MoveAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex, dx, dy), item.ListedFrom);
 
     [RelayCommand(CanExecute = nameof(HasSelectedComment))]
     private async Task ReplyToCommentAsync()
@@ -81,7 +86,7 @@ public partial class MainViewModel
         var text = await PromptTextAsync(_loc["Comments.Reply"], "", true);
         if (string.IsNullOrWhiteSpace(text)) return;
         var parent = item.Comment.InReplyTo ?? item.Comment.AnnotIndex; // replies thread under the top comment
-        await EditCommentsAsync(item.Page, src => _commentService.ReplyAsync(src, item.Page.SourcePageIndex, parent, text, CommentAuthor));
+        await EditCommentsAsync(item.Page, src => _commentService.ReplyAsync(src, item.Page.SourcePageIndex, parent, text, CommentAuthor), item.ListedFrom);
     }
 
     [RelayCommand(CanExecute = nameof(HasSelectedComment))]
@@ -90,7 +95,7 @@ public partial class MainViewModel
         if (SelectedComment is not { } item || PromptTextAsync is null) return;
         var text = await PromptTextAsync(_loc["Comments.Edit"], item.Comment.Text, true);
         if (text is null || text == item.Comment.Text) return;
-        await EditCommentsAsync(item.Page, src => _commentService.SetTextAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex, text));
+        await EditCommentsAsync(item.Page, src => _commentService.SetTextAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex, text), item.ListedFrom);
     }
 
     [RelayCommand(CanExecute = nameof(HasSelectedComment))]
@@ -98,29 +103,41 @@ public partial class MainViewModel
     {
         if (SelectedComment is not { } item) return;
         SelectedComment = null;
-        await EditCommentsAsync(item.Page, src => _commentService.DeleteAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex));
+        await EditCommentsAsync(item.Page, src => _commentService.DeleteAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex), item.ListedFrom);
     }
 
     private bool HasSelectedComment => SelectedComment is not null;
 
-    private async Task EditCommentsAsync(PageItemViewModel page, Func<byte[], Task<byte[]>> edit)
+    /// <param name="listed">For an edit of a listed comment (by its index), the bytes it was listed from; when
+    /// the source is other bytes now nothing is done (<c>Status.EditStale</c>) and the list is read again.</param>
+    private async Task EditCommentsAsync(PageItemViewModel page, Func<byte[], Task<byte[]>> edit, byte[]? listed = null, bool byIndex = true)
     {
-        if (_session is null) return;
+        if (_session is not { } session) return;
         await _fieldGate.WaitAsync(); // same ordering as field edits: both rewrite the source in place
         try
         {
             var id = page.SourceDocumentId;
-            _session.UpdateSource(id, await edit(_session.GetSource(id)));
-            InvalidatePageCache(id, page.SourcePageIndex);
+            var source = session.GetSource(id);
+            if (byIndex && !ReferenceEquals(listed, source))
+            {
+                StatusMessage = _loc["Status.EditStale"];
+                await RefreshCommentsAsync(force: true);
+                return;
+            }
+            var updated = await edit(source);
+            // A busy edit (a redaction) replaced the source meanwhile: this one would undo it.
+            if (!IsCurrentSource(session, id, source)) { StatusMessage = _loc["Status.EditStale"]; return; }
+            session.UpdateSource(id, updated);
+            RefreshSourceRenders(id);
             await RenderThumbnailsAsync();
-            if (ReferenceEquals(page, SelectedPage)) await UpdatePreviewAsync(page);
-            else EnsurePagePreview(page);
+            await UpdatePreviewAsync(SelectedPage);
+            if (!ReferenceEquals(page, SelectedPage)) EnsurePagePreview(page);
             RaiseCanExecute();
             await RefreshCommentsAsync();
         }
         catch (Exception ex)
         {
-            StatusMessage = _loc.Format("Status.Error", ex.Message);
+            StatusMessage = EditErrorText(ex);
         }
         finally
         {

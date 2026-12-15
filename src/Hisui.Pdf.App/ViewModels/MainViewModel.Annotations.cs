@@ -584,21 +584,25 @@ public partial class MainViewModel
             // Render every watermarked buffer first — this is the only cancellable phase. Then commit
             // them together inside one transaction (a single undo step). Doing the slow work up front
             // means a cancel leaves the document untouched rather than half-watermarked with stale caches.
-            var updates = new List<(int Id, byte[] Bytes)>(sourceIds.Count);
+            var session = _session;
+            var updates = new List<(int Id, byte[] Read, byte[] Bytes)>(sourceIds.Count);
             foreach (var id in sourceIds)
             {
                 ct.ThrowIfCancellationRequested();
-                var source = _session.GetSource(id);
-                updates.Add((id, remove
+                var source = session.GetSource(id);
+                updates.Add((id, source, remove
                     ? await _annotations.RemoveWatermarkAsync(source, ct)
                     : await _annotations.AddTextWatermarkAsync(source, model!.Text, model.WatermarkOptions, ct)));
             }
+            // Another edit (fields, comments, outline) replaced a source meanwhile: nothing is kept.
+            if (updates.Any(u => !IsCurrentSource(session, u.Id, u.Read))) { StatusMessage = _loc["Status.EditStale"]; return; }
 
-            using (_session.BeginTransaction())
-                foreach (var (id, bytes) in updates)
-                    _session.UpdateSource(id, bytes);
+            using (session.BeginTransaction())
+                foreach (var (id, _, bytes) in updates)
+                    session.UpdateSource(id, bytes);
 
             // Every page changed — clear all caches and re-render.
+            foreach (var (id, _, _) in updates) RefreshSourceRenders(id);
             _previewCache.Clear();
             _thumbCache.Clear();
             foreach (var page in Pages) page.Thumbnail = null;
@@ -606,7 +610,7 @@ public partial class MainViewModel
             await RenderThumbnailsAsync(ct);
             await UpdatePreviewAsync(SelectedPage);
             RaiseCanExecute(); // the watermark just became undoable
-        });
+        }, edit: true);
     }
 
     // ── Apply ─────────────────────────────────────────────────────────────────
@@ -621,18 +625,23 @@ public partial class MainViewModel
         var srcId = pageRef.SourceDocumentId;
         var srcIdx = pageRef.SourcePageIndex;
 
+        var session = _session;
         await RunBusyAsync(_loc["Status.ApplyingAnnotation"], async ct =>
         {
-            var source = _session.GetSource(srcId);
+            var read = session.GetSource(srcId);
+            var source = read;
             if (replaceId is not null && !model.Tool.IsMarkupAnnotation()) // markup is rewritten in place by its id
                 source = await _annotations.RemovePlacedAsync(source, srcIdx, replaceId, ct);
 
-            _session.UpdateSource(srcId, await DrawAsync(source, srcIdx, model, replaceId, ct));
-            InvalidatePageCache(srcId, srcIdx);
+            var drawn = await DrawAsync(source, srcIdx, model, replaceId, ct);
+            // Another edit replaced the source meanwhile (fields, comments, outline): not dropped by this one.
+            if (!IsCurrentSource(session, srcId, read)) { StatusMessage = _loc["Status.EditStale"]; return; }
+            session.UpdateSource(srcId, drawn);
+            RefreshSourceRenders(srcId);
             await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnail
             await UpdatePreviewAsync(SelectedPage);
             RaiseCanExecute(); // the new content edit just became undoable
-        });
+        }, edit: true);
     }
 
     /// <summary>Draws <paramref name="model"/> on a page of <paramref name="source"/>; <paramref name="id"/> keeps the
@@ -733,6 +742,19 @@ public partial class MainViewModel
         foreach (var id in after.Keys)
             if (!before.ContainsKey(id))
                 InvalidateSourceCache(id);
+    }
+
+    /// <summary>After a source's bytes are replaced every page of it is drawn again from them, so what is shown is
+    /// what the stored bytes draw (an edit may change more than the page it was made on): cached renders and thumbnails
+    /// dropped, the pages shown in the stack rendered again. The caller re-renders the thumbnails and the preview.</summary>
+    private void RefreshSourceRenders(int sourceId)
+    {
+        InvalidateSourceCache(sourceId);
+        foreach (var item in Pages.Where(p => p.SourceDocumentId == sourceId).ToList())
+        {
+            item.Thumbnail = null;
+            if (item.Preview is not null) EnsurePagePreview(item);
+        }
     }
 
     /// <summary>Removes every cached render (preview + thumbnail) for a source across all its pages.</summary>

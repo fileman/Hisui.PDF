@@ -10,9 +10,11 @@ namespace Hisui.Pdf.Core.IO;
 /// unknown). The stamp is carried unchanged through every later copy, so a file written by anyone else since then
 /// never matches it, however recent the copy. <paramref name="Zone"/>: the Mark of the Web of the content (the most
 /// restrictive zone of the files it came from; see <see cref="ZoneIdentifier"/>), so a restored document is marked from
-/// the start; null: none known (also every copy written before copies carried it).</summary>
+/// the start; null: none known (also every copy written before copies carried it). <paramref name="MayHoldLeftOutContent"/>:
+/// the copy was built with a page kept whole that may carry content of pages left out of it (see
+/// <see cref="Model.LeftOutContentReport"/>), so a restored document says so again on every output.</summary>
 public sealed record RecoveryInfo(string? OriginalPath, string Title, int ProcessId, DateTime? ProcessStartUtc, string? AppVersion,
-    FileStamp? OriginalStamp = null, int? Zone = null);
+    FileStamp? OriginalStamp = null, int? Zone = null, bool MayHoldLeftOutContent = false);
 
 /// <summary>A recovery copy on disk: <see cref="Info"/> plus when it was written (UTC).</summary>
 public sealed record RecoveryEntry(string Id, RecoveryInfo Info, DateTime SavedAtUtc);
@@ -120,6 +122,7 @@ public sealed class RecoveryStore
                 OriginalWriteUtc = info.OriginalStamp?.LastWriteUtc,
                 OriginalLength = info.OriginalStamp?.Length,
                 Zone = info.Zone is { } zone ? ZoneIdentifier.Normalize(zone) : null,
+                MayHoldLeftOutContent = info.MayHoldLeftOutContent,
             };
             WriteAtomic(PdfPath(id), pdf);
             WriteAtomic(JsonPath(id), JsonSerializer.SerializeToUtf8Bytes(meta, Json));
@@ -315,7 +318,7 @@ public sealed class RecoveryStore
             // Both halves or none (an older copy has neither): half a stamp is no stamp.
             meta is { OriginalWriteUtc: { } written, OriginalLength: { } length }
                 ? new FileStamp(DateTime.SpecifyKind(written, DateTimeKind.Utc), length) : null,
-            meta.Zone is { } zone ? ZoneIdentifier.Normalize(zone) : null),
+            meta.Zone is { } zone ? ZoneIdentifier.Normalize(zone) : null, meta.MayHoldLeftOutContent),
         DateTime.SpecifyKind(meta.SavedAtUtc, DateTimeKind.Utc));
 
     private static DateTime WriteTimeUtc(string path)
@@ -350,5 +353,6 @@ public sealed class RecoveryStore
         public DateTime? OriginalWriteUtc { get; set; }
         public long? OriginalLength { get; set; }
         public int? Zone { get; set; }
+        public bool MayHoldLeftOutContent { get; set; }
     }
 }

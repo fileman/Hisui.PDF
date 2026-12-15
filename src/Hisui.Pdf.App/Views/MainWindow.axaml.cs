@@ -568,8 +568,8 @@ public partial class MainWindow : Window
     private async Task<bool> ConfirmDiscardAsync(TabItem item)
     {
         if (ViewOf(item) is not { DataContext: MainViewModel vm }) return true;
-        await vm.FlushFieldEditAsync();
-        if (!vm.HasUnsavedChanges) return true;
+        // A value typed that was not written asks too (Save then keeps the tab open, showing why).
+        if (!await vm.NeedsClosePromptAsync()) return true;
 
         Tabs.SelectedItem = item;
         var loc = Localization.Localizer.Instance;

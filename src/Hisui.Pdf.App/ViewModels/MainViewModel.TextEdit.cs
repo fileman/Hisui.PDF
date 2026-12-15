@@ -51,18 +51,21 @@ public partial class MainViewModel
         var srcId = pageRef.SourceDocumentId;
         var srcIdx = pageRef.SourcePageIndex;
 
+        var session = _session;
         await RunBusyAsync(_loc["Status.ReplacingText"], async ct =>
         {
-            var source = _session.GetSource(srcId);
+            var source = session.GetSource(srcId);
             var updated = await _textEdit.ReplaceWordAsync(
                 source, srcIdx, word.BoundingBox, newText, word.FontSizePoints, ct);
 
-            _session.UpdateSource(srcId, updated);
+            // Another edit replaced the source meanwhile (fields, comments, outline): not dropped by this one.
+            if (!IsCurrentSource(session, srcId, source)) { StatusMessage = _loc["Status.EditStale"]; return; }
+            session.UpdateSource(srcId, updated);
             _cachedWordsKey = null;   // text changed — invalidate word cache
-            InvalidatePageCache(srcId, srcIdx);
-            await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnail
+            RefreshSourceRenders(srcId);
+            await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnails
             await UpdatePreviewAsync(SelectedPage);
             RaiseCanExecute(); // the text edit just became undoable
-        });
+        }, edit: true);
     }
 }

@@ -399,8 +399,7 @@ internal sealed partial class PdfAnnotationService : IPdfAnnotationService
 
     private static byte[] ModifyAllPages(byte[] pdf, Action<PdfDocument, PdfPage> perPage)
     {
-        using var inputStream = new MemoryStream(pdf, writable: false);
-        using var doc = PdfReader.Open(inputStream, PdfDocumentOpenMode.Modify);
+        using var doc = UnreliableRead.OpenForEdit(pdf); // as PDFium reads it
         for (var i = 0; i < doc.PageCount; i++)
             perPage(doc, doc.Pages[i]);
         return Save(doc);
@@ -408,8 +407,7 @@ internal sealed partial class PdfAnnotationService : IPdfAnnotationService
 
     private static byte[] ModifyPage(byte[] pdf, int pageIndex, Action<PdfDocument, PdfPage> action)
     {
-        using var inputStream = new MemoryStream(pdf, writable: false);
-        using var doc = PdfReader.Open(inputStream, PdfDocumentOpenMode.Modify);
+        using var doc = UnreliableRead.OpenForEdit(pdf); // as PDFium reads it
         if ((uint)pageIndex >= (uint)doc.PageCount)
             throw new ArgumentOutOfRangeException(nameof(pageIndex),
                 $"Page {pageIndex} does not exist (page count = {doc.PageCount}).");

@@ -323,7 +323,7 @@ public partial class MainViewModel
             {
                 StatusMessage = _loc["Attachments.Changed"];
             }
-        });
+        }, edit: true);
     }
 
     /// <summary>Removes the selected attachment, as one undo step.</summary>
@@ -342,7 +342,7 @@ public partial class MainViewModel
             {
                 StatusMessage = _loc["Attachments.Changed"];
             }
-        });
+        }, edit: true);
     }
 
     /// <summary>
@@ -519,11 +519,14 @@ public partial class MainViewModel
             var after = await edit(before);
             if (!ReferenceEquals(_session, session) || !ReferenceEquals(session.GetSource(sourceId), before)) return false;
             session.UpdateSource(sourceId, after);
+            RefreshSourceRenders(sourceId);
         }
         finally
         {
             _fieldGate.Release();
         }
+        await RenderThumbnailsAsync();
+        await UpdatePreviewAsync(SelectedPage);
         RaiseCanExecute(); // undo stack changed; also re-reads the panel
         return true;
     }

@@ -42,6 +42,8 @@ public sealed class FieldLayer : Canvas
     private readonly Dictionary<int, Border> _boxes = [];
     // Editors of calculated fields (fill mode), by /Annots index: their value is refreshed in place after a recalculation.
     private readonly Dictionary<int, TextBox> _calculated = [];
+    // Each text editor's "show the file's value" (fill mode), run when a write lands on the page. Handed the page's widgets indexed once per pass (see Listed).
+    private readonly List<Action<IReadOnlyDictionary<(int, string, PdfFormFieldType), PdfFormWidget>>> _showFileValue = [];
     private Size _builtFor;
     private Point? _marqueeStart;
     private Rectangle? _marquee;
@@ -93,6 +95,21 @@ public sealed class FieldLayer : Canvas
                 box.Text = FieldValueFormatter.ToDisplay(field.Format, field.Decimals, field.Value);
                 box.Classes.Set("required", field.IsRequired && string.IsNullOrWhiteSpace(box.Text)); // as MarkRequired
             }
+        // A value written through another widget of a field on this page
+        // (no editor rebuilt) is shown by every editor of it the user is not typing in.
+        if (_showFileValue.Count == 0) return;
+        var listed = Listed(page.Fields);
+        foreach (var show in _showFileValue.ToList()) show(listed);
+    }
+
+    /// <summary>The page's widgets by what an editor relists its own on (/Annots index, name,
+    /// type), the first of each as a scan in list order finds it. One lookup per editor, not one scan of the page per
+    /// editor (~N²/2 steps on the UI thread for each write landing on a page of N text fields).</summary>
+    private static Dictionary<(int, string, PdfFormFieldType), PdfFormWidget> Listed(IReadOnlyList<PdfFormWidget> fields)
+    {
+        var listed = new Dictionary<(int, string, PdfFormFieldType), PdfFormWidget>(fields.Count);
+        foreach (var w in fields) listed.TryAdd((w.AnnotIndex, w.Name, w.Type), w);
+        return listed;
     }
 
     private void OnVmChanged(object? sender, PropertyChangedEventArgs e)
@@ -114,6 +131,7 @@ public sealed class FieldLayer : Canvas
         Children.Clear();
         _boxes.Clear();
         _calculated.Clear();
+        _showFileValue.Clear();
         _marquee = null;
         _marqueeStart = null;
         _builtFor = Bounds.Size;
@@ -127,7 +145,7 @@ public sealed class FieldLayer : Canvas
         foreach (var field in page.Fields)
         {
             order++;
-            var control = vm.IsFormLayoutMode ? LayoutBox(vm, page, field, w, h, order) : Editor(vm, page, field, h);
+            var control = vm.IsFormLayoutMode ? LayoutBox(vm, page, field, w, h, order) : Editor(vm, page, field, h, _showFileValue);
             if (control is null) continue;
             SetLeft(control, field.Rect.Left * w);
             SetTop(control, field.Rect.Top * h);
@@ -214,7 +232,8 @@ public sealed class FieldLayer : Canvas
 
     // ── Fill ──────────────────────────────────────────────────────────────────
 
-    private static Control? Editor(MainViewModel vm, PageItemViewModel page, PdfFormWidget field, double pageH)
+    private static Control? Editor(MainViewModel vm, PageItemViewModel page, PdfFormWidget field, double pageH,
+        List<Action<IReadOnlyDictionary<(int, string, PdfFormFieldType), PdfFormWidget>>> showFileValue)
     {
         var fontSize = Math.Clamp(field.Rect.Height * pageH * 0.62, 5, 16);
         switch (field.Type)
@@ -247,37 +266,135 @@ public sealed class FieldLayer : Canvas
                     box.Classes.Add("calculated");
                     return box;
                 }
+                // A value is handed off only from text the
+                // user changed, never from text set here (focus, leave, a write landing). Every such set is made with
+                // `editing` up, and the hand-off runs on TextChanging, raised as the text is set (TextChanged is posted
+                // to the dispatcher, after `editing` is down again: a reformat raised it later and handed off its text).
                 var editing = false;
+                // Avalonia raises TextChanged for the text the editor is built with; that is no value typed (a
+                // write of it would now drop the field's appearance). Once the text changed, every
+                // change is (typed, then cleared back: still written).
+                var touched = false;
+                // The last value this editor handed off to be written; the field's
+                // value as far as this editor knows. Kept until that write is done
+                // (kept, refused or overtaken), not until a listing holds the same value: a later write through another
+                // widget of the field (same page) is the field's value then, and focus shows it.
+                string? handed = null;
+                var handOffs = 0; // values handed off so far
+                string Current() => handed ?? field.Value ?? "";
+                var focuses = 0; // focuses so far
+                // The widget as the page lists it now (a write since the editor was built), when it is still this field.
+                // From the page's widgets indexed for a refresh pass when given (the same match).
+                void Relist(IReadOnlyDictionary<(int, string, PdfFormFieldType), PdfFormWidget>? listed = null)
+                {
+                    var now = listed is not null
+                        ? listed.GetValueOrDefault((field.AnnotIndex, field.Name, field.Type))
+                        : page.Fields.FirstOrDefault(w => w.AnnotIndex == field.AnnotIndex && w.Name == field.Name && w.Type == field.Type);
+                    if (now is not null && !ReferenceEquals(now, field))
+                        field = now;
+                }
                 // Formatted fields show the formatted value; editing switches to the raw value, leaving parses it back.
+                string? focusText = null; // the raw value focus showed, no value typed
+                // The field's value as the file holds it now (or as last handed off, its write to come), shown
+                // as `shown` (focused: raw) with `editing` up: no value is handed off for it.
+                void ShowFileValue(bool focused, IReadOnlyDictionary<(int, string, PdfFormFieldType), PdfFormWidget>? listed = null)
+                {
+                    Relist(listed);
+                    var text = shown = FieldValueFormatter.ToDisplay(field.Format, field.Decimals, Current());
+                    if (!focused)
+                        focusText = null; // no focus, no raw value focus showed
+                    else if (field.Format is not (FieldFormat.None or FieldFormat.Date))
+                        text = focusText = text.Replace("€", "").Replace("%", "").Trim();
+                    if ((box.Text ?? "") == text) return;
+                    editing = true;
+                    box.Text = text;
+                    editing = false;
+                }
+                // A write landing on the page (another widget of the field)
+                // is shown at once, unless the user typed in this editor since its focus (that text is theirs).
+                showFileValue.Add(listed =>
+                {
+                    if (!touched) ShowFileValue(box.IsFocused, listed);
+                });
+                // Every write started is awaited, this editor's too: what it handed off is written or refused,
+                // unless it handed off another value meanwhile (its write still to come). The next focus lists the field.
+                // And so does the flush: focus came back before the write landed
+                // (the widget listed then held the value before it), and Current() falls back to the field's value.
+                async Task FlushAsync()
+                {
+                    var at = handOffs;
+                    await vm.FlushFieldEditAsync();
+                    if (handOffs != at) return;
+                    handed = null;
+                    Relist();
+                    // Focused again during the flush, nothing typed since: the file's value now
+                    // (another widget's write may have landed in this flush), not the value this editor handed off.
+                    if (!touched) ShowFileValue(box.IsFocused);
+                }
+                // A field shown empty that still holds a copy of a value beside /V (an
+                // appearance an older release's clear left, a stream value that cannot be read): leaving it, or Enter,
+                // writes it as shown even untouched, so the copy goes. A field with a value is not written untouched.
+                void WriteIfHoldingCopies()
+                {
+                    // As the page lists the field now: a write through another widget landed
+                    // while this one had focus (its page rebuilt, this editor left with it), it holds that value.
+                    if (!touched) Relist();
+                    if (!touched && !box.IsReadOnly && field.HoldsValueCopies && string.IsNullOrEmpty(field.Value) &&
+                        string.IsNullOrEmpty(box.Text))
+                        vm.SetPendingFieldEdit(page, field, "");
+                }
                 box.GotFocus += (_, _) =>
                 {
-                    if (field.Format is FieldFormat.None or FieldFormat.Date) return;
-                    editing = true;
-                    box.Text = FieldValueFormatter.ToDisplay(field.Format, field.Decimals, field.Value).Replace("€", "").Replace("%", "").Trim();
-                    editing = false;
+                    // A value written since the editor was built (typed, then left) is the
+                    // field's now: focus shows it and starts untouched (the value built with, shown again on focus, was
+                    // taken for typed and written back over the one written).
+                    focuses++;
+                    // Every focus starts untouched, from the value last handed off
+                    // when its write has not landed yet (focus back before it: the value built with, shown again with the
+                    // field still "touched", was queued and written back over the one handed off).
+                    touched = false;
+                    // Every format; the field's value written through another
+                    // widget of it on this page since (no editor rebuilt) is shown, not the value this editor showed before.
+                    ShowFileValue(focused: true);
                 };
-                box.TextChanged += (_, _) =>
+                box.TextChanging += (_, _) =>
                 {
                     MarkRequired();
-                    if (editing) return;
+                    if (editing) return; // text set here, not by the user
                     var raw = FieldValueFormatter.ToRaw(field.Format, field.DatePattern, box.Text ?? "");
+                    // Untouched while the text the user changed still stands for the file's
+                    // value (as stored, or as shown), not a value typed (text set here no longer comes this way;
+                    // the write of a value the file holds is no write, MainViewModel.Forms.cs Holds). An unparseable text is no such value (null == null took another one typed in a
+                    // field holding "TBD" for untouched: nothing written, then shown empty).
+                    if (!touched && (box.Text == shown || (focusText is not null && box.Text == focusText) || raw == Current() ||
+                                     (raw is not null && raw == FieldValueFormatter.ToRaw(field.Format, field.DatePattern, shown))))
+                        return;
+                    touched = true;
                     box.Classes.Set("invalid", raw is null);
-                    vm.SetPendingFieldEdit(page, field, raw ?? box.Text ?? "");
+                    handOffs++;
+                    vm.SetPendingFieldEdit(page, field, handed = raw ?? box.Text ?? "");
                 };
                 box.LostFocus += async (_, _) =>
                 {
-                    await vm.FlushFieldEditAsync();
-                    if (field.Format == FieldFormat.None || box.Classes.Contains("invalid")) return;
-                    var raw = FieldValueFormatter.ToRaw(field.Format, field.DatePattern, box.Text ?? "");
-                    editing = true;
-                    box.Text = FieldValueFormatter.ToDisplay(field.Format, field.Decimals, raw);
-                    editing = false;
+                    var focus = focuses;
+                    WriteIfHoldingCopies();
+                    await FlushAsync();
+                    // Focus came back during the flush: that focus owns the editor (what is typed since is touched).
+                    if (focus != focuses || box.Classes.Contains("invalid")) return;
+                    // The value typed is written. What
+                    // is shown now is the file's value, formatted, not the text typed: another widget's write may have
+                    // landed in the same flush (a clear), and the text typed, shown again, was handed off over it.
+                    // An unparseable value the file holds ("TBD") is shown as it holds it (a value typed that
+                    // does not parse is invalid: left above).
+                    touched = false;
+                    ShowFileValue(focused: false);
                 };
                 box.KeyDown += async (_, e) =>
                 {
                     if (e.Key != Key.Enter || field.IsMultiline) return;
                     e.Handled = true;
-                    await vm.FlushFieldEditAsync();
+                    WriteIfHoldingCopies();
+                    await FlushAsync();
                 };
                 return box;
 
@@ -325,6 +442,14 @@ public sealed class FieldLayer : Canvas
                 combo.SelectionChanged += async (_, _) =>
                 {
                     if (combo.SelectedItem is string value) await vm.SetFieldValueAsync(page, field, value);
+                };
+                // A list or combo box shown with nothing chosen that still holds a copy of a
+                // choice (selected indices, an appearance): leaving it writes it as shown (no choice), so the copy goes.
+                combo.LostFocus += async (_, _) =>
+                {
+                    if (combo.IsDropDownOpen || combo.IsKeyboardFocusWithin) return; // into its own list
+                    if (field.HoldsValueCopies && string.IsNullOrEmpty(field.Value) && combo.SelectedItem is null)
+                        await vm.SetFieldValueAsync(page, field, "");
                 };
                 return combo;
 
