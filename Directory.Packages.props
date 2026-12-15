@@ -46,5 +46,8 @@
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <PackageVersion Include="Moq" Version="4.21.0" />
+    <!-- App UI tests only (tests/Hisui.Pdf.App.Tests): Avalonia's headless platform, same version as the app's Avalonia.
+         Not Avalonia.Headless.XUnit: 12.1.4 is built against xunit.v3.extensibility.core 3.2.2, xunit.v3 here is 4.x. -->
+    <PackageVersion Include="Avalonia.Headless" Version="12.1.4" />
   </ItemGroup>
 </Project>

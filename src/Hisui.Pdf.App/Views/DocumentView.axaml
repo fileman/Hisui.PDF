@@ -25,6 +25,9 @@
         <KeyBinding Gesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
         <KeyBinding Gesture="Ctrl+Subtract" Command="{Binding ZoomOutCommand}" />
         <KeyBinding Gesture="Ctrl+D0" Command="{Binding ZoomActualCommand}" />
+        <!-- View modes. F11 / F5 / Ctrl+L and Esc are free elsewhere in the app. Ctrl+1..5, Ctrl+Shift+N, F5 and Ctrl+L
+             are handled in code-behind (OnWindowKeyDown) so they never fire while typing in a text box. -->
+        <KeyBinding Gesture="F11" Command="{Binding ToggleFullScreenCommand}" />
     </UserControl.KeyBindings>
 
     <UserControl.Resources>
@@ -52,6 +55,12 @@
         <StreamGeometry x:Key="IconCompress">M8 2v6 M5.5 5.5L8 8l2.5-2.5 M4 11.5h8 M4 13.5h8</StreamGeometry>
         <StreamGeometry x:Key="IconPages">M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z</StreamGeometry>
         <StreamGeometry x:Key="IconTools">M3 5h10 M3 11h10 M6 3v4 M10 9v4</StreamGeometry>
+        <StreamGeometry x:Key="IconBlankPage">M4 2h6l2.5 2.5V14H4z M8 7v4 M6 9h4</StreamGeometry>
+        <StreamGeometry x:Key="IconDuplicate">M5.5 5h7v9h-7z M3.5 11V2h7</StreamGeometry>
+        <StreamGeometry x:Key="IconReplace">M2.5 5.5h9 M9 3l2.5 2.5L9 8 M13.5 10.5h-9 M7 8l-2.5 2.5L7 13</StreamGeometry>
+        <StreamGeometry x:Key="IconMoveTo">M2 8h8.5 M8 5l3 3-3 3 M13.5 3v10</StreamGeometry>
+        <StreamGeometry x:Key="IconCrop">M4.5 1.5v10h10 M1.5 4.5h10v10</StreamGeometry>
+        <StreamGeometry x:Key="IconPageLabel">M2 8.5l6.5-6.5H14v5.5L7.5 14z M10.8 5.2h.01</StreamGeometry>
 
         <!-- Annotation tool glyphs (16-unit coordinate space, stroked, no fill) -->
         <StreamGeometry x:Key="IconHighlight">M5 11l6-6 3 3-6 6H5z M3 14h10</StreamGeometry>
@@ -87,9 +96,53 @@
         <StreamGeometry x:Key="IconReplaceOne">M2.5 4h6 M2.5 7h4 M9.5 9.5h4v4h-4z M5 9.5v2.5h3 M6.5 10.5L8 12l-1.5 1.5</StreamGeometry>
         <StreamGeometry x:Key="IconReplaceAll">M2.5 3h6 M2.5 5.5h6 M2.5 8h4 M9.5 9.5h4v4h-4z M5 10v2.5h3 M6.5 11L8 12.5 6.5 14</StreamGeometry>
         <StreamGeometry x:Key="IconFitWidth">M2 3v10 M14 3v10 M4.5 8h7 M6 6.5L4.5 8 6 9.5 M10 6.5l1.5 1.5L10 9.5</StreamGeometry>
-        <StreamGeometry x:Key="IconFitPage">M4 2h8v12H4z M6.5 5.5v5 M9.5 5.5v5</StreamGeometry>
+        <StreamGeometry x:Key="IconFitPage">M5 4h6v8H5z M1.5 4.5v-3h3 M11.5 1.5h3v3 M14.5 11.5v3h-3 M4.5 14.5h-3v-3</StreamGeometry>
+        <StreamGeometry x:Key="IconFitHeight">M3 2h10 M3 14h10 M8 4.5v7 M6.5 6L8 4.5 9.5 6 M6.5 10L8 11.5 9.5 10</StreamGeometry>
+        <StreamGeometry x:Key="IconSpread">M1.5 3h6v10h-6z M8.5 3h6v10h-6z</StreamGeometry>
+        <StreamGeometry x:Key="IconViewOptions">M1.5 8C3.5 4.5 12.5 4.5 14.5 8C12.5 11.5 3.5 11.5 1.5 8z M8 6.2a1.8 1.8 0 1 0 .01 0</StreamGeometry>
+        <StreamGeometry x:Key="IconExitFullScreen">M6 2v4H2 M10 2v4h4 M6 14v-4H2 M10 14v-4h4</StreamGeometry>
         <StreamGeometry x:Key="IconContinuous">M4 1.5h8v5H4z M4 9.5h8v5H4z</StreamGeometry>
         <StreamGeometry x:Key="IconSinglePage">M4 2h8v12H4z</StreamGeometry>
+
+        <!-- One page with its overlay layers, turned by its rotation: the continuous stack and the two-page views.
+             The colour layer lies right over the render, under the overlays (which keep their own colours). -->
+        <DataTemplate x:Key="PageTemplate" x:DataType="vm:PageItemViewModel">
+            <LayoutTransformControl HorizontalAlignment="Center">
+                <LayoutTransformControl.LayoutTransform>
+                    <RotateTransform Angle="{Binding RotationAngle}" />
+                </LayoutTransformControl.LayoutTransform>
+                <Border Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
+                        Background="{DynamicResource RibbonPageBrush}">
+                    <Panel>
+                        <!-- The thumbnail stands in (blurry) until the full render arrives and covers it. -->
+                        <Image Source="{Binding Thumbnail}" Stretch="Fill" />
+                        <Image Source="{Binding Preview}" Stretch="Fill" />
+                        <views:PageColorLayer Source="{Binding Preview}" />
+                        <views:CropShade Crop="{Binding CropFraction}" />
+                        <views:SearchMarkLayer Marks="{Binding SearchMarks}" />
+                        <views:TextSelectionLayer Page="{Binding}" />
+                        <views:LinkLayer Page="{Binding}" />
+                        <views:FieldLayer Page="{Binding}" />
+                        <views:CommentLayer Page="{Binding}" />
+                        <views:AnnotationLayer Page="{Binding}" />
+                    </Panel>
+                </Border>
+            </LayoutTransformControl>
+        </DataTemplate>
+
+        <!-- A row of the continuous two-page view: its one or two pages side by side, centred on their middles. -->
+        <DataTemplate x:Key="SpreadRowTemplate" x:DataType="vm:SpreadRow">
+            <ItemsControl ItemsSource="{Binding Pages}" ItemTemplate="{StaticResource PageTemplate}" HorizontalAlignment="Center">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <views:SpreadPanel Gap="{x:Static vm:MainViewModel.PageGap}" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </DataTemplate>
+
+        <views:StackItemTemplate x:Key="StackTemplate" Page="{StaticResource PageTemplate}" Row="{StaticResource SpreadRowTemplate}"
+                                 Gap="{x:Static vm:MainViewModel.PageGap}" />
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -317,7 +370,12 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource RibbonSubtleTextBrush}" />
-            <Setter Property="FontFeatures" Value="+tnum" />
+            <!-- "+tnum" written out: parsing the string builds a compiled Regex (~20 ms of startup, see FontFeature.Parse). -->
+            <Setter Property="FontFeatures">
+                <FontFeatureCollection>
+                    <FontFeature Tag="tnum" Value="1" />
+                </FontFeatureCollection>
+            </Setter>
         </Style>
         <Style Selector="Border.floating TextBox">
             <Setter Property="Height" Value="30" />
@@ -550,6 +608,10 @@
             <Setter Property="BorderBrush" Value="#C42B1C" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
+        <!-- Calculated fields are not typed in: a neutral fill, also when focused -->
+        <Style Selector="TextBox.field.calculated /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#EEF0F3" />
+        </Style>
         <Style Selector="ToggleButton.field /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#E8F0FE" />
             <Setter Property="BorderBrush" Value="#5A86D0" />
@@ -567,7 +629,7 @@
         <DockPanel>
 
             <!-- ── Command bar ── -->
-            <Border DockPanel.Dock="Top" Height="40"
+            <Border DockPanel.Dock="Top" Height="40" IsVisible="{Binding ShowChrome}"
                     Background="{DynamicResource RibbonTabStripBrush}"
                     BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,0,1">
                 <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto">
@@ -632,7 +694,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Left rail: panel toggles -->
-                <Border Grid.Column="0" Background="{DynamicResource RibbonTabStripBrush}"
+                <Border Grid.Column="0" Background="{DynamicResource RibbonTabStripBrush}" IsVisible="{Binding ShowChrome}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
                     <StackPanel Spacing="4" Margin="0,8" HorizontalAlignment="Center">
                         <ToggleButton Classes="rail" IsChecked="{Binding IsThumbnailPanelOpen}"
@@ -726,13 +788,39 @@
                                 <Viewbox Classes="rail-caption"><TextBlock Classes="rail-caption" Text="{loc:Tr Rail.Bookmarks}" /></Viewbox>
                             </StackPanel>
                         </ToggleButton>
+                        <ToggleButton Classes="rail" Command="{Binding ToggleToolPanelCommand}"
+                                      CommandParameter="{x:Static vm:RibbonTab.Attachments}"
+                                      ToolTip.Tip="{loc:Tr Rail.Attachments}" AutomationProperties.Name="{loc:Tr Rail.Attachments}">
+                            <ToggleButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{x:Static BoolConverters.And}">
+                                    <Binding Path="IsToolPanelOpen" />
+                                    <Binding Path="RibbonTab" Converter="{StaticResource EnumToBool}" ConverterParameter="Attachments" />
+                                </MultiBinding>
+                            </ToggleButton.IsChecked>
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <Path Classes="glyph" Width="18" Height="18" Data="M11 4.5L5.8 9.7a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.6 7.7a4.5 4.5 0 0 0 6.4 6.4l3.5-3.5" />
+                                <Viewbox Classes="rail-caption"><TextBlock Classes="rail-caption" Text="{loc:Tr Rail.Attachments}" /></Viewbox>
+                            </StackPanel>
+                        </ToggleButton>
                     </StackPanel>
                 </Border>
 
                 <!-- Tool panel: the tool set picked on the rail -->
-                <Border Grid.Column="1" IsVisible="{Binding IsToolPanelOpen}"
+                <Border Grid.Column="1"
                         Background="{DynamicResource RibbonBarBrush}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
+                    <Border.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsToolPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </Border.IsVisible>
+                    <!-- Built the first time the panel opens (DocumentView.ApplyPanelLayout sets the child once, a plain control
+                         that stays when the view moves between tabs, panes and windows): hidden at start, it was a large
+                         share of the view's construction and styling before the first frame. -->
+                    <Decorator x:Name="ToolPanelHost">
+                        <Decorator.Resources>
+                            <DataTemplate x:Key="ToolPanelTemplate" x:DataType="vm:MainViewModel">
                     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                         <Panel Margin="10,6,10,12">
 
@@ -768,16 +856,58 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.MoveDown.Tooltip}" />
                                     </StackPanel>
                                 </Button>
+                                <Button Classes="ribbon-small" Command="{Binding MovePagesToCommand}" ToolTip.Tip="{loc:Tr Cmd.MoveTo.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconMoveTo}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.MoveTo}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Classes="ribbon-small" Command="{Binding DeleteSelectedCommand}" ToolTip.Tip="{loc:Tr Cmd.Delete.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Delete}" />
                                     </StackPanel>
                                 </Button>
+                                <Button Classes="ribbon-small" Command="{Binding DuplicatePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Duplicate.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDuplicate}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Duplicate}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding InsertBlankPageCommand}" ToolTip.Tip="{loc:Tr Cmd.InsertBlank.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconBlankPage}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.InsertBlank}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Classes="ribbon-small" Command="{Binding AddFilesCommand}" ToolTip.Tip="{loc:Tr Cmd.Add.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconAdd}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Add}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding InsertImagesCommand}" ToolTip.Tip="{loc:Tr Cmd.InsertImages.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconImage}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.InsertImages}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding ReplacePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Replace.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconReplace}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Replace}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding CropPagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Crop.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconCrop}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Crop}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding EditPageLabelsCommand}" ToolTip.Tip="{loc:Tr Cmd.PageLabels.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconPageLabel}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.PageLabels}" />
                                     </StackPanel>
                                 </Button>
                                 <Button Classes="ribbon-small" Command="{Binding ExtractSelectedCommand}" ToolTip.Tip="{loc:Tr Cmd.Extract.Tooltip}">
@@ -811,6 +941,37 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Tool.Watermark}" />
                                     </StackPanel>
                                 </Button>
+                                <!-- Edit objects: a mode over the selected page (its own group: the annotation tools are exclusive with it in the view model) -->
+                                <RadioButton Classes="tool" GroupName="ObjectEditTool" ToolTip.Tip="{loc:Tr ObjectEdit.Tool.Tooltip}"
+                                             IsEnabled="{Binding IsDocumentLoaded}"
+                                             IsChecked="{Binding IsObjectEditMode, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="M2 5V2h3 M7 2h2 M11 2h3v3 M14 7v2 M14 11v3h-3 M9 14H7 M5 14H2v-3 M2 9V7 M5.5 5.5h5v5h-5z" />
+                                        <TextBlock Text="{loc:Tr ObjectEdit.Tool}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <StackPanel Spacing="2" IsVisible="{Binding IsObjectEditMode}">
+                                    <TextBlock Classes="dialog-hint" Text="{Binding ObjectEditSummary}" TextWrapping="Wrap" FontSize="11" Margin="8,4,8,0" />
+                                    <TextBlock Text="{Binding SelectedObjectText}" TextWrapping="Wrap" FontSize="11.5" Margin="8,4" />
+                                    <Button Classes="ribbon-small" Command="{Binding ReplaceSelectedImageCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.ReplaceImage.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconImage}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.ReplaceImage}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding DeleteSelectedObjectCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.Delete.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.Delete}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding ExitObjectEditCommand}" ToolTip.Tip="{loc:Tr ObjectEdit.Exit.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="13" Height="13" Data="M1 1l9 9M10 1l-9 9" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr ObjectEdit.Exit}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                                     </StackPanel>
                                 </Expander>
                                 <Expander Classes="panel-section" IsExpanded="True">
@@ -847,6 +1008,12 @@
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconLock}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Protect}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding RemoveHiddenInformationCommand}" ToolTip.Tip="{loc:Tr Cmd.RemoveHidden.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="M3 4h10 M6 4V2.5h4V4 M4.5 4l.8 9.5h5.4l.8-9.5 M7 6.5v5 M9 6.5v5" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.RemoveHidden}" />
                                     </StackPanel>
                                 </Button>
                                 <Button Classes="ribbon-small" Command="{Binding RedactPatternsCommand}" ToolTip.Tip="{loc:Tr Redact.Tooltip}">
@@ -927,6 +1094,27 @@
                                         <TextBlock Text="{loc:Tr Tool.Highlight}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Underline.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Underline, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Underline}" />
+                                        <TextBlock Text="{loc:Tr Tool.Underline}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.StrikeOut.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=StrikeOut, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.StrikeOut}" />
+                                        <TextBlock Text="{loc:Tr Tool.StrikeOut}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Squiggly.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Squiggly, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Squiggly}" />
+                                        <TextBlock Text="{loc:Tr Tool.Squiggly}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.OcrSelection.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=OcrSelection, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -948,6 +1136,48 @@
                                         <TextBlock Text="{loc:Tr Tool.Rectangle}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Ellipse.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Ellipse, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Ellipse}" />
+                                        <TextBlock Text="{loc:Tr Tool.Ellipse}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Line.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Line, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Line}" />
+                                        <TextBlock Text="{loc:Tr Tool.Line}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Arrow.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Arrow, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Arrow}" />
+                                        <TextBlock Text="{loc:Tr Tool.Arrow}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Polygon.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Polygon, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Polygon}" />
+                                        <TextBlock Text="{loc:Tr Tool.Polygon}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Polyline.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Polyline, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Polyline}" />
+                                        <TextBlock Text="{loc:Tr Tool.Polyline}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Ink.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Ink, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Ink}" />
+                                        <TextBlock Text="{loc:Tr Tool.Ink}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.FreeText.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=FreeText, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -960,6 +1190,13 @@
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconStickyNote}" />
                                         <TextBlock Text="{loc:Tr Tool.StickyNote}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Stamp.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Stamp, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Stamp}" />
+                                        <TextBlock Text="{loc:Tr Tool.Stamp}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.TextEdit.Tooltip}"
@@ -1000,6 +1237,7 @@
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconHighlight}" IsVisible="{Binding IsHighlight}" />
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconRectangle}" IsVisible="{Binding IsRectangle}" />
                                                     <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconImage}" IsVisible="{Binding IsImage}" />
+                                                    <Path Classes="glyph-tool" Width="15" Height="15" Data="{Binding MarkupGlyph}" IsVisible="{Binding IsMarkup}" />
                                                 </Panel>
                                                 <StackPanel VerticalAlignment="Center" Spacing="1">
                                                     <TextBlock Text="{Binding Kind}" FontSize="10.5" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
@@ -1109,6 +1347,45 @@
                                                 <TextBlock Grid.Column="1" Text="{Binding PageLabel}" FontSize="10.5" Margin="6,0,0,0"
                                                            Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                             </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+
+                            <!-- ATTACHMENTS: files embedded in the document; extracting saves a copy, never opens it -->
+                            <StackPanel Spacing="4"
+                                        IsVisible="{Binding RibbonTab, Converter={StaticResource EnumToBool}, ConverterParameter=Attachments}">
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Attachments.Section}" />
+                                <Button Classes="ribbon-small" Command="{Binding AddAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Add.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconAdd}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Add}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding ExtractAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Extract.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconExtract}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Extract}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding RemoveAttachmentCommand}" ToolTip.Tip="{loc:Tr Attachments.Remove.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconDelete}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Attachments.Remove}" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Classes="dialog-hint" Text="{loc:Tr Attachments.Empty}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
+                                           IsVisible="{Binding !AttachmentRows.Count}" />
+                                <ListBox ItemsSource="{Binding AttachmentRows}" SelectedItem="{Binding SelectedAttachment, Mode=TwoWay}"
+                                         Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AttachmentRow">
+                                            <StackPanel Spacing="1" ToolTip.Tip="{Binding Description}">
+                                                <TextBlock Text="{Binding Name}" FontSize="12" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Details}" FontSize="10.5" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
+                                                <TextBlock Text="{Binding Description}" IsVisible="{Binding HasDescription}" FontSize="10.5"
+                                                           TextWrapping="Wrap" MaxHeight="48" Foreground="{DynamicResource RibbonSubtleTextBrush}" />
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
@@ -1325,23 +1602,65 @@
 
                         </Panel>
                     </ScrollViewer>
+                            </DataTemplate>
+                        </Decorator.Resources>
+                    </Decorator>
                 </Border>
 
                 <!-- Thumbnail panel -->
-                <Border Grid.Column="2" IsVisible="{Binding IsThumbnailPanelOpen}"
+                <Border Grid.Column="2"
                         Background="{DynamicResource RibbonThumbPanelBrush}"
                         BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,1,0">
+                    <Border.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsThumbnailPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </Border.IsVisible>
                     <DockPanel Margin="14,14" IsVisible="{Binding IsDocumentLoaded}">
                         <TextBlock DockPanel.Dock="Top" Text="{Binding PageCountLabel}"
                                    FontSize="11" FontWeight="SemiBold" LetterSpacing="1"
                                    Foreground="{DynamicResource RibbonCaptionBrush}" Margin="2,0,0,12" />
-                        <ListBox x:Name="ThumbList" Classes="thumbs"
+                      <Panel>
+                        <!-- Ctrl/Shift extend the selection; drag moves the selected pages (code-behind); the context
+                             menu (right click, Shift+F10, Menu key) and the keys below reach every page command. -->
+                        <ListBox x:Name="ThumbList" Classes="thumbs" SelectionMode="Multiple"
                                  ItemsSource="{Binding Pages}"
                                  SelectedItem="{Binding SelectedPage, Mode=TwoWay}"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="{loc:Tr Thumbs.Name}">
+                            <ListBox.KeyBindings>
+                                <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectedCommand}" />
+                                <KeyBinding Gesture="Alt+Up" Command="{Binding MoveUpCommand}" />
+                                <KeyBinding Gesture="Alt+Down" Command="{Binding MoveDownCommand}" />
+                                <KeyBinding Gesture="Ctrl+D" Command="{Binding DuplicatePagesCommand}" />
+                            </ListBox.KeyBindings>
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="{loc:Tr Cmd.RotateRight.Tooltip}" Command="{Binding RotateRightCommand}" InputGesture="Ctrl+R" />
+                                    <MenuItem Header="{loc:Tr Cmd.RotateLeft.Tooltip}" Command="{Binding RotateLeftCommand}" InputGesture="Ctrl+Shift+R" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Duplicate}" Command="{Binding DuplicatePagesCommand}" InputGesture="Ctrl+D" />
+                                    <MenuItem Header="{loc:Tr Cmd.InsertBlank}" Command="{Binding InsertBlankPageCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Add}" Command="{Binding AddFilesCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Replace}" Command="{Binding ReplacePagesCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveUp.Tooltip}" Command="{Binding MoveUpCommand}" InputGesture="Alt+Up" />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveDown.Tooltip}" Command="{Binding MoveDownCommand}" InputGesture="Alt+Down" />
+                                    <MenuItem Header="{loc:Tr Cmd.MoveTo}" Command="{Binding MovePagesToCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Crop}" Command="{Binding CropPagesCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.PageLabels}" Command="{Binding EditPageLabelsCommand}" />
+                                    <MenuItem Header="{loc:Tr Cmd.Extract}" Command="{Binding ExtractSelectedCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="{loc:Tr Cmd.Delete}" Command="{Binding DeleteSelectedCommand}" InputGesture="Delete" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <!-- Virtualized: only the thumbnails on screen get a container (a long document's open and undo
+                                 built one per page). Laid out as the WrapPanel it replaces. -->
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
+                                    <views:VirtualizingWrapPanel />
                                 </ItemsPanelTemplate>
                             </ListBox.ItemsPanel>
                             <ListBox.ItemTemplate>
@@ -1351,27 +1670,51 @@
                                                 BorderBrush="#22000000" BorderThickness="1"
                                                 CornerRadius="3" Width="{Binding ThumbWidth}" Height="{Binding ThumbHeight}"
                                                 ClipToBounds="True" HorizontalAlignment="Center">
-                                            <Image Source="{Binding Thumbnail}"
-                                                   Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
-                                                   Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                   RenderTransformOrigin="50%,50%">
-                                                <Image.RenderTransform>
-                                                    <RotateTransform Angle="{Binding RotationAngle}" />
-                                                </Image.RenderTransform>
-                                            </Image>
+                                            <Panel>
+                                                <Image Source="{Binding Thumbnail}"
+                                                       Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                                                       Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       RenderTransformOrigin="50%,50%">
+                                                    <Image.RenderTransform>
+                                                        <RotateTransform Angle="{Binding RotationAngle}" />
+                                                    </Image.RenderTransform>
+                                                </Image>
+                                                <!-- What the page's crop hides, turned with the image -->
+                                                <views:CropShade Crop="{Binding CropFraction}"
+                                                                 Width="{Binding ImageWidth}" Height="{Binding ImageHeight}"
+                                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                 RenderTransformOrigin="50%,50%">
+                                                    <views:CropShade.RenderTransform>
+                                                        <RotateTransform Angle="{Binding RotationAngle}" />
+                                                    </views:CropShade.RenderTransform>
+                                                </views:CropShade>
+                                            </Panel>
                                         </Border>
-                                        <TextBlock Text="{Binding PageNumber}" FontSize="11.5"
-                                                   HorizontalAlignment="Center"
+                                        <TextBlock Text="{Binding Label}" FontSize="11.5"
+                                                   HorizontalAlignment="Center" MaxWidth="110" TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{Binding PageNumber}"
                                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                     </StackPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                        <!-- Insertion marker of a thumbnail drag (code-behind) -->
+                        <Canvas x:Name="ThumbDropLayer" IsHitTestVisible="False" ClipToBounds="True">
+                            <Rectangle x:Name="ThumbDropMarker" IsVisible="False" Fill="{DynamicResource RibbonAccentBrush}" RadiusX="1.5" RadiusY="1.5" />
+                        </Canvas>
+                      </Panel>
                     </DockPanel>
                 </Border>
 
-                <GridSplitter Grid.Column="3" Width="5" IsVisible="{Binding IsThumbnailPanelOpen}"
-                              Background="{DynamicResource RibbonDividerBrush}" />
+                <GridSplitter Grid.Column="3" Width="5"
+                              Background="{DynamicResource RibbonDividerBrush}">
+                    <GridSplitter.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="IsThumbnailPanelOpen" />
+                            <Binding Path="ShowChrome" />
+                        </MultiBinding>
+                    </GridSplitter.IsVisible>
+                </GridSplitter>
 
                 <!-- Page preview + annotation overlay -->
                 <Border Grid.Column="4" Background="{DynamicResource RibbonPreviewBrush}">
@@ -1398,35 +1741,14 @@
                     <!-- Continuous view: every page stacked; previews load lazily as pages near the viewport (code-behind) -->
                     <ScrollViewer x:Name="ContinuousScroll" IsVisible="{Binding ShowContinuousPages}"
                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                        <ItemsControl x:Name="ContinuousItems" ItemsSource="{Binding Pages}" Margin="16" HorizontalAlignment="Center">
-                            <!-- Virtualized: only pages on screen get a container (and their overlay layers). -->
+                        <ItemsControl x:Name="ContinuousItems" ItemsSource="{Binding StackItems}" Margin="16" HorizontalAlignment="Center"
+                                      ItemTemplate="{StaticResource StackTemplate}">
+                            <!-- Virtualized: only pages (or two-page rows) on screen get a container and their overlay layers. -->
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <VirtualizingStackPanel />
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:PageItemViewModel">
-                                    <LayoutTransformControl Margin="0,0,0,12" HorizontalAlignment="Center">
-                                        <LayoutTransformControl.LayoutTransform>
-                                            <RotateTransform Angle="{Binding RotationAngle}" />
-                                        </LayoutTransformControl.LayoutTransform>
-                                        <Border Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
-                                                Background="{DynamicResource RibbonPageBrush}">
-                                            <Panel>
-                                                <!-- The thumbnail stands in (blurry) until the full render arrives and covers it. -->
-                                                <Image Source="{Binding Thumbnail}" Stretch="Fill" />
-                                                <Image Source="{Binding Preview}" Stretch="Fill" />
-                                                <views:TextSelectionLayer Page="{Binding}" />
-                                                <views:LinkLayer Page="{Binding}" />
-                                                <views:FieldLayer Page="{Binding}" />
-                                                <views:CommentLayer Page="{Binding}" />
-                                                <views:AnnotationLayer Page="{Binding}" />
-                                            </Panel>
-                                        </Border>
-                                    </LayoutTransformControl>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
 
@@ -1445,6 +1767,14 @@
                                    Height="{Binding PreviewDisplayHeight}"
                                    HorizontalAlignment="Left" VerticalAlignment="Top">
                             </Image>
+                            <views:PageColorLayer Source="{Binding PreviewImage}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
+                            <views:CropShade Crop="{Binding SelectedPage.CropFraction}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
 
             <!-- Search-match highlight layer (over the image, under the annotation canvas) -->
                             <ItemsControl x:Name="HighlightLayer" ItemsSource="{Binding Highlights}"
@@ -1500,6 +1830,11 @@
                                     Width="{Binding #PreviewImageControl.Bounds.Width}"
                                     Height="{Binding #PreviewImageControl.Bounds.Height}">
                             </views:AnnotationLayer>
+                            <!-- Edit objects mode: outlines of the page's objects to select, move, resize, delete (code-behind) -->
+                            <views:ObjectEditLayer Page="{Binding SelectedPage}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                    Height="{Binding #PreviewImageControl.Bounds.Height}" />
 
                             <Canvas x:Name="AnnotationCanvas"
                                     Background="Transparent"
@@ -1509,7 +1844,11 @@
                                     IsVisible="{Binding CanAnnotate}"
                                     IsEnabled="{Binding CanAnnotate}"
                                     Cursor="{Binding CanvasCursor}">
-                                <Rectangle IsVisible="{Binding IsDragging}"
+                                <!-- A review-markup drawing in progress (line, polygon, ink, words under a text-markup drag) -->
+                                <views:MarkupShape Model="{Binding Sketch}" IsHitTestVisible="False"
+                                                   Width="{Binding #PreviewImageControl.Bounds.Width}"
+                                                   Height="{Binding #PreviewImageControl.Bounds.Height}" />
+                                <Rectangle IsVisible="{Binding ShowDragRect}"
                                            Canvas.Left="{Binding DragRect.X}"
                                            Canvas.Top="{Binding DragRect.Y}"
                                            Width="{Binding DragRect.Width}"
@@ -1520,6 +1859,20 @@
 
                         </Grid>
                         </LayoutTransformControl>
+                    </ScrollViewer>
+
+                    <!-- Two-page view, one spread at a time: the selected page's spread; previous / next move by spread. -->
+                    <ScrollViewer x:Name="SpreadScroll" IsVisible="{Binding ShowSpreadPage}"
+                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="SpreadItems" ItemsSource="{Binding CurrentSpreadPages}" Margin="16"
+                                      HorizontalAlignment="Center" VerticalAlignment="Top"
+                                      ItemTemplate="{StaticResource PageTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <views:SpreadPanel Gap="{x:Static vm:MainViewModel.PageGap}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
                     </ScrollViewer>
 
                     <!-- ── Find widget: floats top-right over the page (Ctrl+F, Ctrl+H for replace, Esc closes) ── -->
@@ -1607,7 +1960,7 @@
                     </Border>
 
                     <!-- ── View toolbar: floats bottom-centre over the page — pages · zoom · fit · layout ── -->
-                    <Border Classes="floating" Padding="4" Margin="0,0,0,18"
+                    <Border x:Name="ViewBar" Classes="floating" Padding="4" Margin="0,0,0,18"
                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
                             IsVisible="{Binding IsDocumentLoaded}" AutomationProperties.Name="{loc:Tr ViewBar.Title}">
                         <StackPanel Orientation="Horizontal" Spacing="1">
@@ -1619,7 +1972,7 @@
                                     ToolTip.Tip="{loc:Tr ViewBar.PrevPage}" AutomationProperties.Name="{loc:Tr ViewBar.PrevPage}">
                                 <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconChevronLeft}" />
                             </Button>
-                            <TextBox x:Name="PageNumberBox" Width="44" Height="28" MinHeight="28" Padding="4,0"
+                            <TextBox x:Name="PageNumberBox" MinWidth="44" MaxWidth="96" Height="28" MinHeight="28" Padding="4,0"
                                      TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12.5"
                                      Text="{Binding PageNumberText, UpdateSourceTrigger=LostFocus}"
                                      KeyDown="OnPageNumberKeyDown"
@@ -1657,8 +2010,9 @@
                                         <MenuItem Header="200%" Command="{Binding SetZoomPercentCommand}" CommandParameter="200" />
                                         <MenuItem Header="400%" Command="{Binding SetZoomPercentCommand}" CommandParameter="400" />
                                         <Separator />
-                                        <MenuItem Header="{loc:Tr Zoom.FitWidth}"  Command="{Binding FitWidthCommand}" />
-                                        <MenuItem Header="{loc:Tr Zoom.FitHeight}" Command="{Binding FitHeightCommand}" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitPage}"   Command="{Binding FitPageCommand}" InputGesture="Ctrl+D1" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitWidth}"  Command="{Binding FitWidthCommand}" InputGesture="Ctrl+D2" />
+                                        <MenuItem Header="{loc:Tr Zoom.FitHeight}" Command="{Binding FitHeightCommand}" InputGesture="Ctrl+D3" />
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
@@ -1675,12 +2029,28 @@
                             </Button>
                             <Button Classes="fw" Command="{Binding FitHeightCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.FitHeight}" AutomationProperties.Name="{loc:Tr Zoom.FitHeight}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitHeight}" />
+                            </Button>
+                            <Button Classes="fw" Command="{Binding FitPageCommand}"
+                                    ToolTip.Tip="{loc:Tr Zoom.FitPage.Tooltip}" AutomationProperties.Name="{loc:Tr Zoom.FitPage}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitPage}" />
                             </Button>
                             <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsContinuousView}"
                                           ToolTip.Tip="{loc:Tr View.Continuous}" AutomationProperties.Name="{loc:Tr View.Continuous}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconContinuous}" />
                             </ToggleButton>
+                            <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsSpreadView}"
+                                          ToolTip.Tip="{loc:Tr View.TwoPage.Tooltip}" AutomationProperties.Name="{loc:Tr View.TwoPage}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconSpread}" />
+                            </ToggleButton>
+                            <Button Classes="fw" Click="OnViewOptionsClick"
+                                    ToolTip.Tip="{loc:Tr View.Options}" AutomationProperties.Name="{loc:Tr View.Options}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconViewOptions}" />
+                            </Button>
+                            <Button Classes="fw" Command="{Binding ToggleFullScreenCommand}" IsVisible="{Binding IsFullScreen}"
+                                    ToolTip.Tip="{loc:Tr View.ExitFullScreen}" AutomationProperties.Name="{loc:Tr View.ExitFullScreen}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconExitFullScreen}" />
+                            </Button>
                         </StackPanel>
                     </Border>
 
@@ -1701,6 +2071,8 @@
                                        TextAlignment="Center" />
                             <Button Content="{loc:Tr Empty.OpenButton}" Command="{Binding OpenCommand}"
                                     Classes="primary" Padding="22,9" HorizontalAlignment="Center" />
+                            <Button Content="{loc:Tr Menu.CreateFromImages}" Command="{Binding CreatePdfFromImagesCommand}"
+                                    Classes="recent-link" HorizontalAlignment="Center" />
                         </StackPanel>
 
                         <Grid IsVisible="{Binding HasRecentFiles}" RowDefinitions="Auto,Auto,Auto,*" Margin="28,20,28,8">
@@ -1827,6 +2199,23 @@
                         HorizontalAlignment="Center"
                         IsVisible="{Binding CanCancel}" />
             </StackPanel>
+        </Border>
+
+        <!-- Presentation: the selected page fit to a black full screen, read-only (no overlays, keys and pointer in
+             code-behind). Shows the single-page render, in the page display colours. -->
+        <Border x:Name="PresentationLayer" ZIndex="200" Background="Black" Focusable="True"
+                IsVisible="{Binding IsPresenting}" AutomationProperties.Name="{loc:Tr View.Presentation}">
+            <Viewbox Stretch="Uniform" StretchDirection="Both">
+                <LayoutTransformControl>
+                    <LayoutTransformControl.LayoutTransform>
+                        <RotateTransform Angle="{Binding PreviewRotationAngle}" />
+                    </LayoutTransformControl.LayoutTransform>
+                    <Panel Width="{Binding PreviewDisplayWidth}" Height="{Binding PreviewDisplayHeight}">
+                        <Image Source="{Binding PreviewImage}" Stretch="Fill" />
+                        <views:PageColorLayer Source="{Binding PreviewImage}" />
+                    </Panel>
+                </LayoutTransformControl>
+            </Viewbox>
         </Border>
     </Grid>
 </UserControl>

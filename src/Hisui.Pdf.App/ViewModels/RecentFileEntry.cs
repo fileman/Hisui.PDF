@@ -26,6 +26,9 @@ public sealed partial class RecentFileEntry(string fullPath, bool isPinned = fal
     /// <summary>Last write time found by the check (default until then).</summary>
     public DateTime LastWriteTime { get; private set; }
 
+    /// <summary>Size in bytes found by the check; null until then or when the file is gone.</summary>
+    public long? Length => _length;
+
     /// <summary>Size, <c>missingText</c> ("Not found") when the file is gone, empty until checked.</summary>
     public string SizeText => !Exists ? missingText : _length is { } bytes ? FormatSize(bytes) : "";
 

@@ -42,8 +42,34 @@ internal static partial class PdfiumNative
     [LibraryImport(Lib)]
     public static partial int FPDF_GetPageCount(IntPtr document);
 
+    /// <summary><c>FPDF_ERR_PASSWORD</c>: the password is required or wrong.</summary>
+    public const int ErrPassword = 4;
+
+    /// <summary><c>FPDF_REMOVE_SECURITY</c> (fpdf_save.h): save without the security handler, decrypted.</summary>
+    public const uint FpdfRemoveSecurity = 1 << 2;
+
+    /// <summary>Writes <paramref name="document"/> through <paramref name="fileWrite"/>; non-zero on success.</summary>
+    [LibraryImport(Lib)]
+    public static unsafe partial int FPDF_SaveAsCopy(IntPtr document, FileWrite* fileWrite, CULong flags);
+
+    /// <summary>
+    /// <c>FPDF_FILEWRITE</c> (version 1: <c>version</c>, <c>WriteBlock</c>), then a field of this app's own: PDFium passes
+    /// the struct's address back to <c>WriteBlock</c>, which finds where to write in <see cref="Output"/>.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct FileWrite
+    {
+        public int Version;
+        public delegate* unmanaged[Cdecl]<FileWrite*, void*, CULong, int> WriteBlock;
+        public IntPtr Output;
+    }
+
     [LibraryImport(Lib)]
     public static partial nuint FPDF_GetLastError();
+
+    /// <summary>Revision of the document's standard security handler; -1 when it is not encrypted.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDF_GetSecurityHandlerRevision(IntPtr document);
 
     [LibraryImport(Lib)]
     public static partial IntPtr FPDF_LoadPage(IntPtr document, int pageIndex);
@@ -121,6 +147,53 @@ internal static partial class PdfiumNative
 
     [LibraryImport(Lib)]
     public static partial IntPtr FPDFFormObj_GetObject(IntPtr formObject, uint index);
+
+    /// <summary><c>FPDF_PAGEOBJ_PATH</c>.</summary>
+    public const int PageObjPath = 2;
+
+    /// <summary><c>FPDF_PAGEOBJ_IMAGE</c> (an image XObject or an inline image).</summary>
+    public const int PageObjImage = 3;
+
+    /// <summary><c>FPDF_PAGEOBJ_SHADING</c>.</summary>
+    public const int PageObjShading = 4;
+
+    /// <summary><c>FPDF_TEXTRENDERMODE_INVISIBLE</c>: text drawn with neither fill nor stroke (an OCR layer).</summary>
+    public const int TextRenderModeInvisible = 3;
+
+    /// <summary>FS_MATRIX: <c>|a c e| |b d f|</c>, floats.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FsMatrix
+    {
+        public float A, B, C, D, E, F;
+    }
+
+    /// <summary>The object's axis-aligned bounding box in page space (y up). Returns 0 on failure.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFPageObj_GetBounds(IntPtr pageObject, out float left, out float bottom, out float right, out float top);
+
+    /// <summary>The object's matrix (page space for page-level objects: the CTM at an image's or form's Do). Returns 0 on failure.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFPageObj_GetMatrix(IntPtr pageObject, out FsMatrix matrix);
+
+    /// <summary>Image size in pixels. Returns 0 on failure.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFImageObj_GetImagePixelSize(IntPtr imageObject, out uint width, out uint height);
+
+    /// <summary>The page text object a character of the text page comes from (IntPtr.Zero for a generated character).</summary>
+    [LibraryImport(Lib)]
+    public static partial IntPtr FPDFText_GetTextObject(IntPtr textPage, int index);
+
+    /// <summary>One of <c>FPDF_TEXTRENDERMODE_*</c>, -1 when unknown.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFTextObj_GetTextRenderMode(IntPtr textObject);
+
+    /// <summary>The page's /MediaBox in page space. Returns 0 when it has none.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFPage_GetMediaBox(IntPtr page, out float left, out float bottom, out float right, out float top);
+
+    /// <summary>Number of signature fields in the document, -1 on error.</summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDF_GetSignatureCount(IntPtr document);
 
     // ── text API (fpdf_text.h) ───────────────────────────────────────────────
 

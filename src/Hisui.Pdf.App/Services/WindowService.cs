@@ -19,5 +19,8 @@ internal sealed class WindowService : IWindowService
         else window.OpenInTabWhenFound(filePath, emptyTabIfMissing: true);
     }
 
+    public void OpenUnsaved(byte[] pdf, string title) =>
+        (MainWindow.Active ?? _services.GetRequiredService<MainWindow>()).OpenUnsavedInTab(pdf, title);
+
     public bool ActivateExisting(string filePath) => MainWindow.ActivateExisting(filePath);
 }

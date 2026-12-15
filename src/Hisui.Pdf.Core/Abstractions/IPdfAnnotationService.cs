@@ -3,8 +3,8 @@ using Hisui.Pdf.Core.Model;
 namespace Hisui.Pdf.Core.Abstractions;
 
 /// <summary>
-/// Overlay-based annotations and markup. All operations burn content into the page's content stream
-/// (not as separate /Annots entries), so they survive any viewer and any subsequent merge/split.
+/// Overlay-based annotations and markup. All operations but <see cref="AddMarkupAsync"/> burn content into the page's
+/// content stream (not as separate /Annots entries), so they survive any viewer and any subsequent merge/split.
 /// All rectangles use <see cref="PdfRect"/> normalized page coordinates (0..1).
 /// </summary>
 public interface IPdfAnnotationService
@@ -35,15 +35,28 @@ public interface IPdfAnnotationService
         double charPitchPoints = 0, bool background = true, bool bold = false, bool italic = false, string? id = null, CancellationToken ct = default);
 
     /// <summary>
-    /// Every annotation placed on a page by this service (highlight, rectangle, free text, image/signature), in content
-    /// order, with the settings it was drawn with so it can be moved, edited or removed.
+    /// Adds a review-markup annotation (<paramref name="model"/>.Tool one where <see cref="AnnotationToolExtensions.IsMarkupAnnotation"/>):
+    /// unlike the methods above this writes a real /Annots entry (/Underline, /StrikeOut, /Squiggly with /QuadPoints;
+    /// /Line; /Circle; /Polygon or /PolyLine with /Vertices; /Ink with /InkList; /Stamp with /Name) with its own appearance
+    /// stream, colour, opacity, border width, date, /NM id and <paramref name="author"/> as /T. Geometry comes from
+    /// <see cref="AnnotationInputModel.Strokes"/> (ellipse and stamp: <see cref="AnnotationInputModel.Rect"/>), in
+    /// normalised rendered-page coordinates. Ink strokes are simplified (0.5 pt). With the <paramref name="id"/> of one
+    /// already on the page, that annotation is rewritten in place (its replies and comment text stay with it).
+    /// </summary>
+    Task<byte[]> AddMarkupAsync(byte[] pdf, int pageIndex, AnnotationInputModel model, string? author = null, string? id = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Every annotation placed on a page by this service (highlight, rectangle, free text, image/signature in content
+    /// order, then its markup annotations in /Annots order), with the settings it was drawn with so it can be moved,
+    /// edited or removed.
     /// </summary>
     Task<IReadOnlyList<PlacedAnnotation>> ReadPlacedAsync(byte[] pdf, int pageIndex, CancellationToken ct = default);
 
     /// <summary>The placed annotations of every page (index = page index), parsing the document once.</summary>
     Task<IReadOnlyList<IReadOnlyList<PlacedAnnotation>>> ReadAllPlacedAsync(byte[] pdf, CancellationToken ct = default);
 
-    /// <summary>Removes the placed annotation with <paramref name="id"/> (from <see cref="ReadPlacedAsync"/>) from a page.</summary>
+    /// <summary>Removes the placed annotation with <paramref name="id"/> (from <see cref="ReadPlacedAsync"/>) from a page;
+    /// a markup annotation goes with its popups and replies.</summary>
     Task<byte[]> RemovePlacedAsync(byte[] pdf, int pageIndex, string id, CancellationToken ct = default);
 
     /// <summary>Draws a visual sticky-note box at a normalized position on a single page.</summary>

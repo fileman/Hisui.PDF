@@ -53,22 +53,103 @@ internal sealed class PdfConformanceService : IPdfConformanceService
             // PDFsharp regenerates the XMP packet on every save; SetPdfA makes it add the sRGB output intent and a
             // PDF/A identification block, which is then rewritten for the actual profile.
             var identify = profile.IsPdfA() || profile is PdfProfile.PdfUA1 or PdfProfile.PdfX4;
+            PdfItem? kept = null;
+            var addSrgb = false;
             if (identify)
             {
                 // SetPdfA also starts PDFsharp's tagging support, which marks the document as tagged with an empty
                 // structure tree: an untagged document must not claim to be tagged.
                 var catalog = doc.Internals.Catalog.Elements;
                 var wasTagged = (catalog.ContainsKey("/MarkInfo"), catalog.ContainsKey("/StructTreeRoot"));
+                catalog.Remove(KeptIntentsKey); // never the input's own
+                kept = TakeOutputIntents(catalog);
+                // A PDF/A target without a PDF/A intent gets PDFsharp's sRGB one next to the file's own, where no other
+                // profile conflicts with it (else the check reports it, see OutputIntentConflict).
+                addSrgb = kept is not null && profile.IsPdfA() && PdfAIntents(Resolve(kept) as PdfArray) is { HasPdfA: false, Conflict: null };
+                ViewerPreferences(doc); // SetPdfA sets DisplayDocTitle through it
                 doc.SetPdfA();
                 if (!wasTagged.Item1) catalog.Remove("/MarkInfo");
                 if (!wasTagged.Item2) catalog.Remove("/StructTreeRoot");
+                if (kept is not null) catalog[KeptIntentsKey] = kept; // saved with the file, put back below
             }
             using var output = new MemoryStream();
             doc.SaveStamped(output);
             var bytes = output.ToArray();
-            return identify ? SetXmpIdentification(bytes, profile) : bytes;
+            if (identify) bytes = SetXmpIdentification(bytes, profile);
+            return kept is null ? bytes : RestoreOutputIntents(bytes, addSrgb);
         }, ct);
         return (converted, await CheckAsync(converted, profile, ct));
+    }
+
+    // ── output intents ───────────────────────────────────────────────────────
+    // PDFsharp's save (PrepareForPdfA) always writes its own one-entry sRGB /OutputIntents, with Dictionary.Add: it
+    // throws on a file that has intents, and it has no hook to keep them. A file's own intents (a CMYK PDF/A one, a
+    // PDF/X print one) are therefore parked in the catalog under KeptIntentsKey for the save and put back by an
+    // incremental update of the catalog: their colour meaning is never changed.
+
+    private const string KeptIntentsKey = "/HisuiKeptOutputIntents";
+
+    /// <summary>Takes /OutputIntents out of the catalog before SetPdfA. Returns the file's own intents to put back after
+    /// the save, or null: none, not an array (read as absent), or a lone sRGB PDF/A intent, which PDFsharp's own replaces
+    /// with the same colour space.</summary>
+    private static PdfItem? TakeOutputIntents(PdfDictionary.DictionaryElements catalog)
+    {
+        var item = catalog["/OutputIntents"];
+        catalog.Remove("/OutputIntents");
+        return Resolve(item) is PdfArray { Elements.Count: > 0 } intents && !IsLoneSrgbPdfAIntent(intents) ? item : null;
+    }
+
+    private static bool IsLoneSrgbPdfAIntent(PdfArray intents) =>
+        intents.Elements.Count == 1 && Resolve(intents.Elements[0]) is PdfDictionary intent && SubtypeOf(intent) == "/GTS_PDFA1" &&
+        Resolve(intent.Elements["/OutputConditionIdentifier"]) switch
+        {
+            PdfString s => s.Value,
+            PdfStringObject s => s.Value,
+            _ => "",
+        } is var condition && condition.Contains("sRGB", StringComparison.OrdinalIgnoreCase) &&
+        Resolve(intent.Elements["/DestOutputProfile"]) is PdfDictionary { Stream: not null } icc &&
+        Resolve(icc.Elements["/N"]) is PdfInteger { Value: 3 } or PdfIntegerObject { Value: 3 };
+
+    private static string SubtypeOf(PdfDictionary intent) => Resolve(intent.Elements["/S"]) switch
+    {
+        PdfName n => n.Value,
+        PdfNameObject n => n.Value,
+        _ => "",
+    };
+
+    /// <summary>Whether <paramref name="intents"/> hold a PDF/A one, and why their ICC profiles do not suit PDF/A (all
+    /// intents must share one profile): with a PDF/A intent, more than one profile; without, any profile at all (the
+    /// sRGB intent to add would be a second). The conflict lists the intents' subtypes; null when there is none.</summary>
+    private static (bool HasPdfA, string? Conflict) PdfAIntents(PdfArray? intents)
+    {
+        var all = intents?.Elements.Select(Resolve).OfType<PdfDictionary>().ToList() ?? [];
+        var hasPdfA = all.Any(i => SubtypeOf(i) == "/GTS_PDFA1");
+        var profiles = all.Select(i => Resolve(i.Elements["/DestOutputProfile"])).OfType<PdfDictionary>()
+            .Distinct(ReferenceEqualityComparer.Instance).Count();
+        var conflict = hasPdfA ? profiles > 1 : profiles > 0;
+        return (hasPdfA, conflict ? string.Join(", ", all.Select(SubtypeOf).Where(s => s.Length > 0).Select(s => s[1..]).Distinct()) : null);
+    }
+
+    /// <summary>Puts the parked intents back as the catalog's /OutputIntents (after PDFsharp's sRGB one when
+    /// <paramref name="addSrgb"/>, else instead of it) by an incremental update of the catalog: the saved bytes, XMP
+    /// included, stay as they are.</summary>
+    private static byte[] RestoreOutputIntents(byte[] pdf, bool addSrgb)
+    {
+        using var stream = new MemoryStream(pdf, writable: false);
+        using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
+        var catalog = doc.Internals.Catalog;
+        var intents = catalog.Elements[KeptIntentsKey];
+        catalog.Elements.Remove(KeptIntentsKey);
+        if (addSrgb && Resolve(intents) is PdfArray own && Resolve(catalog.Elements["/OutputIntents"]) is PdfArray srgb)
+        {
+            var both = new PdfArray(doc);
+            foreach (var item in own.Elements.Concat(srgb.Elements)) both.Elements.Add(item);
+            intents = both;
+        }
+        catalog.Elements["/OutputIntents"] = intents;
+        var update = new PdfIncrementalUpdate(pdf);
+        update.Rewrite(catalog);
+        return update.Finish();
     }
 
     private static bool NeedsAppearances(byte[] pdf)
@@ -214,8 +295,10 @@ internal sealed class PdfConformanceService : IPdfConformanceService
 
         // Output intent (colour): PDF/A gets sRGB; PDF/X needs the printer's CMYK profile, which only the user can supply.
         var intents = Resolve(catalog.Elements["/OutputIntents"]) as PdfArray;
-        bool HasIntent(string s) => intents?.Elements.Select(Resolve).OfType<PdfDictionary>().Any(i => i.Elements.GetName("/S") == s) == true;
-        if (isA && !HasIntent("/GTS_PDFA1"))
+        bool HasIntent(string s) => intents?.Elements.Select(Resolve).OfType<PdfDictionary>().Any(i => SubtypeOf(i) == s) == true;
+        if (isA && PdfAIntents(intents) is { Conflict: { } conflict })
+            Add(IssueSeverity.Error, "OutputIntentConflict", conflict, false); // the file's own profiles are never replaced
+        else if (isA && !HasIntent("/GTS_PDFA1"))
             Add(IssueSeverity.Error, "OutputIntent", "sRGB", true); // added on save (SetPdfA)
         if (isX && !HasIntent("/GTS_PDFX"))
             Add(IssueSeverity.Error, "PrintOutputIntent", "", false);
@@ -249,7 +332,7 @@ internal sealed class PdfConformanceService : IPdfConformanceService
             if (prefs?.Elements.GetBoolean("/DisplayDocTitle") != true)
             {
                 Add(IssueSeverity.Error, "DisplayDocTitle", "", true);
-                if (fix) doc.ViewerPreferences.DisplayDocTitle = true; // typed: PDFsharp's own UA code reads it back as such
+                if (fix) ViewerPreferences(doc).DisplayDocTitle = true; // typed: PDFsharp's own UA code reads it back as such
             }
             for (var p = 0; p < doc.PageCount; p++)
             {
@@ -260,8 +343,8 @@ internal sealed class PdfConformanceService : IPdfConformanceService
             }
             foreach (var (annot, pageNo) in walker.Annotations.Where(a => a.Annot.Elements.GetName("/Subtype") == "/Widget"))
             {
-                var field = annot;
-                while (field.Elements.GetString("/T").Length == 0 && Resolve(field.Elements["/Parent"]) is PdfDictionary parent) field = parent;
+                var chain = PdfTreeWalk.SelfAndAncestors(annot).ToList(); // the nearest named field, else the topmost
+                var field = chain.FirstOrDefault(d => d.Elements.GetString("/T").Length > 0) ?? chain[^1];
                 if (field.Elements.GetString("/TU").Length > 0) continue;
                 Add(IssueSeverity.Warning, "FieldDescription", $"{field.Elements.GetString("/T")} (p. {pageNo})", true);
                 if (fix) field.Elements.SetString("/TU", field.Elements.GetString("/T").Replace('_', ' '));
@@ -281,21 +364,27 @@ internal sealed class PdfConformanceService : IPdfConformanceService
         return issues;
     }
 
+    /// <summary>The action or one in its /Next chain is forbidden; each action once (a /Next loop ends where it closes).</summary>
     private static bool ForbiddenAction(PdfItem? action)
     {
-        for (var a = action as PdfDictionary; a is not null; a = Resolve(a.Elements["/Next"]) as PdfDictionary)
+        var seen = PdfTreeWalk.NewVisited();
+        for (var a = action as PdfDictionary; a is not null && seen.Count < PdfTreeWalk.MaxDepth && seen.Add(a); a = Resolve(a.Elements["/Next"]) as PdfDictionary)
             if (ForbiddenActions.Contains(a.Elements.GetName("/S"))) return true;
         return false;
     }
 
-    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree)
+    /// <summary>The file specifications of a name tree; each node once, at most <see cref="PdfTreeWalk.MaxDepth"/> deep.</summary>
+    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree) => FileSpecs(nameTree, PdfTreeWalk.NewVisited(), 0);
+
+    private static IEnumerable<PdfDictionary> FileSpecs(PdfDictionary nameTree, HashSet<PdfDictionary> seen, int depth)
     {
+        if (depth >= PdfTreeWalk.MaxDepth || !seen.Add(nameTree)) yield break;
         if (nameTree.Elements.GetArray("/Names") is { } names)
             for (var i = 1; i < names.Elements.Count; i += 2)
                 if (Resolve(names.Elements[i]) is PdfDictionary spec) yield return spec;
         if (nameTree.Elements.GetArray("/Kids") is { } kids)
             foreach (var kid in kids.Elements.Select(Resolve).OfType<PdfDictionary>())
-                foreach (var spec in FileSpecs(kid)) yield return spec;
+                foreach (var spec in FileSpecs(kid, seen, depth + 1)) yield return spec;
     }
 
     /// <summary>Pages with no extractable text (scans) cannot be read by assistive technology without OCR.</summary>
@@ -352,6 +441,24 @@ internal sealed class PdfConformanceService : IPdfConformanceService
         if (block.Length > end - at) return pdf; // never grow: offsets must stay valid
         var patched = text[..at] + block.PadRight(end - at) + text[end..];
         return Encoding.Latin1.GetBytes(patched);
+    }
+
+    /// <summary>
+    /// <see cref="PdfDocument.ViewerPreferences"/> on a document read from a file: PDFsharp 6.2.4 wraps a loaded
+    /// /ViewerPreferences dictionary through a (PdfDictionary) constructor that <see cref="PdfViewerPreferences"/> lacks,
+    /// so the getter throws a NullReferenceException. The loaded entries are moved into a fresh typed dictionary instead;
+    /// a wrong-typed value is dropped.
+    /// </summary>
+    private static PdfViewerPreferences ViewerPreferences(PdfDocument doc)
+    {
+        var catalog = doc.Internals.Catalog.Elements;
+        var loaded = Resolve(catalog["/ViewerPreferences"]);
+        if (loaded is PdfViewerPreferences) return doc.ViewerPreferences;
+        catalog.Remove("/ViewerPreferences");
+        var typed = doc.ViewerPreferences;
+        if (loaded is PdfDictionary old)
+            foreach (var key in old.Elements.Keys.ToList()) typed.Elements[key] = old.Elements[key];
+        return typed;
     }
 
     private static PdfItem? Resolve(PdfItem? item) => item is PdfReference r ? r.Value : item;

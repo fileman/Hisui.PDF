@@ -20,6 +20,15 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private int _pageNumber;
 
+    /// <summary>The page's label (its page label, e.g. "iii" or "A-2", or its number when the document has none).</summary>
+    [ObservableProperty]
+    private string _label = "";
+
+    /// <summary>Where the page's crop lies on its render (normalized, before the on-screen rotation); null when the page
+    /// is not cropped (or its geometry is not read yet). The viewer shades what the crop hides.</summary>
+    [ObservableProperty]
+    private Hisui.Pdf.Core.Model.PdfRect? _cropFraction;
+
     [ObservableProperty]
     private IImage? _thumbnail;
 
@@ -85,9 +94,21 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<Hisui.Pdf.Core.Model.TextWord> _words = [];
 
-    /// <summary>Updates <see cref="Fields"/> without notifying: the live editors already show these values.</summary>
+    /// <summary>Search matches on this page (continuous and two-page views), normalized over the unturned render.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<SearchMark> _searchMarks = [];
+
 #pragma warning disable MVVMTK0034
-    internal void SetFieldsSilently(IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> fields) => _fields = fields;
+    /// <summary>Raised (as a property name) by <see cref="SetFieldValues"/>.</summary>
+    internal const string FieldValuesChanged = "FieldValues";
+
+    /// <summary>Updates <see cref="Fields"/> without rebuilding the live editors (they already show what was typed): only
+    /// the shown values of calculated fields are refreshed (<see cref="FieldValuesChanged"/>).</summary>
+    internal void SetFieldValues(IReadOnlyList<Hisui.Pdf.Core.Model.PdfFormWidget> fields)
+    {
+        _fields = fields;
+        OnPropertyChanged(FieldValuesChanged);
+    }
 #pragma warning restore MVVMTK0034
 
     /// <summary>On-screen rotation in degrees (0/90/180/270). Baked into the PDF only on save.</summary>

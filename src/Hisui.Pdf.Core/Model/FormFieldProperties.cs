@@ -28,4 +28,13 @@ public sealed record FormFieldProperties
     public string DatePattern { get; init; } = "dd/mm/yyyy";
     /// <summary>Combo/list entries.</summary>
     public IReadOnlyList<string> Options { get; init; } = [];
+    /// <summary>Text fields: the standard calculation that computes the value (null = none). Ignored, and the field
+    /// left as it is, when <see cref="HasScriptCalculation"/>.</summary>
+    public FormCalculation? Calculation { get; init; }
+    /// <summary>Read only: the field is computed by a calculate script the app does not run.</summary>
+    public bool HasScriptCalculation { get; init; }
+    /// <summary>Read only (text fields): the document's own scripts redefine the standard calculation function (or could
+    /// not be checked), so the app neither runs nor defines a <see cref="Calculation"/> here; an existing one can still be
+    /// removed.</summary>
+    public bool CalculationRedefined { get; init; }
 }

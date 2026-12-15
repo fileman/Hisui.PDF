@@ -87,11 +87,29 @@ internal sealed class FileDialogService : IFileDialogService
         {
             Title = _loc["Picker.SaveAs"],
             SuggestedFileName = suggestedFileName,
-            DefaultExtension = extension,
-            FileTypeChoices = [new FilePickerFileType(typeName) { Patterns = [$"*{extension}"] }],
+            DefaultExtension = string.IsNullOrEmpty(extension) ? null : extension,
+            FileTypeChoices = [new FilePickerFileType(typeName) { Patterns = [string.IsNullOrEmpty(extension) ? "*" : $"*{extension}"] }],
         });
 
         return file?.TryGetLocalPath();
+    }
+
+    public async Task<IReadOnlyList<string>> OpenImagesAsync()
+    {
+        var sp = GetStorageProvider();
+        if (sp is null) return [];
+
+        var files = await sp.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = _loc["Picker.ChooseImages"],
+            AllowMultiple = true,
+            FileTypeFilter = [new FilePickerFileType(_loc["Picker.Images"])
+            {
+                Patterns = ["*.png", "*.jpg", "*.jpeg", "*.jpe", "*.jfif", "*.tif", "*.tiff", "*.bmp", "*.dib", "*.gif"],
+            }],
+        });
+
+        return files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
     }
 
     public async Task<string?> PickFolderAsync()

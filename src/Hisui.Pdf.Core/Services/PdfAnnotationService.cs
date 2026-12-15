@@ -12,9 +12,10 @@ namespace Hisui.Pdf.Core.Services;
 /// <summary>
 /// Annotation/markup operations that burn content directly into the page content stream via
 /// PDFsharp XGraphics. This avoids the complexity of the /Annots dictionary and ensures
-/// compatibility with any PDF viewer and any downstream merge/split operation.
+/// compatibility with any PDF viewer and any downstream merge/split operation. The review markup tools are the
+/// exception: they are real annotations (PdfAnnotationService.Markup.cs).
 /// </summary>
-internal sealed class PdfAnnotationService : IPdfAnnotationService
+internal sealed partial class PdfAnnotationService : IPdfAnnotationService
 {
     // PDFsharp 6.x requires an explicit font resolver before any text rendering.
     // The static constructor runs once per AppDomain, including in test hosts.
@@ -233,6 +234,7 @@ internal sealed class PdfAnnotationService : IPdfAnnotationService
             if (content.Elements.GetDictionary(AnnotKey) is { } d && ReadTag(d) is { } placed) result.Add(placed);
             else if (content.Elements.GetDictionary(LegacyFreeTextKey) is { } legacy) result.Add(ReadTag(legacy, AnnotationTool.FreeText));
         }
+        result.AddRange(PageMarkup(page)); // real annotations draw over the page content
         return result;
     }
 
@@ -244,6 +246,7 @@ internal sealed class PdfAnnotationService : IPdfAnnotationService
         {
             RemoveTagged(page, AnnotKey, id);
             RemoveTagged(page, LegacyFreeTextKey, id);
+            RemoveMarkup(page, id);
         }), ct);
     }
 

@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using Hisui.Pdf.App.Imaging;
 using Hisui.Pdf.Core.IO;
+using Hisui.Pdf.Core.Services;
 
 namespace Hisui.Pdf.App.ViewModels;
 
@@ -49,39 +50,136 @@ public partial class MainViewModel
         { } t => t.ToString("d"),
     };
 
-    /// <summary>Checks every listed file at once, off the UI thread, then renders the first page of each one found,
-    /// one at a time and in the order the checks finish (a dead share holds up only its own rows); a newer refresh
-    /// cancels it.</summary>
+    /// <summary>Checks every listed file at once, off the UI thread, then gives each one found its first page, in the
+    /// order the checks finish (a dead share holds up only its own rows): a thumbnail already made at once, a new one
+    /// queued behind the others (<see cref="LoadRecentThumbnailAsync"/>). A tab showing a document only takes thumbnails
+    /// already made: its list is not on screen. A newer refresh, or closing the tab, cancels it.</summary>
     private async Task LoadRecentDetailsAsync(IReadOnlyList<RecentFileEntry> entries)
     {
         _thumbnailsCts?.Cancel();
         var cts = _thumbnailsCts = new CancellationTokenSource();
         var probes = entries.Select(e => e.ProbeAsync()).ToList();
+        var queue = Task.CompletedTask;
         try
         {
             await foreach (var probed in Task.WhenEach(probes).WithCancellation(cts.Token))
             {
                 var entry = await probed;
-                if (cts.IsCancellationRequested) return;
+                if (cts.IsCancellationRequested || _closed) return;
                 if (!entry.Exists) continue;
-                var key = (entry.FullPath, entry.LastWriteTime);
-                if (!ThumbnailCache.TryGetValue(key, out var bitmap))
-                {
-                    try
-                    {
-                        // Opening the file is synchronous I/O even in ReadAllBytesAsync: keep it off the UI thread.
-                        var bytes = await Task.Run(() => File.ReadAllBytesAsync(entry.FullPath, cts.Token), cts.Token);
-                        var page = await _renderer.RenderPageAsync(bytes, 0, 24, cts.Token);
-                        bitmap = await Dispatcher.UIThread.InvokeAsync(() => BitmapConversions.ToFrozenBitmap(page));
-                    }
-                    catch (OperationCanceledException) { return; }
-                    catch (Exception) { bitmap = null; } // encrypted, damaged or locked: the icon stays
-                    ThumbnailCache[key] = bitmap;
-                }
-                entry.Thumbnail = bitmap;
+                if (ThumbnailCache.TryGetValue((entry.FullPath, entry.LastWriteTime), out var bitmap)) entry.Thumbnail = bitmap;
+                else if (!HasDocument) queue = ShowThumbnailAfterAsync(queue, entry, cts.Token);
+            }
+            await queue;
+        }
+        catch (OperationCanceledException) { } // a newer refresh took over, or the tab closed
+    }
+
+    private async Task ShowThumbnailAfterAsync(Task previous, RecentFileEntry entry, CancellationToken ct)
+    {
+        await previous;
+        if (_closed || HasDocument) return;
+        entry.Thumbnail = await LoadRecentThumbnailAsync(entry, ct);
+    }
+
+    /// <summary>Recent files larger than this keep the icon: a thumbnail is not worth reading them in full.</summary>
+    private const long MaxRecentThumbnailSourceBytes = 64L * 1024 * 1024;
+
+    private const int RecentThumbnailDpi = 24;
+
+    // Completed once the first window has drawn its first frame (App): no recent thumbnail is made before it.
+    private static readonly TaskCompletionSource FirstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // One recent thumbnail at a time in the whole process, however many tabs and windows show the list.
+    private static readonly SemaphoreSlim RecentThumbnailTurn = new(1, 1);
+
+    private IDisposable? _busyScope;
+
+    /// <summary>The first frame is on screen (called once by App; later calls do nothing).</summary>
+    public static void OnFirstFrameShown() => FirstFrame.TrySetResult();
+
+    // Whatever this tab is busy with (an open above all) goes ahead of the start-screen thumbnails of every tab.
+    partial void OnIsBusyChanged(bool value)
+    {
+        if (value) _busyScope ??= ForegroundWork.Shared.Enter();
+        else
+        {
+            _busyScope?.Dispose();
+            _busyScope = null;
+        }
+    }
+
+    /// <summary>
+    /// The first page of <paramref name="entry"/>, small, from <see cref="ThumbnailCache"/> or made and kept there; null
+    /// (the icon stays) when the file is larger than <see cref="MaxRecentThumbnailSourceBytes"/>, is not on a local fixed
+    /// disk (network share, mapped network drive, removable or optical drive: never read for this), or is encrypted,
+    /// damaged or locked. Made one at a time in the process, after the first frame, at idle priority and only while no
+    /// foreground work runs (<see cref="ForegroundWork"/>): foreground work starting meanwhile interrupts it, and it starts
+    /// over once that is done. Throws only <see cref="OperationCanceledException"/>, when <paramref name="ct"/> is cancelled.
+    /// </summary>
+    private async Task<Bitmap?> LoadRecentThumbnailAsync(RecentFileEntry entry, CancellationToken ct)
+    {
+        var key = (entry.FullPath, entry.LastWriteTime);
+        await RecentThumbnailTurn.WaitAsync(ct);
+        try
+        {
+            // Another tab or window may have made it while this one waited for its turn.
+            if (!ThumbnailCache.TryGetValue(key, out var bitmap)) ThumbnailCache[key] = bitmap = await MakeRecentThumbnailAsync(entry, ct);
+            return bitmap;
+        }
+        finally
+        {
+            RecentThumbnailTurn.Release();
+        }
+    }
+
+    private async Task<Bitmap?> MakeRecentThumbnailAsync(RecentFileEntry entry, CancellationToken ct)
+    {
+        if (entry.Length is not { } length || length > MaxRecentThumbnailSourceBytes) return null;
+        if (!await PathLocality.Shared.IsLocalAsync(entry.FullPath).WaitAsync(ct)) return null;
+        for (var attempt = 0; attempt < 3; attempt++) // interrupted three times: the icon stays
+        {
+            await FirstFrame.Task.WaitAsync(ct);
+            var idle = await ForegroundWork.Shared.WhenIdleAsync(ct);
+            await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.ApplicationIdle, ct);
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(ct, idle);
+            byte[]? bytes = null;
+            try
+            {
+                run.Token.ThrowIfCancellationRequested(); // foreground work began while waiting for the idle UI
+                // Opening the file is synchronous I/O even in an async read: keep it off the UI thread.
+                bytes = await Task.Run(() => ReadRecentFileAsync(entry.FullPath, run.Token), run.Token);
+                if (bytes is null) return null;
+                var page = await _renderer.RenderPageAsync(bytes, 0, RecentThumbnailDpi, run.Token);
+                return BitmapConversions.ToFrozenBitmap(page);
+            }
+            catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // Interrupted by foreground work before PDFium started on it: the same file again once that is done.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return null; // encrypted, damaged, locked or gone: the icon stays
+            }
+            finally
+            {
+                // The bytes go at once: not kept among the renderer's open documents (those are the user's) nor pinned
+                // there. Off the UI thread: foreground work may hold the renderer's gate.
+                if (bytes is { } read) _ = Task.Run(() => _renderer.Release(read));
             }
         }
-        catch (OperationCanceledException) { } // a newer refresh took over while checks were still running
+        return null;
+    }
+
+    /// <summary>The whole file, or null when it grew past <see cref="MaxRecentThumbnailSourceBytes"/> since the check.</summary>
+    private static async Task<byte[]?> ReadRecentFileAsync(string path, CancellationToken ct)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (file.Length > MaxRecentThumbnailSourceBytes) return null;
+        var bytes = new byte[file.Length];
+        await file.ReadExactlyAsync(bytes, ct);
+        return bytes;
     }
 
     /// <summary>Pins a file to the top of the list (like a favourite), or unpins it back among the recent ones.</summary>
@@ -111,6 +209,7 @@ public partial class MainViewModel
     [RelayCommand]
     private async Task OpenRecentAsync(string path)
     {
+        using var foreground = ForegroundWork.Shared.Enter(); // from the click on: start-screen thumbnails wait
         // Checked off the UI thread: a dead share takes the SMB timeout to answer, so say something meanwhile.
         var status = StatusMessage;
         StatusMessage = _loc["Status.Opening"];
@@ -124,6 +223,6 @@ public partial class MainViewModel
             StatusMessage = _loc["Status.FileNotFound"];
             return;
         }
-        if (!_windows.ActivateExisting(path)) await OpenPathAsync(path);
+        await OpenHereOrInNewTabAsync(path);
     }
 }

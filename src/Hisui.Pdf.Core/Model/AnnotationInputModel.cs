@@ -21,4 +21,23 @@ public sealed record AnnotationInputModel
     public string? FieldName { get; init; }
     public byte[]? ImageBytes { get; init; }
     public WatermarkOptions? WatermarkOptions { get; init; }
+    /// <summary>Markup tools: the point geometry (line ends, vertices, ink strokes, text-markup quads), inside <see cref="Rect"/>.</summary>
+    public PdfStrokes? Strokes { get; init; }
+    /// <summary>Stamp: the PDF stamp name (Approved, Draft, … or Custom); <see cref="Text"/> holds the label drawn on it.</summary>
+    public string? StampName { get; init; }
+    /// <summary>Stamp: an optional smaller second line (user name and/or date), fixed when the stamp is made.</summary>
+    public string? Subtitle { get; init; }
+
+    /// <summary>This model placed in <paramref name="rect"/>, its <see cref="Strokes"/> moved and scaled along with it.</summary>
+    public AnnotationInputModel MovedTo(PdfRect rect) =>
+        this with { Rect = rect, Strokes = Strokes?.Map(Rect, rect) };
+
+    /// <summary>
+    /// This model carried along by an on-screen box that showed <paramref name="shown"/> and now shows
+    /// <paramref name="rect"/>: <see cref="Rect"/> and <see cref="Strokes"/> keep their place inside the box. For a box
+    /// larger than the geometry (grown to a minimum size around a thin line, a flat quad or a dot), so the growth is not
+    /// stretched into the geometry: an unchanged box changes nothing, a wider one leaves the heights alone.
+    /// </summary>
+    public AnnotationInputModel MovedTo(PdfRect rect, PdfRect shown) =>
+        this with { Rect = Rect.Map(shown, rect), Strokes = Strokes?.Map(shown, rect) };
 }

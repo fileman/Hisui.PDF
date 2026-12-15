@@ -23,8 +23,7 @@ internal static class AcroFormRestorer
                 if (Resolve(annots.Elements[i]) is not PdfDictionary widget ||
                     widget.Elements.GetName("/Subtype") != "/Widget") continue;
 
-                var field = widget;
-                while (Resolve(field.Elements["/Parent"]) is PdfDictionary parent) field = parent;
+                var field = PdfTreeWalk.SelfAndAncestors(widget).Last(); // a /Parent loop ends where it closes
                 if (seen.Add(field)) roots.Add(field);
             }
         }
@@ -77,16 +76,8 @@ internal static class AcroFormRestorer
         fonts.Elements["/Helv"] = helv.Reference;
     }
 
-    private static string? InheritedType(PdfDictionary field)
-    {
-        var f = field;
-        while (f is not null)
-        {
-            if (f.Elements.GetName("/FT") is { Length: > 0 } ft) return ft;
-            f = Resolve(f.Elements["/Parent"]) as PdfDictionary;
-        }
-        return null;
-    }
+    private static string? InheritedType(PdfDictionary field) =>
+        PdfTreeWalk.SelfAndAncestors(field).Select(f => f.Elements.GetName("/FT")).FirstOrDefault(ft => ft is { Length: > 0 });
 
     private static PdfItem EnsureIndirect(PdfDocument doc, PdfDictionary dict)
     {

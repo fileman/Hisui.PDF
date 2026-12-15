@@ -34,14 +34,25 @@ public partial class MainViewModel
         if (path is null) return;
 
         ConformanceReport? remaining = null;
+        var zone = MostRestrictiveSourceZone();
+        var password = DocumentOutputPassword();
         await RunBusyAsync(_loc.Format("Conf.Converting", profile.DisplayName()), async ct =>
         {
             var (pdf, report) = await _conformance.ConvertAsync(current, profile, options, ct);
-            await File.WriteAllBytesAsync(path, pdf, ct);
+            var outcome = await WriteOutputAsync(path, zone, password, CanBeEncrypted(profile) ? OutputKind.Pdf : OutputKind.PdfUnencrypted, pdf, ct);
             remaining = report;
-            StatusMessage = _loc.Format(report.Passes ? "Conf.SavedPasses" : "Conf.SavedWithIssues", Path.GetFileName(path), profile.DisplayName());
+            StatusMessage = OutputProtections.Notice(_loc,
+                _loc.Format(report.Passes ? "Conf.SavedPasses" : "Conf.SavedWithIssues", Path.GetFileName(path), profile.DisplayName()), outcome);
         });
         if (remaining is { Passes: false } && ShowReportAsync is not null)
             await ShowReportAsync(_loc["Conf.Remaining"], Views.ConformanceDialog.Format(remaining));
     }
+
+    /// <summary>Whether a file converted to <paramref name="profile"/> stays what it claims when it is encrypted with the
+    /// app's cipher (AES-256, revision 6, a PDF 2.0 handler): PDF 2.0 only. PDF/A and PDF/X forbid encryption; versions 1.4
+    /// to 1.7 predate the cipher. PDF/UA-1 allows it, but its identification (pdfuaid:part in the XMP packet) is patched
+    /// into the bytes after PDFsharp's save, and the encrypting save replaces the packet with one PDFsharp writes without
+    /// it (PDFsharp 6.2.4 PdfDocument.PrepareForSave sets a new /Metadata on every save): the file would no longer say it
+    /// is PDF/UA.</summary>
+    private static bool CanBeEncrypted(PdfProfile profile) => profile is PdfProfile.Pdf20;
 }

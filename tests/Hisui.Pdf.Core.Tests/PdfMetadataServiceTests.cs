@@ -62,4 +62,19 @@ public class PdfMetadataServiceTests
         Assert.Equal("Keep me",    meta.Title);
         Assert.Equal("New Author", meta.Author);
     }
+
+    [Fact]
+    public async Task WriteAsync_LeavesNothingOfTheEarlierMetadataInTheFile()
+    {
+        // The earlier XMP packet (old author, title) must not stay behind as an object nothing refers to.
+        var pdf = await _sut.WriteAsync(PdfFixtureBuilder.Create(1), new PdfMetadata { Author = "HISUIMARK_OLDAUTHOR", Title = "HISUIMARK_OLDTITLE" });
+        Assert.True(RawPdf.Contains(pdf, "HISUIMARK_OLDAUTHOR"));
+
+        var edited = await _sut.WriteAsync(pdf, new PdfMetadata { Author = "New Author", Title = "New Title" });
+
+        Assert.False(RawPdf.Contains(edited, "HISUIMARK_OLDAUTHOR"));
+        Assert.False(RawPdf.Contains(edited, "HISUIMARK_OLDTITLE"));
+        Assert.True(RawPdf.Contains(edited, "New Author")); // the new packet, written from /Info
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Count(System.Text.Encoding.Latin1.GetString(edited), "<x:xmpmeta"));
+    }
 }

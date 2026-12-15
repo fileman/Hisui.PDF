@@ -587,45 +587,6 @@ public partial class PrintDialog : Window
         ErrorLabel.IsVisible = true;
     }
 
-    /// <summary>
-    /// Parses a page-range string such as "1-5, 8, 11-13" into ordered, de-duplicated zero-based indices.
-    /// 1-based input; tokens separated by comma / semicolon / space; reversed ranges are tolerated.
-    /// Returns null if any token is malformed or refers outside 1..<paramref name="pageCount"/>.
-    /// </summary>
-    internal static IReadOnlyList<int>? ParseRange(string? text, int pageCount)
-    {
-        if (string.IsNullOrWhiteSpace(text) || pageCount <= 0) return null;
-
-        var pages = new List<int>();
-        var seen = new HashSet<int>();
-
-        foreach (var raw in text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
-        {
-            var token = raw.Trim();
-            var dash = token.IndexOf('-');
-            if (dash < 0)
-            {
-                if (!int.TryParse(token, out var n) || !Add(n)) return null;
-            }
-            else
-            {
-                var left = token[..dash].Trim();
-                var right = token[(dash + 1)..].Trim();
-                if (!int.TryParse(left, out var a) || !int.TryParse(right, out var b)) return null;
-                if (a > b) (a, b) = (b, a);
-                for (var n = a; n <= b; n++)
-                    if (!Add(n)) return null;
-            }
-        }
-
-        return pages.Count > 0 ? pages : null;
-
-        bool Add(int oneBased)
-        {
-            if (oneBased < 1 || oneBased > pageCount) return false;
-            var index = oneBased - 1;
-            if (seen.Add(index)) pages.Add(index);
-            return true;
-        }
-    }
+    /// <summary>See <see cref="PageRanges.Parse"/> (shared with the export dialogs).</summary>
+    internal static IReadOnlyList<int>? ParseRange(string? text, int pageCount) => PageRanges.Parse(text, pageCount);
 }

@@ -113,7 +113,8 @@ public sealed class AnnotationLayer : Canvas
                 Children.Add(box);
             }
             box.Tag = a;
-            var r = a.Rect;
+            // A thin markup (a straight line, a dot) gets its minimum box around it, kept on the page.
+            var r = a.Tool.IsMarkupAnnotation() ? a.Rect.GrownTo(MinBoxPx / w, MinBoxPx / h) : a.Rect;
             box.Width = Math.Max(MinBoxPx, r.Width * w);
             box.Height = Math.Max(MinBoxPx, r.Height * h);
             SetLeft(box, r.Left * w);
@@ -162,8 +163,10 @@ public sealed class AnnotationLayer : Canvas
         }
     }
 
-    private PdfRect Normalized(Border b) =>
-        new(GetLeft(b) / Bounds.Width, GetTop(b) / Bounds.Height, (GetLeft(b) + b.Width) / Bounds.Width, (GetTop(b) + b.Height) / Bounds.Height);
+    private PdfRect Normalized(Border b) => Normalized(new Rect(GetLeft(b), GetTop(b), b.Width, b.Height));
+
+    private PdfRect Normalized(Rect r) =>
+        new(r.Left / Bounds.Width, r.Top / Bounds.Height, r.Right / Bounds.Width, r.Bottom / Bounds.Height);
 
     private Border CreateBox()
     {
@@ -308,7 +311,7 @@ public sealed class AnnotationLayer : Canvas
             var now = new Rect(GetLeft(box), GetTop(box), box.Width, box.Height);
             if (Math.Abs(now.Left - origin.Left) >= 0.5 || Math.Abs(now.Top - origin.Top) >= 0.5
                 || Math.Abs(now.Width - origin.Width) >= 0.5 || Math.Abs(now.Height - origin.Height) >= 0.5)
-                await vm.ResizePlacedAsync(page, a, Normalized(box));
+                await vm.ResizePlacedAsync(page, a, Normalized(box), Normalized(origin));
         };
         return handle;
     }

@@ -9,4 +9,5 @@ public enum RibbonTab
     Sign,
     Comments,
     Bookmarks,
+    Attachments,
 }

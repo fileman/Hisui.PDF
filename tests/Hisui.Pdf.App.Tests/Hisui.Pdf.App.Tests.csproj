@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- xUnit v3 runs on Microsoft Testing Platform. Route `dotnet test` through MTP too. -->
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <!-- xUnit1051: suggests TestContext.Current.CancellationToken on token-taking calls (as in Hisui.Pdf.Core.Tests).
+         NU1903: Tmds.DBus.Protocol, the Linux-only transitive dependency of Avalonia the app suppresses too. -->
+    <NoWarn>$(NoWarn);xUnit1051;NU1903</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Moq" />
+    <!-- The views run on Avalonia's headless platform: no window, no display, no input devices. -->
+    <PackageReference Include="Avalonia.Headless" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hisui.Pdf.App\Hisui.Pdf.App.csproj" />
+  </ItemGroup>
+
+</Project>

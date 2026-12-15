@@ -14,6 +14,9 @@ public sealed record PlacedItem(PlacedAnnotation Placed, PageItemViewModel Page,
     public bool IsHighlight => Placed.Tool == AnnotationTool.Highlight;
     public bool IsRectangle => Placed.Tool == AnnotationTool.Rectangle;
     public bool IsImage => Placed.Tool == AnnotationTool.ImageOverlay;
+    /// <summary>The glyph of a review-markup tool (null for the four above).</summary>
+    public Avalonia.Media.Geometry? MarkupGlyph => MarkupGlyphs.For(Placed.Tool);
+    public bool IsMarkup => MarkupGlyph is not null;
 }
 
 public partial class MainViewModel
@@ -49,6 +52,7 @@ public partial class MainViewModel
     // The two-argument overload: the one-argument partial is taken by MainViewModel.cs.
     partial void OnSelectedPageChanged(PageItemViewModel? oldValue, PageItemViewModel? newValue)
     {
+        ClearSketch(); // a drawing in progress belongs to the page it was started on
         if (_placedWatched is not null) _placedWatched.PropertyChanged -= OnWatchedPageChanged;
         _placedWatched = newValue;
         if (newValue is not null) newValue.PropertyChanged += OnWatchedPageChanged;
@@ -82,6 +86,16 @@ public partial class MainViewModel
         AnnotationTool.FreeText => "Tool.FreeText",
         AnnotationTool.Highlight => "Tool.Highlight",
         AnnotationTool.Rectangle => "Tool.Rectangle",
+        AnnotationTool.Underline => "Tool.Underline",
+        AnnotationTool.StrikeOut => "Tool.StrikeOut",
+        AnnotationTool.Squiggly => "Tool.Squiggly",
+        AnnotationTool.Line => "Tool.Line",
+        AnnotationTool.Arrow => "Tool.Arrow",
+        AnnotationTool.Ellipse => "Tool.Ellipse",
+        AnnotationTool.Polygon => "Tool.Polygon",
+        AnnotationTool.Polyline => "Tool.Polyline",
+        AnnotationTool.Ink => "Tool.Ink",
+        AnnotationTool.Stamp => "Tool.Stamp",
         _ => "Tool.ImageOverlay",
     }];
 
@@ -92,6 +106,7 @@ public partial class MainViewModel
             var line = a.Text.Split('\n', 2)[0].Trim();
             return line.Length > 40 ? line[..40] + "…" : line;
         }
+        if (a.Tool == AnnotationTool.Stamp) return a.Text.Length > 40 ? a.Text[..40] + "…" : a.Text;
         return $"{a.Rect.Width:P0} × {a.Rect.Height:P0}"; // share of the page
     }
 
