@@ -37,18 +37,45 @@ internal sealed partial class PdfFormService
         ArgumentNullException.ThrowIfNull(values);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
-            if (Resolve(doc.Internals.Catalog.Elements["/AcroForm"]) is not PdfDictionary acro ||
+            // A source with no form, as an edit reads it, is left as it is before anything refuses it (a merged
+            // document's form data import is not refused for a source without fields whose page tree can't be edited).
+            // A name asked for and not written (no form, or not a field of its /Fields tree: a widget only
+            // listed in a page's /Annots) is told in NotFilled, so a caller never takes the value for written.
+            using var doc = UnreliableRead.OpenForEditIf(pdf, bytes => HasForm(bytes, needsFields: true), ct); // as PDFium reads it
+            if (doc is null ||
+                Resolve(doc.Internals.Catalog.Elements["/AcroForm"]) is not PdfDictionary acro ||
                 Resolve(acro.Elements["/Fields"]) is not PdfArray fields)
-                return new FormCalculationResult(pdf);
+                return new FormCalculationResult(pdf) { NotFilled = [.. values.Keys] };
 
-            var filled = values.Count > 0 && FillValues(fields, values);
+            var filled = values.Count > 0 ? FillValues(doc, fields, values, ct) : [];
+            if (filled.Count > 0) DropXfa(doc, acro); // XFA's copy of the old values goes too
+            IReadOnlyList<string> notFilled = [.. values.Keys.Where(k => !filled.Contains(k))];
             var outcome = Recalculate(doc, ct);
-            if (!filled && outcome.Updated == 0) return outcome.ToResult(pdf);
+            if (filled.Count == 0 && outcome.Updated == 0) return outcome.ToResult(pdf) with { NotFilled = notFilled };
             acro.Elements.SetBoolean("/NeedAppearances", true);
-            return outcome.ToResult(Save(doc));
+            var mayRetain = MayRetainDropped(doc, ct);
+            return outcome.ToResult(Save(doc)) with { NotFilled = notFilled, MayRetainRemovedData = mayRetain };
         }, ct);
+    }
+
+    /// <summary>Whether <paramref name="pdf"/> (an Import open, nothing flattened) has an /AcroForm dictionary,
+    /// with a /Fields array when <paramref name="needsFields"/>: the condition the reset and the fill find nothing to do
+    /// without. Unreadable: true, the edit then refuses it as before. So is a read PDFsharp may not make as
+    /// PDFium does (<see cref="UnreliableRead.IsFlagged"/>: the raw bytes of a source with no checked copy), where it
+    /// could miss an /AcroForm PDFium reads.</summary>
+    private static bool HasForm(byte[] pdf, bool needsFields)
+    {
+        try
+        {
+            using var doc = UnreliableRead.Open(new MemoryStream(pdf, writable: false), PdfDocumentOpenMode.Import);
+            if (UnreliableRead.IsFlagged(doc)) return true;
+            return Resolve(doc.Internals.Catalog.Elements["/AcroForm"]) is PdfDictionary acro &&
+                   (!needsFields || Resolve(acro.Elements["/Fields"]) is PdfArray);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return true;
+        }
     }
 
     private sealed record CalcOutcome(int Updated, IReadOnlyList<string> Overflowed, IReadOnlyList<string> Unresolved,
@@ -86,6 +113,7 @@ internal sealed partial class PdfFormService
         var limit = order.Elements.Count > MaxCalculationOrder;
         var budget = MaxOperandReads;
         var done = PdfTreeWalk.NewVisited();
+        Dictionary<PdfDictionary, List<PdfDictionary>>? byField = null;
         var count = Math.Min(order.Elements.Count, MaxCalculationOrder);
         for (var i = 0; i < count; i++)
         {
@@ -117,12 +145,15 @@ internal sealed partial class PdfFormService
                 overflowed.Add(name);
                 continue;
             }
-            var stored = RawValue(field);
+            var stored = RawValue(field, reader.Values);
             if (FormCalculationScript.TryParseNumber(stored, reader.CommaGroups(field), out var current, out _) && current == value)
                 continue; // the same number, maybe written differently: not rewritten
+            DetachInheritedValue(field, reader.Values, byField ??= WidgetsByField(doc), ct); // nor kept by a parent's /V
             field.Elements.SetString("/V", FormCalculationScript.FormatNumber(value));
+            DropValueCopies(field, byField ??= WidgetsByField(doc)); // the old total is not shown by its appearance
             updated++;
         }
+        if (updated > 0) DropXfa(doc, acro); // nor by the XFA data
         return new CalcOutcome(updated, overflowed, unresolved, locked, limit || reader.LimitReached);
     }
 
@@ -151,7 +182,7 @@ internal sealed partial class PdfFormService
                 {
                     if (--budget < 0) return (0, EvaluationState.Exhausted);
                     if ((budget & 0x3FF) == 0) ct.ThrowIfCancellationRequested();
-                    FormCalculationScript.TryParseNumber(RawValue(terminal), reader.CommaGroups(terminal), out var v, out var overflow);
+                    FormCalculationScript.TryParseNumber(RawValue(terminal, reader.Values), reader.CommaGroups(terminal), out var v, out var overflow);
                     if (overflow) return (0, EvaluationState.Overflow);
                     acc = op switch
                     {
@@ -173,14 +204,157 @@ internal sealed partial class PdfFormService
     }
 
     /// <summary>A field's value as text: a string, a name (without the slash) or the first entry of an array.</summary>
-    private static string RawValue(PdfDictionary field) => Inherited(field, "/V") switch
+    private static string RawValue(PdfDictionary field, FieldReads reads) => Inherited(field, "/V") switch
     {
         PdfString s => s.Value,
         PdfStringObject s => s.Value,
+        PdfDictionary { Stream: not null } d => reads.TextValue(d) ?? "", // a text stream
         PdfName n => n.Value[1..],
         PdfArray a when a.Elements.Count > 0 => (Resolve(a.Elements[0]) as PdfString)?.Value ?? "",
         _ => "",
     };
+
+    /// <summary>The most characters of a field value held in a text stream that are read.</summary>
+    internal const int MaxStreamValueChars = 64 * 1024;
+
+    /// <summary>
+    /// What one pass over a document's fields (a listing, a fill, a
+    /// recalculation, an export or a reset) reads of their values and of their trees, each read once: a field value held
+    /// in a stream once per stream object, every one charged to one <see cref="ScriptBudget"/> for the pass; whether a
+    /// /Kids array names a field once per array. A stream or a /Kids array shared by many fields, or a field reached by
+    /// many routes, is not read again for each.
+    /// </summary>
+    private sealed partial class FieldReads
+    {
+        private readonly ScriptBudget _budget = new();
+        private readonly Dictionary<PdfDictionary, string?> _streams = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PdfArray, bool> _namesFields = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PdfDictionary, bool> _holdsAValue = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, Dictionary<PdfDictionary, (PdfDictionary? Owner, int Distance)>> _owners = new(StringComparer.Ordinal);
+        private long _detachWork;
+
+        /// <summary>The most steps (entries of /Kids arrays looked at, /Parent links followed
+        /// for the nearest /V) one pass spends handing parents' values on (<see cref="DetachInheritedValue"/>).</summary>
+        public const long MaxDetachWork = 10L * PdfTreeWalk.RouteWalk.MaxVisits;
+
+        /// <summary>Counts one step of handing parents' values on; false once the pass is over
+        /// <see cref="MaxDetachWork"/> (traced once: what is left of it is not handed on).</summary>
+        public bool DetachStep()
+        {
+            if (++_detachWork <= MaxDetachWork) return true;
+            if (_detachWork == MaxDetachWork + 1)
+                System.Diagnostics.Trace.TraceWarning($"Hisui.Pdf: handing parents' field values on stopped after {MaxDetachWork} steps; the rest is not handed on.");
+            return false;
+        }
+
+        /// <summary>The pass is over <see cref="MaxDetachWork"/>.</summary>
+        public bool DetachExhausted => _detachWork > MaxDetachWork;
+
+        /// <summary><paramref name="d"/> or the nearest of its /Parent ancestors that has
+        /// <paramref name="key"/> (null: none within <see cref="PdfTreeWalk.MaxDepth"/>, or a loop), once per dictionary
+        /// and key in the pass: every dictionary on the way is noted with the answer, so a long chain shared by many
+        /// fields is followed once. /V changes as values are handed on: its answers are forgotten then
+        /// (<see cref="ForgetValueOwners"/>); /FT and /Ff do not change in a pass. With <paramref name="charged"/>, each
+        /// link followed is a <see cref="DetachStep"/> (null once over).
+        /// As <see cref="PdfTreeWalk.SelfAndAncestors"/> reads it, for every
+        /// dictionary: each answer is noted with how far up the holder is (one within reach of a dictionary below need not
+        /// be of the one asked), and a walk stopped at the depth limit notes only the dictionary asked (the null noted for
+        /// the whole chain made a field joining it lower lose its type, so a reset or an export skipped it).</summary>
+        public PdfDictionary? Owner(PdfDictionary d, string key, bool charged = false)
+        {
+            if (!_owners.TryGetValue(key, out var memo)) _owners[key] = memo = new(ReferenceEqualityComparer.Instance);
+            if (memo.TryGetValue(d, out var known)) return known.Owner;
+            var chain = new List<PdfDictionary>();
+            var seen = PdfTreeWalk.NewVisited();
+            PdfDictionary? owner = null;
+            var at = 0; // how far up from d the owner is
+            var certain = true; // the walk ended (no parent, a loop, a holder or a known answer), not at the depth limit
+            for (PdfDictionary? x = d; x is not null; x = Resolve(x.Elements["/Parent"]) as PdfDictionary)
+            {
+                if (seen.Count >= PdfTreeWalk.MaxDepth)
+                {
+                    certain = false;
+                    break;
+                }
+                if (!seen.Add(x)) break; // a loop: no holder up from any of the chain
+                if (charged && !DetachStep()) return null;
+                if (memo.TryGetValue(x, out known))
+                {
+                    if (known.Owner is not null) (owner, at) = (known.Owner, chain.Count + known.Distance);
+                    break;
+                }
+                chain.Add(x);
+                if (x.Elements.ContainsKey(key))
+                {
+                    (owner, at) = (x, chain.Count - 1);
+                    break;
+                }
+            }
+            for (var i = 0; i < chain.Count; i++)
+            {
+                if (owner is not null)
+                    memo[chain[i]] = at - i < PdfTreeWalk.MaxDepth ? (owner, at - i) : (null, 0); // beyond its reach: none
+                else if (certain || i == 0)
+                    memo[chain[i]] = (null, 0);
+            }
+            return owner is not null && at < PdfTreeWalk.MaxDepth ? owner : null;
+        }
+
+        /// <summary>The answers for /V are no longer true (a value was handed on or written).</summary>
+        public void ForgetValueOwners() => _owners.Remove("/V");
+
+        private PdfItem? Inherited(PdfDictionary d, string key) => Owner(d, key) is { } owner ? Resolve(owner.Elements[key]) : null;
+
+        /// <summary>The field type (/FT, inherited), read once per dictionary in the pass.</summary>
+        public string FieldType(PdfDictionary d) => (Inherited(d, "/FT") as PdfName)?.Value ?? "";
+
+        /// <summary>The field flags (/Ff, inherited), read once per dictionary in the pass.</summary>
+        public int FieldFlags(PdfDictionary d) => Inherited(d, "/Ff") switch
+        {
+            PdfInteger i => i.Value,
+            PdfReal r => (int)r.Value,
+            _ => 0,
+        };
+
+        /// <summary>Whether <paramref name="field"/> holds a value of its own: a terminal field (no kid with a
+        /// name of its own, as <see cref="TerminalValues"/> reads it) that is not a signature or a push button. Once per dictionary in the pass.</summary>
+        public bool HoldsAValue(PdfDictionary field)
+        {
+            if (_holdsAValue.TryGetValue(field, out var holds)) return holds;
+            var ft = IsTerminalField(field) ? FieldType(field) : null;
+            return _holdsAValue[field] = ft is not null && ft != "/Sig" && !(ft == "/Btn" && (FieldFlags(field) & PushButtonFlag) != 0);
+        }
+
+        /// <summary>A text value as PDFium reads it: a string, direct or indirect, or a text
+        /// stream (unfiltered or Flate, at most <see cref="MaxStreamValueChars"/> characters). Null for anything else, or a
+        /// stream that cannot be read so, or not within the pass's budget (it is then counted as a copy of the value:
+        /// <see cref="HoldsValueCopies"/>).</summary>
+        public string? TextValue(PdfItem? value)
+        {
+            switch (value)
+            {
+                case PdfString s:
+                    return s.Value;
+                case PdfStringObject s:
+                    return s.Value;
+                case PdfDictionary { Stream: not null } stream:
+                    if (!_streams.TryGetValue(stream, out var text))
+                        _streams[stream] = text = ReadScript(stream, MaxStreamValueChars, _budget);
+                    return text;
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>A field with no kid that has a name of its own (a parent of named fields holds no value).</summary>
+        public bool IsTerminalField(PdfDictionary field)
+        {
+            if (field.Elements.GetArray("/Kids") is not { } kids) return true;
+            if (!_namesFields.TryGetValue(kids, out var names))
+                _namesFields[kids] = names = kids.Elements.Select(Resolve).OfType<PdfDictionary>().Any(k => StringEntry(k, "/T").Length > 0);
+            return !names;
+        }
+    }
 
     /// <summary>A number-format script writes "1,234.56" (AFNumber_Format separator style 0): a lone comma in the field's
     /// value groups thousands rather than marking decimals.</summary>
@@ -216,6 +390,9 @@ internal sealed partial class PdfFormService
         private readonly Dictionary<object, bool> _commaGroups = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<object, string> _formats = new(ReferenceEqualityComparer.Instance);
         private bool? _redefined;
+
+        /// <summary>The field values (and trees) this pass reads, each once (<see cref="FieldReads"/>).</summary>
+        public FieldReads Values { get; } = new();
 
         public CalcReader(PdfDocument doc)
         {
@@ -290,7 +467,10 @@ internal sealed partial class PdfFormService
     /// <summary>Script text one pass may still read (<see cref="MaxScriptBytesPerPass"/>), charged as it is read.</summary>
     private sealed class ScriptBudget
     {
-        private long _left = MaxScriptBytesPerPass;
+        private long _left;
+
+        /// <summary>A budget of <paramref name="bytes"/> (the XFA reads have one of their own).</summary>
+        public ScriptBudget(long bytes = MaxScriptBytesPerPass) => _left = bytes;
 
         public long Left => _left;
 
@@ -415,25 +595,8 @@ internal sealed partial class PdfFormService
                 return Text(s.Value);
             case PdfStringObject s:
                 return Text(s.Value);
-            case PdfDictionary { Stream: { } stream } d:
-                var cap = Math.Min(3L * maxChars + 3, int.MaxValue); // UTF-8 with a BOM at worst
-                var filter = Resolve(d.Elements["/Filter"]) switch
-                {
-                    null => "",
-                    PdfName n => n.Value,
-                    PdfArray { Elements.Count: 1 } a => (Resolve(a.Elements[0]) as PdfName)?.Value,
-                    PdfArray { Elements.Count: 0 } => "",
-                    _ => null,
-                };
-                var raw = stream.Value;
-                byte[]? data = filter switch
-                {
-                    "" => raw.Length <= cap && budget.Charge(raw.Length) ? raw : null,
-                    // The compressed input is charged too: a stream of empty deflate blocks inflates to nothing at full cost.
-                    "/FlateDecode" or "/Fl" when !d.Elements.ContainsKey("/DecodeParms") =>
-                        budget.Charge(raw.Length) ? InflateCapped(raw, cap, budget) : null,
-                    _ => null,
-                };
+            case PdfDictionary { Stream: not null } d:
+                var data = StreamBytes(d, Math.Min(3L * maxChars + 3, int.MaxValue), budget); // UTF-8 with a BOM at worst
                 if (data is null) return null;
                 var text = data switch
                 {
@@ -447,6 +610,31 @@ internal sealed partial class PdfFormService
         }
 
         string? Text(string value) => value.Length <= maxChars && budget.Charge(value.Length) ? value : null;
+    }
+
+    /// <summary>The bytes of stream <paramref name="d"/> (unfiltered or Flate only), at most
+    /// <paramref name="cap"/> once inflated, every stored and inflated byte charged to <paramref name="budget"/>. Null
+    /// when it is neither, damaged, longer or past the budget (moved out of <see cref="ReadScript"/>).</summary>
+    private static byte[]? StreamBytes(PdfDictionary d, long cap, ScriptBudget budget)
+    {
+        var filter = Resolve(d.Elements["/Filter"]) switch
+        {
+            null => "",
+            PdfName n => n.Value,
+            PdfArray { Elements.Count: 1 } a => (Resolve(a.Elements[0]) as PdfName)?.Value,
+            PdfArray { Elements.Count: 0 } => "",
+            _ => null,
+        };
+        if (d.Stream is not { } stream) return null;
+        var raw = stream.Value;
+        return filter switch
+        {
+            "" => raw.Length <= cap && budget.Charge(raw.Length) ? raw : null,
+            // The compressed input is charged too: a stream of empty deflate blocks inflates to nothing at full cost.
+            "/FlateDecode" or "/Fl" when !d.Elements.ContainsKey("/DecodeParms") =>
+                budget.Charge(raw.Length) ? InflateCapped(raw, cap, budget) : null,
+            _ => null,
+        };
     }
 
     /// <summary>Inflated <paramref name="data"/>; null when damaged, longer than <paramref name="cap"/> or past

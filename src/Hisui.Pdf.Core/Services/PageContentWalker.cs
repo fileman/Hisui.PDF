@@ -32,6 +32,9 @@ internal static class PageContentWalker
 
     public enum DrawKind { XObject, Inline }
 
+    /// <summary>The resource dictionaries content names its resources in (ISO 32000-1 7.8.3).</summary>
+    public enum ResourceKind { Font, XObject, ExtGState, ColorSpace, Pattern, Shading, Properties }
+
     /// <summary>The clip in force: <paramref name="Any"/> some clip was set; <paramref name="Exact"/> every clip set was
     /// one rectangle, axis-aligned on the page, so <paramref name="Box"/> (page space, their intersection) is the clip.</summary>
     public readonly record struct Clip(bool Any, bool Exact, PdfPageBox Box)
@@ -65,13 +68,16 @@ internal static class PageContentWalker
     /// <see cref="MaxDepth"/>. <paramref name="softMask"/> tells what an ExtGState (by resource name) does to the soft
     /// mask: true sets one, false clears it (/SMask /None), null leaves it. <paramref name="colorSpaceComponents"/> gives
     /// the components of a colour space resource (by name, as an inline image names it), or -1 when it can't be told.
+    /// <paramref name="resourceNames"/> is told every resource name the content looks up, with its kind, as PDFium's
+    /// operators take them (Tf, Do, gs, sh, cs/CS, scn/SCN, BDC/DP, an inline image's colour space); a lookup by
+    /// something else than a name it reads otherwise (a string) is a <see cref="Result.PageProblem"/>.
     /// </summary>
     public static Result? Walk(IReadOnlyList<byte[]> streams, Func<string, bool?>? softMask = null, CancellationToken ct = default,
-        Func<string, int>? colorSpaceComponents = null)
+        Func<string, int>? colorSpaceComponents = null, Action<ResourceKind, string>? resourceNames = null)
     {
         if (streams.Sum(s => (long)s.Length) > MaxContentBytes) return null;
         var draws = new List<Draw>();
-        var state = new State(softMask, colorSpaceComponents);
+        var state = new State(softMask, colorSpaceComponents) { Streams = streams, ResourceNames = resourceNames };
         for (var s = 0; s < streams.Count; s++)
         {
             if (!new Tokenizer(streams[s], s, state, draws, ct).Run()) return null;
@@ -90,6 +96,8 @@ internal static class PageContentWalker
         public bool InText;
         public readonly Func<string, bool?>? SoftMaskOf = softMask;
         public readonly Func<string, int>? ColorSpaceComponents = colorSpaceComponents;
+        public IReadOnlyList<byte[]> Streams = [];
+        public Action<ResourceKind, string>? ResourceNames;
         public string? PageProblem;
 
         // The path being built (for the clip it may become).
@@ -213,6 +221,7 @@ internal static class PageContentWalker
 
         private bool Execute(ReadOnlySpan<byte> op, int start)
         {
+            if (state.ResourceNames is not null) ReportResourceName(op);
             switch (op.Length)
             {
                 case 1:
@@ -268,6 +277,36 @@ internal static class PageContentWalker
                 default:
                     return true;
             }
+        }
+
+        /// <summary>
+        /// The resource an operator looks up, as PDFium takes its operand (CPDF_StreamContentParser): Tf the next to last,
+        /// the others the last. Tf, Do, gs, sh and cs/CS read a string operand as the name too (GetString), so one that is
+        /// not a name or a number can't be told here; scn/SCN and BDC/DP look up a name only.
+        /// </summary>
+        private void ReportResourceName(ReadOnlySpan<byte> op)
+        {
+            ResourceKind kind;
+            var operand = 0;
+            var nameOnly = false;
+            if (op.SequenceEqual("Tf"u8)) (kind, operand) = (ResourceKind.Font, 1);
+            else if (op.SequenceEqual("Do"u8)) kind = ResourceKind.XObject;
+            else if (op.SequenceEqual("gs"u8)) kind = ResourceKind.ExtGState;
+            else if (op.SequenceEqual("sh"u8)) kind = ResourceKind.Shading;
+            else if (op.SequenceEqual("cs"u8) || op.SequenceEqual("CS"u8)) kind = ResourceKind.ColorSpace;
+            else if (op.SequenceEqual("scn"u8) || op.SequenceEqual("SCN"u8)) (kind, nameOnly) = (ResourceKind.Pattern, true);
+            else if (op.SequenceEqual("BDC"u8) || op.SequenceEqual("DP"u8)) (kind, nameOnly) = (ResourceKind.Properties, true);
+            else return;
+            if (state.Count <= operand) return;
+            var o = state.Last(operand);
+            if (o.Kind == Kind.Name)
+            {
+                var name = PageContentWalker.DecodeName(state.Streams[o.Stream].AsSpan(o.Start, o.End - o.Start), out var malformed);
+                if (malformed) state.PageProblem ??= "a name with a malformed # escape";
+                NoteNonAsciiName(name);
+                state.ResourceNames!(kind, name);
+            }
+            else if (o.Kind == Kind.Other && !nameOnly) state.PageProblem ??= "a resource named by an operand that is not a name";
         }
 
         private bool AllNumbers(int n)
@@ -369,15 +408,10 @@ internal static class PageContentWalker
         /// </summary>
         private string DecodeName(int start, int end)
         {
-            var name = DecodeName(src.AsSpan(start, end - start), out var malformed);
+            var name = PageContentWalker.DecodeName(src.AsSpan(start, end - start), out var malformed);
             if (malformed) state.PageProblem ??= "a name with a malformed # escape";
             return name;
         }
-
-        private static bool IsWhite(byte b) => b is 0 or 9 or 10 or 12 or 13 or 32;
-
-        private static bool IsDelimiter(byte b) =>
-            b is (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%';
 
         private void SkipWhiteAndComments()
         {
@@ -522,7 +556,10 @@ internal static class PageContentWalker
                     case 4: bits = Integer(token); break;
                     case 8: imageMask = token.SequenceEqual("true"u8) ? true : token.SequenceEqual("false"u8) ? false : null; break;
                     case 16: filtered = !token.SequenceEqual("[]"u8) && !token.SequenceEqual("null"u8); break;
-                    case 32: components = ComponentsOf(token); break;
+                    case 32:
+                        components = InlineColorSpaceComponents(token, state.ColorSpaceComponents);
+                        if (state.ResourceNames is not null) ReportInlineColorSpace(token);
+                        break;
                 }
                 key = null;
             }
@@ -530,15 +567,7 @@ internal static class PageContentWalker
             var dataStart = _pos;
 
             // Components and bits as PDFium sizes the data: those of the colour space, else an image mask's 1 and 1.
-            var (comps, bpc) = components switch
-            {
-                > 0 when imageMask != true => (components, bits),
-                0 when imageMask == true => (1, 1),
-                _ => (-1, -1),
-            };
-            var size = regular && !filtered && width > 0 && height > 0 && comps > 0 && bpc is 1 or 2 or 4 or 8 or 16
-                ? (width * comps * bpc + 7) / 8 * height
-                : -1;
+            var size = regular && !filtered ? InlineSampleBytes(width, height, bits, imageMask, components) : -1;
             // Every scan below covers bytes the walk then moves past (the image's own data, or what it skips to), so
             // the inline images of a stream cost one pass over it whatever their number.
             if (size < 0 || dataStart + size > src.Length)
@@ -562,6 +591,40 @@ internal static class PageContentWalker
             _pos = end >= 0 ? end : src.Length;
         }
 
+        /// <summary>
+        /// A resource name holding a byte above 0x7F: PDFsharp keys dictionaries by such a name decoded as UTF-8 (an
+        /// invalid sequence as U+FFFD, so two names may share one key), this walk one byte to one character, so where it
+        /// is found can't be told (test PdfSharp_KeysNamesWithBytesAbove0x7F).
+        /// </summary>
+        private void NoteNonAsciiName(string name)
+        {
+            foreach (var c in name)
+                if (c > 0x7F)
+                {
+                    state.PageProblem ??= "a resource name with a byte above 0x7F";
+                    return;
+                }
+        }
+
+        /// <summary>Every name in an inline image's colour space (a name, or an array such as an indexed space over a
+        /// named base), as written and with PDFium's inline abbreviations expanded: each may be looked up in the
+        /// resources' /ColorSpace.</summary>
+        private void ReportInlineColorSpace(ReadOnlySpan<byte> token)
+        {
+            for (var i = 0; i < token.Length; i++)
+            {
+                if (token[i] != '/') continue;
+                var end = i + 1;
+                while (end < token.Length && !IsWhite(token[end]) && !IsDelimiter(token[end])) end++;
+                var name = PageContentWalker.DecodeName(token[i..end], out var malformed);
+                if (malformed) state.PageProblem ??= "a name with a malformed # escape";
+                NoteNonAsciiName(name);
+                state.ResourceNames!(ResourceKind.ColorSpace, name);
+                state.ResourceNames!(ResourceKind.ColorSpace, ExpandAbbreviation(name));
+                i = end - 1;
+            }
+        }
+
         /// <summary>The end of the first delimited "EI" (preceded by white space) whose white space byte lies in
         /// [<paramref name="from"/> - 1, <paramref name="before"/>), or -1.</summary>
         private int FindEndImage(int from, int before)
@@ -575,87 +638,110 @@ internal static class PageContentWalker
             return -1;
         }
 
-        private static long Integer(ReadOnlySpan<byte> token) =>
-            long.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v < 1_000_000 ? v : -1;
+    }
+    internal static long Integer(ReadOnlySpan<byte> token) =>
+        long.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v < 1_000_000 ? v : -1;
 
-        /// <summary>
-        /// An inline image's colour space components, or -1 when they can't be told exactly: a device colour space (its
-        /// abbreviation too), a resource of that name (PDFium looks a name up in the resources after expanding inline
-        /// abbreviations: /I is /Indexed), or an indexed array over a device base with its high value and lookup string.
-        /// </summary>
-        private int ComponentsOf(ReadOnlySpan<byte> token)
+    /// <summary>
+    /// An inline image's colour space components, or -1 when they can't be told exactly: a device colour space (its
+    /// abbreviation too), a resource of that name (PDFium looks a name up in the resources after expanding inline
+    /// abbreviations: /I is /Indexed), or an indexed array over a device base with its high value and lookup string.
+    /// </summary>
+    internal static int InlineColorSpaceComponents(ReadOnlySpan<byte> token, Func<string, int>? resource)
+    {
+        if (token.Length > 1 && token[0] == '/')
         {
-            if (token.Length > 1 && token[0] == '/')
-            {
-                var name = ExpandAbbreviation(DecodeName(token, out var malformed));
-                if (malformed) return -1;
-                return DeviceComponents(name) is var device and > 0 ? device
-                    : state.ColorSpaceComponents?.Invoke(name) is { } resource and > 0 ? resource
-                    : -1;
-            }
-            if (token.Length == 0 || token[0] != '[') return -1;
-            // [/I /DeviceRGB 1 <…>] (names may touch: [/I/RGB 1<…>]).
-            var parts = new List<string>();
-            var i = 1;
-            while (i < token.Length && parts.Count < 5)
-            {
-                while (i < token.Length && IsWhite(token[i])) i++;
-                if (i >= token.Length || token[i] == ']') break;
-                var start = i;
-                if (token[i] is (byte)'(' or (byte)'<')
-                {
-                    parts.Add(token[i] == '<' && i + 1 < token.Length && token[i + 1] == '<' ? "<<" : "string");
-                    break; // the lookup: the last part looked at
-                }
-                i++;
-                while (i < token.Length && !IsWhite(token[i]) && !IsDelimiter(token[i])) i++;
-                parts.Add(Encoding.Latin1.GetString(token[start..i]));
-            }
-            return parts is [var family, var b, var hival, "string"] && ExpandAbbreviation(family) == "/Indexed"
-                   && DeviceComponents(ExpandAbbreviation(b)) > 0 && Integer(Encoding.Latin1.GetBytes(hival)) >= 0
-                ? 1
+            var name = ExpandAbbreviation(DecodeName(token, out var malformed));
+            if (malformed) return -1;
+            return DeviceComponents(name) is var device and > 0 ? device
+                : resource?.Invoke(name) is { } found and > 0 ? found
                 : -1;
         }
-
-        /// <summary>A name in a span (with its slash), #xx escapes decoded; <paramref name="malformed"/> for an escape
-        /// PDFium reads otherwise.</summary>
-        private static string DecodeName(ReadOnlySpan<byte> token, out bool malformed)
+        if (token.Length == 0 || token[0] != '[') return -1;
+        // [/I /DeviceRGB 1 <…>] (names may touch: [/I/RGB 1<…>]).
+        var parts = new List<string>();
+        var i = 1;
+        while (i < token.Length && parts.Count < 5)
         {
-            malformed = false;
-            var sb = new StringBuilder(token.Length);
-            for (var i = 0; i < token.Length; i++)
+            while (i < token.Length && IsWhite(token[i])) i++;
+            if (i >= token.Length || token[i] == ']') break;
+            var start = i;
+            if (token[i] is (byte)'(' or (byte)'<')
             {
-                if (token[i] == '#' && i + 2 < token.Length)
-                {
-                    if (Uri.IsHexDigit((char)token[i + 1]) && Uri.IsHexDigit((char)token[i + 2]))
-                    {
-                        sb.Append((char)Convert.ToByte(Encoding.Latin1.GetString(token.Slice(i + 1, 2)), 16));
-                        i += 2;
-                        continue;
-                    }
-                    malformed = true;
-                }
-                sb.Append((char)token[i]);
+                parts.Add(token[i] == '<' && i + 1 < token.Length && token[i + 1] == '<' ? "<<" : "string");
+                break; // the lookup: the last part looked at
             }
-            return sb.ToString();
+            i++;
+            while (i < token.Length && !IsWhite(token[i]) && !IsDelimiter(token[i])) i++;
+            parts.Add(Encoding.Latin1.GetString(token[start..i]));
         }
-
-        /// <summary>PDFium's inline image value abbreviations that name colour spaces.</summary>
-        private static string ExpandAbbreviation(string name) => name switch
-        {
-            "/G" => "/DeviceGray",
-            "/RGB" => "/DeviceRGB",
-            "/CMYK" => "/DeviceCMYK",
-            "/I" => "/Indexed",
-            _ => name,
-        };
-
-        private static int DeviceComponents(string name) => name switch
-        {
-            "/DeviceGray" => 1,
-            "/DeviceRGB" => 3,
-            "/DeviceCMYK" => 4,
-            _ => -1,
-        };
+        return parts is [var family, var b, var hival, "string"] && ExpandAbbreviation(family) == "/Indexed"
+               && DeviceComponents(ExpandAbbreviation(b)) > 0 && Integer(Encoding.Latin1.GetBytes(hival)) >= 0
+            ? 1
+            : -1;
     }
+
+    /// <summary>A name in a span (with its slash), #xx escapes decoded; <paramref name="malformed"/> for an escape
+    /// PDFium reads otherwise.</summary>
+    private static string DecodeName(ReadOnlySpan<byte> token, out bool malformed)
+    {
+        malformed = false;
+        var sb = new StringBuilder(token.Length);
+        for (var i = 0; i < token.Length; i++)
+        {
+            if (token[i] == '#' && i + 2 < token.Length)
+            {
+                if (Uri.IsHexDigit((char)token[i + 1]) && Uri.IsHexDigit((char)token[i + 2]))
+                {
+                    sb.Append((char)Convert.ToByte(Encoding.Latin1.GetString(token.Slice(i + 1, 2)), 16));
+                    i += 2;
+                    continue;
+                }
+                malformed = true;
+            }
+            sb.Append((char)token[i]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>PDFium's inline image value abbreviations that name colour spaces.</summary>
+    private static string ExpandAbbreviation(string name) => name switch
+    {
+        "/G" => "/DeviceGray",
+        "/RGB" => "/DeviceRGB",
+        "/CMYK" => "/DeviceCMYK",
+        "/I" => "/Indexed",
+        _ => name,
+    };
+
+    private static int DeviceComponents(string name) => name switch
+    {
+        "/DeviceGray" => 1,
+        "/DeviceRGB" => 3,
+        "/DeviceCMYK" => 4,
+        _ => -1,
+    };
+
+    /// <summary>
+    /// The bytes an unfiltered inline image's data takes, as PDFium sizes it, or -1 when that can't be told here.
+    /// PDFium reads W × H samples of the colour space's components at its BPC (rendered: /IM is not looked at then; a
+    /// missing BPC is 0), or of one component at one bit without a colour space (an unresolved name is none). Told here:
+    /// <paramref name="components"/> of a colour space (an image mask must have none), or an image mask without one; a
+    /// BPC of 1, 2, 4, 8 or 16; a width and height of at least 1.
+    /// </summary>
+    internal static long InlineSampleBytes(long width, long height, long bits, bool? imageMask, int components)
+    {
+        var (comps, bpc) = components switch
+        {
+            > 0 when imageMask != true => (components, bits),
+            0 when imageMask == true => (1, 1),
+            _ => (-1, -1),
+        };
+        return width > 0 && height > 0 && comps > 0 && bpc is 1 or 2 or 4 or 8 or 16 ? (width * comps * bpc + 7) / 8 * height : -1;
+    }
+
+    private static bool IsWhite(byte b) => b is 0 or 9 or 10 or 12 or 13 or 32;
+
+    private static bool IsDelimiter(byte b) =>
+        b is (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%';
 }

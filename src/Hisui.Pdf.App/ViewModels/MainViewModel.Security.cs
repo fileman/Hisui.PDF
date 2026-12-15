@@ -60,11 +60,12 @@ public partial class MainViewModel
         var zone = MostRestrictiveSourceZone();
         await RunBusyAsync(_loc["Status.Protecting"], async ct =>
         {
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct);
+            var leftOut = new LeftOutContentReport(); // deleted pages
+            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
             var encrypted = await _security.EncryptAsync(current, options, ct);
             await WriteOutputAsync(path, zone, OutputPassword.None, OutputKind.PdfAsChosen, encrypted, ct); // the passwords just chosen
             NoteSignatureLoss(lossAccepted);
-            StatusMessage = _loc.Format("Status.Protected", Path.GetFileName(path));
+            StatusMessage = LeftOutNotice(_loc.Format("Status.Protected", Path.GetFileName(path)), leftOut);
         });
     }
 
@@ -99,10 +100,11 @@ public partial class MainViewModel
         var version = 0L;
         byte[]? built = null;
         HiddenInfoReport? report = null;
+        var builtLeftOut = new LeftOutContentReport(); // deleted pages
         await RunBusyAsync(_loc["Status.Inspecting"], async ct =>
         {
             version = session.Version; // here: RunBusyAsync has committed a pending field edit by now
-            built = await _pageService.BuildFromSessionAsync(session, ct);
+            built = await _pageService.BuildFromSessionAsync(session, ct, builtLeftOut);
             report = await _sanitizer.InspectAsync(built, ct);
         });
         if (report is null || built is null) return; // cancelled or failed: the status line says so
@@ -124,7 +126,8 @@ public partial class MainViewModel
         await RunBusyAsync(_loc["Status.Sanitizing"], async ct =>
         {
             // The document inspected, rebuilt if it changed meanwhile (SanitizeAsync inspects what it is given again).
-            var input = session.Version == version ? built : await _pageService.BuildFromSessionAsync(session, ct);
+            var leftOut = builtLeftOut;
+            var input = session.Version == version ? built : await _pageService.BuildFromSessionAsync(session, ct, leftOut = new LeftOutContentReport());
             SanitizeResult sanitized;
             try { sanitized = await _sanitizer.SanitizeAsync(input, options, ct); }
             catch (SanitizeRefusedException ex)
@@ -136,7 +139,7 @@ public partial class MainViewModel
             var outcome = await WriteOutputAsync(path, zone, password, OutputKind.PdfUnencrypted, sanitized.Pdf, ct);
             NoteSignatureLoss(lossAccepted);
             result = sanitized; // only once written
-            StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.Sanitized", Path.GetFileName(path)), outcome);
+            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Sanitized", Path.GetFileName(path)), outcome), leftOut);
         });
         if (result is not null && ShowSanitizeResultAsync is not null) await ShowSanitizeResultAsync(result);
     }

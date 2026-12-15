@@ -348,7 +348,7 @@ internal sealed partial class PdfObjectEditService
     /// True too when the document is too large to tell, a removed stream is larger than
     /// <see cref="MaxDigestStreamBytes"/>, or the bytes to compare pass <see cref="MaxDigestBytes"/>.
     /// </summary>
-    private static bool StillReferenced(PdfDocument doc, List<PdfObject> objects, CancellationToken ct)
+    internal static bool StillReferenced(PdfDocument doc, List<PdfObject> objects, CancellationToken ct)
     {
         if (objects.Count == 0) return false;
         var targets = new HashSet<PdfObject>(objects, ReferenceEqualityComparer.Instance);
@@ -370,6 +370,23 @@ internal sealed partial class PdfObjectEditService
             if (Digest(raw) is not { } digest) return true;
             if (!copies.TryGetValue(raw.LongLength, out var list)) copies[raw.LongLength] = list = [];
             list.Add(digest);
+            // The edit is made on PDFium's save of the source, which Flate-encodes a stream the source stored
+            // unfiltered; a copy of those bytes under a filter of its own is kept as stored. Its decoded bytes count too.
+            if (FiltersOf(removedStream) is not [{ Name: "/FlateDecode", Parms: null } flate]) continue;
+            byte[] plain;
+            try
+            {
+                var budget = new DecodeBudget(MaxDigestStreamBytes, MaxDigestStreamBytes);
+                plain = ReadAll(OpenChain(raw, [flate], new StreamMeter(budget, ct)), raw.LongLength, MaxDigestStreamBytes);
+            }
+            catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+            {
+                return true; // not decoded within the limit: it may stay
+            }
+            if (plain.Length == 0) continue;
+            if (Digest(plain) is not { } plainDigest) return true;
+            if (!copies.TryGetValue(plain.LongLength, out list)) copies[plain.LongLength] = list = [];
+            list.Add(plainDigest);
         }
 
         // What the removed objects refer to directly.

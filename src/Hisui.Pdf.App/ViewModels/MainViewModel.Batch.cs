@@ -54,7 +54,7 @@ public partial class MainViewModel
         if (PromptBatchAsync is null || await PromptBatchAsync() is not { Files.Count: > 0 } request) return;
         var report = new StringBuilder();
         var done = 0;
-        await RunBusyAsync(_loc["Batch.Running"], async ct =>
+        var completed = await RunBusyAsync(_loc["Batch.Running"], async ct =>
         {
             for (var i = 0; i < request.Files.Count; i++)
             {
@@ -85,7 +85,7 @@ public partial class MainViewModel
                 }
             }
         });
-        StatusMessage = _loc.Format("Batch.Done", done, request.Files.Count);
+        if (completed) StatusMessage = _loc.Format("Batch.Done", done, request.Files.Count); // else canceled stays
         if (ShowReportAsync is not null && report.Length > 0) await ShowReportAsync(_loc["Batch.Title"], report.ToString());
     }
 

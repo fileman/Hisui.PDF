@@ -122,21 +122,25 @@ public partial class MainViewModel
         var options = CurrentSearchOptions;
         var replaced = 0;
 
-        await EditAllSourcesAsync(_loc["Status.ReplacingText"], async (id, src, ct) =>
+        var kept = await EditAllSourcesAsync(_loc["Status.ReplacingText"], async (id, src, ct) =>
         {
             if (id != pageRef.SourceDocumentId) return src;
             var edits = await _textExtractor.PlanReplacementsAsync(src, pageRef.SourcePageIndex, query, replacement, options, ordinal, ct);
-            replaced = edits.Count;
-            return edits.Count == 0 ? src : await _textEdit.ApplyReplacementsAsync(src, edits, ct);
+            if (edits.Count == 0) return src;
+            var result = await _textEdit.ApplyReplacementsAsync(src, edits, ct);
+            replaced = edits.Count; // counted once replaced, not when planned
+            return result;
         });
         _cachedWordsKey = null;
+        if (!kept) return; // cancelled, failed or refused: the status bar says so, and nothing was replaced
         if (replaced == 0) { StatusMessage = _loc["Replace.Skipped"]; MoveMatch(+1); return; }
 
         // Stay on the same index (the replaced match is gone, so it now holds the next one), unless the
         // replacement itself contains the query, which would otherwise be found and replaced forever.
         var next = _currentMatch + CountOccurrences(replacement, query, options);
-        await RunBusyAsync(_loc["Status.Searching"], ct => RunSearchAsync(query, signature, next, ct));
-        StatusMessage = _loc.Format("Replace.Done", 1);
+        // A search that then failed or was refused keeps its status (the replacement itself was kept).
+        if (await RunBusyAsync(_loc["Status.Searching"], ct => RunSearchAsync(query, signature, next, ct)))
+            StatusMessage = _loc.Format("Replace.Done", 1);
     }
 
     /// <summary>Replaces every match in the document as one undoable step.</summary>
@@ -155,16 +159,20 @@ public partial class MainViewModel
             .GroupBy(p => p.SourceDocumentId)
             .ToDictionary(g => g.Key, g => g.Select(p => p.SourcePageIndex).Distinct().Order().ToList());
 
-        await EditAllSourcesAsync(_loc["Status.ReplacingText"], async (id, src, ct) =>
+        var kept = await EditAllSourcesAsync(_loc["Status.ReplacingText"], async (id, src, ct) =>
         {
             var edits = new List<TextReplacement>();
             foreach (var page in pagesBySource.GetValueOrDefault(id) ?? [])
                 edits.AddRange(await _textExtractor.PlanReplacementsAsync(src, page, query, replacement, options, null, ct));
-            replaced += edits.Count;
-            return edits.Count == 0 ? src : await _textEdit.ApplyReplacementsAsync(src, edits, ct);
+            if (edits.Count == 0) return src;
+            var result = await _textEdit.ApplyReplacementsAsync(src, edits, ct);
+            replaced += edits.Count; // counted once replaced, not when planned
+            return result;
         });
         _cachedWordsKey = null;
         InvalidateSearch();
+        // Cancelled, failed or refused: the status bar keeps saying so (not "replaced N"), and the document is as it was.
+        if (!kept) return;
         StatusMessage = replaced == 0 ? _loc["Search.NoResults"] : _loc.Format("Replace.Done", replaced);
     }
 

@@ -27,8 +27,7 @@ internal sealed class PdfTextEditService : IPdfTextEditService
 
         return Task.Run(() =>
         {
-            using var ms = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(ms, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
 
             if ((uint)pageIndex >= (uint)doc.PageCount)
                 throw new ArgumentOutOfRangeException(nameof(pageIndex),
@@ -55,8 +54,7 @@ internal sealed class PdfTextEditService : IPdfTextEditService
 
         return Task.Run(() =>
         {
-            using var ms = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(ms, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
 
             foreach (var group in replacements.GroupBy(r => r.PageIndex))
             {

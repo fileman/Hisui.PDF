@@ -20,9 +20,10 @@ public partial class MainViewModel
     private async Task ConvertToProfileAsync(PdfProfile initial)
     {
         if (_session is null || PromptProfileAsync is null) return;
-        await FlushFieldEditAsync();
+        if (!await FlushFieldEditAsync()) return; // a value typed not written: not converted over it
         byte[]? current = null;
-        await RunBusyAsync(_loc["Status.Preparing"], async ct => current = await _pageService.BuildFromSessionAsync(_session, ct));
+        var leftOut = new LeftOutContentReport(); // deleted pages
+        await RunBusyAsync(_loc["Status.Preparing"], async ct => current = await _pageService.BuildFromSessionAsync(_session, ct, leftOut));
         if (current is null) return;
 
         var title = _currentPath is null ? null : Path.GetFileNameWithoutExtension(_currentPath);
@@ -41,8 +42,8 @@ public partial class MainViewModel
             var (pdf, report) = await _conformance.ConvertAsync(current, profile, options, ct);
             var outcome = await WriteOutputAsync(path, zone, password, CanBeEncrypted(profile) ? OutputKind.Pdf : OutputKind.PdfUnencrypted, pdf, ct);
             remaining = report;
-            StatusMessage = OutputProtections.Notice(_loc,
-                _loc.Format(report.Passes ? "Conf.SavedPasses" : "Conf.SavedWithIssues", Path.GetFileName(path), profile.DisplayName()), outcome);
+            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc,
+                _loc.Format(report.Passes ? "Conf.SavedPasses" : "Conf.SavedWithIssues", Path.GetFileName(path), profile.DisplayName()), outcome), leftOut);
         });
         if (remaining is { Passes: false } && ShowReportAsync is not null)
             await ShowReportAsync(_loc["Conf.Remaining"], Views.ConformanceDialog.Format(remaining));

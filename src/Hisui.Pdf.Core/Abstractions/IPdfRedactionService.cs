@@ -16,9 +16,12 @@ public interface IPdfRedactionService
     /// <param name="pdf">Input PDF bytes.</param>
     /// <param name="regions">Pairs of zero-based page index and the normalized region to black out.</param>
     /// <param name="renderDpi">DPI used when rasterising the affected pages (default 300).</param>
+    /// <param name="imagePages">When given, receives every page of the result that is an image of its page: those
+    /// redacted, and the kept pages rebuilt from their render because they shared unchecked content with them.</param>
     Task<byte[]> RedactAsync(
         byte[] pdf,
         IReadOnlyList<(int PageIndex, PdfRect Rect)> regions,
         int renderDpi = 300,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        ISet<int>? imagePages = null);
 }

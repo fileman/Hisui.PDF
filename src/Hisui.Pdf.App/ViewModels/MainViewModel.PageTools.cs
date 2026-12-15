@@ -226,27 +226,55 @@ public partial class MainViewModel
     }
 
     /// <summary>Inserts copies of the selected pages right after them, as one undo step. Each copy is a page of its own
-    /// (made from the page as shown, with its crop): later edits to one don't show on the other.</summary>
+    /// (made from the page as shown, with its crop): later edits to one don't show on the other. A copy that would carry
+    /// content of pages not copied that could not be checked (see <see cref="LeftOutContentReport"/>) is made as an image
+    /// of the page instead, as redaction does with a kept page: once the copy is a source of its own, nothing later could
+    /// tell what of those pages it holds (a delete, a redaction, a save and reopen). Such an image is the page as shown
+    /// (its visible box, turned), upright at 0,0: its crop is moved onto it (<see cref="CropOnImage"/>), so the copy shows
+    /// what the original shows and can still be uncropped.</summary>
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private async Task DuplicatePagesAsync()
     {
         if (_session is not { } session) return;
-        await FlushFieldEditAsync(); // a value being typed belongs to the page copied
+        if (!await FlushFieldEditAsync()) return; // a value being typed belongs to the page copied (not written: no copy)
         await RunBusyAsync(_loc["Status.InsertingPages"], async ct =>
         {
             var indices = TargetIndices();
             if (indices.Count == 0 || !ReferenceEquals(_session, session)) return;
             var version = session.Version;
-            var copy = await _pageService.BuildPagesAsync(session, indices, ct);
+            var crops = indices.Select(i => session.Pages[i].Crop).ToList();
+            var carrying = new LeftOutContentReport();
+            var copy = await _pageService.BuildPagesAsync(session, indices, ct, carrying);
+            var asImages = carrying.OutputPagesKeptWhole;
+            // Every copy made an image: those reported, and those redaction rebuilds from their render with them.
+            var images = new HashSet<int>();
+            if (asImages.Count > 0)
+            {
+                var geometry = await _pageService.GetPageGeometryAsync(copy, ct);
+                copy = await _redaction.RedactAsync(copy, asImages.Select(i => (i, new PdfRect(0, 0, 0, 0))).ToList(), 300, ct, images);
+                for (var k = 0; k < crops.Count; k++)
+                    if (images.Contains(k) && crops[k] is { } crop && k < geometry.Count) crops[k] = CropOnImage(crop, geometry[k]);
+            }
             if (!ReferenceEquals(_session, session)) return; // another document now
             if (session.Version != version) // edited meanwhile: the copy is stale
             {
                 StatusMessage = _loc["Status.DuplicateStale"];
                 return;
             }
-            var copies = session.Duplicate(indices, copy, indices.Count);
+            var copies = session.Duplicate(indices, copy, indices.Count, crops);
             await ShowInsertedPagesAsync(copies, ct);
+            if (images.Count > 0) StatusMessage = _loc.Format("Status.DuplicatedAsImages", images.Count);
         });
+    }
+
+    /// <summary><paramref name="crop"/> (in the raw coordinates of a page whose geometry is <paramref name="page"/>) on
+    /// the image of that page redaction makes: a page of the visible box's displayed size, upright, at 0,0, the render
+    /// drawn over it (PdfRedactionService). The part of the render the crop shows, as a box of that page.</summary>
+    internal static PageBox CropOnImage(PageBox crop, SourcePageGeometry page)
+    {
+        var shown = PageCrop.ToFraction(page.VisibleBox, page.Rotate, crop); // top-left, y down
+        var (width, height) = PageCrop.DisplayedSize(page.VisibleBox, page.Rotate);
+        return PageBox.FromCorners(shown.Left * width, (1 - shown.Bottom) * height, shown.Right * width, (1 - shown.Top) * height);
     }
 
     /// <summary>After pages were inserted into the session: reads the new sources' page sizes, shows the pages (even when

@@ -30,4 +30,8 @@ public sealed record PdfFormWidget
     public string DatePattern { get; init; } = "dd/mm/yyyy";
     /// <summary>Whether the value is computed (then it is not typed in).</summary>
     public FieldCalculationKind Calculation { get; init; }
+    /// <summary>A text or choice field whose file also holds a value elsewhere than /V (the widget's appearance
+    /// stream, a rich value, or the document's XFA data), which a viewer may show instead of <see cref="Value"/>. A value the
+    /// app writes leaves none of these.</summary>
+    public bool HoldsValueCopies { get; init; }
 }

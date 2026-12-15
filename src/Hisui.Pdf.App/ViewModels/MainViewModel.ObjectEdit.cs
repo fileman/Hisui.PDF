@@ -506,7 +506,13 @@ public partial class MainViewModel
                 StatusMessage = ObjectEditStatusText(result.Status);
                 return;
             }
-            if (!ReferenceEquals(_session, session) || !ReferenceEquals(session.GetSource(sourceId), source)) return;
+            // Replaced meanwhile: nothing kept, and told so (the busy runner would say "Ready").
+            if (!IsCurrentSource(session, sourceId, source))
+            {
+                stale = ReferenceEquals(_session, session);
+                StatusMessage = _loc["Status.EditStale"];
+                return;
+            }
             session.UpdateSource(sourceId, pdf);
             applied = true;
             _ownEditBytes = pdf;
@@ -519,12 +525,12 @@ public partial class MainViewModel
                 _mayDifferConfirmed.Add((sourceId, pageIndex, edited.Index, edited.Fingerprint));
             // A deletion shifts the later objects' indices: a choice keyed by index could pass to a look-alike.
             if (result.Object is null) _mayDifferConfirmed.Clear();
-            InvalidatePageCache(sourceId, pageIndex);
-            await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnail
+            RefreshSourceRenders(sourceId);
+            await RenderThumbnailsAsync(ct); // re-render the now-invalidated strip thumbnails
             await UpdatePreviewAsync(SelectedPage);
             RaiseCanExecute(); // the edit just became undoable
             StatusMessage = doneStatus;
-        });
+        }, edit: true);
         if (stale) await RefreshObjectsAsync();
         else EnsureObjectListingFresh();
         if (applied && removes && result is { MayRetainRemovedData: true }) await TellMayRetainAsync();

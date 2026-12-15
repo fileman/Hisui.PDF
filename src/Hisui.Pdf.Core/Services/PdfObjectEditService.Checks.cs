@@ -43,7 +43,7 @@ internal sealed partial class PdfObjectEditService
         PdfPageObject? edited = null;
         try
         {
-            using var doc = OpenPdfSharp(output, PdfDocumentOpenMode.Import);
+            using var doc = OpenPdfSharp(output);
             if (doc is null) return Lost("PDFsharp does not read the edited document");
             var summaryAfter = Summarize(doc, ct);
             if (summaryAfter.Difference(summaryBefore) is { } lost) return Lost(lost);
@@ -315,7 +315,7 @@ internal sealed partial class PdfObjectEditService
     /// </summary>
     private static string? DecodedContentChange(byte[] input, PdfDocument output, List<int> pages, CancellationToken ct)
     {
-        using var original = OpenPdfSharp(input, PdfDocumentOpenMode.Import);
+        using var original = OpenPdfSharp(input);
         if (original is null) return "the input could not be read again";
         var budget = new DecodeBudget(MaxDecodedCheckBytes, PageContentWalker.MaxContentBytes);
         var compared = new HashSet<(PdfDictionary, PdfDictionary)>(PairComparer.Instance);

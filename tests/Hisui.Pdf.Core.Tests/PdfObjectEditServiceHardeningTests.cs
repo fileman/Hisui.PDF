@@ -1759,7 +1759,9 @@ public sealed class PdfObjectEditBudgetTests : IDisposable
 
         Assert.Equal(PdfObjectEditStatus.TextNotRemovable, result.Status); // a font it can't read is one it can't edit
         var allocated = GC.GetTotalAllocatedBytes(true) - before;
-        Assert.True(allocated < 128L << 20, $"{allocated >> 20} MB");
+        // The edit opens PDFium's save of the source, checked (two more PDFsharp reads of the 2 MB /W array,
+        // ~60 MB each: 196 MB measured, was under 128), against the ~800 MB of reading the widths whole.
+        Assert.True(allocated < 256L << 20, $"{allocated >> 20} MB");
     }
 
     [Theory(Timeout = 60_000)]
@@ -1773,7 +1775,9 @@ public sealed class PdfObjectEditBudgetTests : IDisposable
         var result = await FindAndReplace(pdf, ct);
 
         var allocated = GC.GetTotalAllocatedBytes(true) - before;
-        Assert.True(allocated < 256L << 20, $"{allocated >> 20} MB");
+        // The replace opens PDFium's save of the source, checked (more PDFsharp reads of the 2 MB /W array):
+        // 263 MB measured on the release tree (3 runs, alone; was under 256), against the ~800 MB of reading the widths whole.
+        Assert.True(allocated < 384L << 20, $"{allocated >> 20} MB");
         Assert.DoesNotContain("plain words", FirstContent(result)); // its own font is read: taken out
     }
 

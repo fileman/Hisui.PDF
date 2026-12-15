@@ -129,7 +129,7 @@ internal sealed class PdfNavigationService : IPdfNavigationService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
+            using var stream = new MemoryStream(UnreliableRead.ForListing(pdf, ct), writable: false); // as edits read it
             using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify); // Modify: pages resolve to PdfPage instances
             return read(doc);
         }, ct);
@@ -140,8 +140,7 @@ internal sealed class PdfNavigationService : IPdfNavigationService
         ArgumentNullException.ThrowIfNull(pdf);
         return Task.Run(() =>
         {
-            using var stream = new MemoryStream(pdf, writable: false);
-            using var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Modify);
+            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
             edit(doc);
             using var output = new MemoryStream();
             doc.SaveStamped(output);
