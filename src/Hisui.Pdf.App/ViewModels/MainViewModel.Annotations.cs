@@ -514,7 +514,8 @@ public partial class MainViewModel
         });
         if (bitmap is null) return;
 
-        using (bitmap)
+        var handedToClipboard = false;
+        try
         {
             var (w, h) = (bitmap.PixelSize.Width, bitmap.PixelSize.Height);
             // Ask where the image should go: clipboard or a PNG file (cancel discards the capture).
@@ -527,7 +528,13 @@ public partial class MainViewModel
                 {
                     if (GetMainWindow()?.Clipboard is { } cb)
                     {
+                        // The clipboard reads the pixels only when another app pastes (on Windows, OLE delayed
+                        // rendering; on X11, on request), so the bitmap must outlive this method: disposing it
+                        // here left nothing to paste. Flushing renders every format at once where the platform can.
                         await cb.SetBitmapAsync(bitmap);
+                        KeepClipboardBitmap(bitmap);
+                        handedToClipboard = true;
+                        await cb.FlushAsync();
                         StatusMessage = _loc.Format("Status.AreaCopied", w, h);
                     }
                 }
@@ -549,6 +556,20 @@ public partial class MainViewModel
                 StatusMessage = OutputProtections.Notice(_loc, _loc.Format("Status.AreaCaptured", Path.GetFileName(path), w, h), outcome);
             }
         }
+        finally
+        {
+            if (!handedToClipboard) bitmap.Dispose();
+        }
+    }
+
+    /// <summary>The last area capture put on the clipboard, alive until the next one replaces it.</summary>
+    private Avalonia.Media.Imaging.Bitmap? _clipboardBitmap;
+
+    private void KeepClipboardBitmap(Avalonia.Media.Imaging.Bitmap bitmap)
+    {
+        var previous = _clipboardBitmap;
+        _clipboardBitmap = bitmap;
+        if (!ReferenceEquals(previous, bitmap)) previous?.Dispose();
     }
 
     // ── Watermark ─────────────────────────────────────────────────────────────

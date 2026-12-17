@@ -183,6 +183,24 @@ internal static partial class PdfiumNative
     [LibraryImport(Lib)]
     public static partial IntPtr FPDFText_GetTextObject(IntPtr textPage, int index);
 
+    /// <summary>The font of a text object (owned by the document; IntPtr.Zero on failure).</summary>
+    [LibraryImport(Lib)]
+    public static partial IntPtr FPDFTextObj_GetFont(IntPtr textObject);
+
+    /// <summary>
+    /// The decoded font program embedded for <paramref name="font"/>. Call with an empty buffer for the size in
+    /// <paramref name="outLength"/>. Returns 0 on failure (a font that is not embedded, for one).
+    /// </summary>
+    [LibraryImport(Lib)]
+    public static unsafe partial int FPDFFont_GetFontData(IntPtr font, byte* buffer, nuint length, out nuint outLength);
+
+    /// <summary>
+    /// 1 when the character's font gives no Unicode for it (no /ToUnicode and no usable encoding), so PDFium fell
+    /// back to reporting the raw character code; 0 when it is mapped, -1 on error.
+    /// </summary>
+    [LibraryImport(Lib)]
+    public static partial int FPDFText_HasUnicodeMapError(IntPtr textPage, int index);
+
     /// <summary>One of <c>FPDF_TEXTRENDERMODE_*</c>, -1 when unknown.</summary>
     [LibraryImport(Lib)]
     public static partial int FPDFTextObj_GetTextRenderMode(IntPtr textObject);
