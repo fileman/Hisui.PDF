@@ -62,7 +62,7 @@ public partial class MainViewModel
         if (options is null) return;
 
         ImageImportResult? result = null;
-        await RunBusyAsync(_loc["Status.ImagesConverting"], async ct => result = await ConvertImagesAsync(paths, options, ct));
+        await RunBusyAsync(_loc["Status.ImagesConverting"], async ct => result = await ConvertImagesAsync(paths.Select(ImageInput.FromFile).ToList(), options, ct));
         if (result is null) return;
         // After the busy state ended: an empty tab that is busy is not taken for the new document.
         _windows.OpenUnsaved(result.Pdf, Path.GetFileNameWithoutExtension(paths[0]) + ".pdf");
@@ -83,7 +83,7 @@ public partial class MainViewModel
 
         await RunBusyAsync(_loc["Status.ImagesConverting"], async ct =>
         {
-            if (await ConvertImagesAsync(paths, options, ct) is not { } result || !ReferenceEquals(_session, session)) return;
+            if (await ConvertImagesAsync(paths.Select(ImageInput.FromFile).ToList(), options, ct) is not { } result || !ReferenceEquals(_session, session)) return;
             var at = Math.Clamp(position.InsertBefore, 0, session.Pages.Count);
             session.InsertSource(result.Pdf, result.PageCount, at);
             await ShowInsertedPagesAsync(Enumerable.Range(at, result.PageCount).ToList(), ct);
@@ -91,9 +91,9 @@ public partial class MainViewModel
         });
     }
 
-    /// <summary>The PDF made from <paramref name="paths"/> (decoded and read off the UI thread), or null with the reason
+    /// <summary>The PDF made from <paramref name="images"/> (decoded and read off the UI thread), or null with the reason
     /// in the status line when an image can't be used.</summary>
-    private async Task<ImageImportResult?> ConvertImagesAsync(IReadOnlyList<string> paths, ImageImportOptions options, CancellationToken ct)
+    private async Task<ImageImportResult?> ConvertImagesAsync(IReadOnlyList<ImageInput> images, ImageImportOptions options, CancellationToken ct)
     {
         var progress = new Progress<ImageImportProgress>(p =>
         {
@@ -101,7 +101,7 @@ public partial class MainViewModel
         });
         try
         {
-            return await _imageImporter.CreatePdfAsync(paths.Select(ImageInput.FromFile).ToList(), options, progress, ct);
+            return await _imageImporter.CreatePdfAsync(images, options, progress, ct);
         }
         catch (ImageImportException ex)
         {

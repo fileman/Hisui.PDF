@@ -89,6 +89,7 @@ public partial class DocumentView : UserControl
         viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
         viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
         viewModel.PromptImageImportAsync = title => CreateExportDialogs.ImageImportAsync(Owner, title);
+        viewModel.PromptScanAsync = (scanner, prompt) => ScanDialog.ShowAsync(Owner, scanner, prompt);
         viewModel.PromptPageImageExportAsync = prompt => CreateExportDialogs.PageImageExportAsync(Owner, prompt);
         viewModel.PromptPageColorsAsync = (paper, ink) => PromptPageColorsAsync(Owner, paper, ink);
         viewModel.FullScreenToggleRequested += () => (TopLevel.GetTopLevel(this) as MainWindow)?.ToggleFullScreen();
@@ -330,6 +331,7 @@ public partial class DocumentView : UserControl
         flyout.Items.Add(MakeItem(loc["Menu.OpenInNewWindow"], vm.OpenInNewWindowCommand));
         flyout.Items.Add(MakeItem(loc["Menu.NewWindow"], vm.NewWindowCommand));
         flyout.Items.Add(MakeItem(loc["Menu.CreateFromImages"], vm.CreatePdfFromImagesCommand, "IconImage"));
+        flyout.Items.Add(MakeItem(loc["Menu.Scan"], vm.AcquireFromScannerCommand));
         flyout.Items.Add(new Separator());
 
         flyout.Items.Add(MakeItem(loc["Menu.Save"], vm.SaveCommand, "IconSave", new KeyGesture(Key.S, KeyModifiers.Control)));
