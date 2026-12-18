@@ -223,4 +223,51 @@ public class PageToolsModelTests
         Assert.Throws<ArgumentOutOfRangeException>(() => PageOrder.Shift(3, [3], -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => PageOrder.MoveBlock(3, [-1], 0));
     }
+
+    // Applies the moves as ObservableCollection.Move does (remove, then insert) and checks the result is the order.
+    private static int ApplyMoves(IReadOnlyList<int> order)
+    {
+        var list = Enumerable.Range(0, order.Count).ToList();
+        var moves = PageOrder.Moves(order);
+        foreach (var (from, to) in moves)
+        {
+            var item = list[from];
+            list.RemoveAt(from);
+            list.Insert(to, item);
+        }
+        Assert.Equal(order, list);
+        return moves.Count;
+    }
+
+    [Fact]
+    public void Moves_MoveABlockOnce_PerPageOfTheBlock()
+    {
+        Assert.Equal(0, ApplyMoves([0, 1, 2]));
+        Assert.Equal(0, ApplyMoves([]));
+        Assert.Equal(1, ApplyMoves(PageOrder.MoveBlock(500, [0], 500).Order)); // first page to the end: was 499 moves
+        Assert.Equal(1, ApplyMoves(PageOrder.MoveBlock(500, [499], 0).Order));
+        Assert.Equal(3, ApplyMoves(PageOrder.MoveBlock(500, [10, 11, 12], 400).Order));
+        Assert.Equal(2, ApplyMoves(PageOrder.MoveBlock(500, [3, 250], 100).Order));
+        Assert.Equal(3, ApplyMoves(PageOrder.Shift(500, [0, 9, 99, 499], +1).Order)); // the last one stays put
+        Assert.Equal(4, ApplyMoves([4, 3, 2, 1, 0]));
+    }
+
+    [Fact]
+    public void Moves_ReachAnyOrder_WithTheFewestMoves()
+    {
+        var random = new Random(80);
+        for (var round = 0; round < 200; round++)
+        {
+            var order = Enumerable.Range(0, random.Next(1, 40)).OrderBy(_ => random.Next()).ToList();
+            var count = ApplyMoves(order);
+            // The fewest moves is the page count less the longest run already in increasing order (checked in O(n^2)).
+            var best = new int[order.Count];
+            for (var i = 0; i < order.Count; i++)
+            {
+                best[i] = 1;
+                for (var j = 0; j < i; j++) if (order[j] < order[i]) best[i] = Math.Max(best[i], best[j] + 1);
+            }
+            Assert.Equal(order.Count - best.Max(), count);
+        }
+    }
 }
