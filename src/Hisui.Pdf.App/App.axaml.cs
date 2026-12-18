@@ -18,7 +18,11 @@ public partial class App : Application
 {
     private IHost? _host;
 
-    public override void Initialize() => AvaloniaXamlLoader.Load(this);
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+        Views.MenuGestures.Install(); // menu shortcuts in the app's language
+    }
 
     public override async void OnFrameworkInitializationCompleted()
     {
