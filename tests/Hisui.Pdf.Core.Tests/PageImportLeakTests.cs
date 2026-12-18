@@ -2473,7 +2473,7 @@ public sealed class PageImportLeakTests : IDisposable
         Assert.NotNull(walk);
         Assert.Null(walk.PageProblem);
         Assert.Equal(100_001, names); // /F1 once, /G each time
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"{clock.Elapsed}");
+        Assert.True(clock.Elapsed < TimeLimit.Seconds(30), $"{clock.Elapsed}");
         Assert.True(allocated < 64L << 20, $"{allocated} bytes");
     }
 
@@ -2497,7 +2497,7 @@ public sealed class PageImportLeakTests : IDisposable
         clock.Stop();
         Assert.False(RawPdf.Contains(extract, Secret));
         Assert.False(report.MayHoldLeftOutContent);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"{clock.Elapsed}");
+        Assert.True(clock.Elapsed < TimeLimit.Seconds(60), $"{clock.Elapsed}");
     }
 
     /// <summary>A field whose widgets are on pages 1 and 2 holds the secret as its value, and a form page 0 draws

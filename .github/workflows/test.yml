@@ -1,7 +1,8 @@
 name: Test
 
 # Builds the solution and runs both xUnit v3 (Microsoft Testing Platform) test executables
-# on every pull request and on pushes to main.
+# on every pull request and on pushes to main. CI=true (set by GitHub) widens the tests' wall-clock limits
+# (tests/Hisui.Pdf.Core.Tests/TimeLimit.cs).
 
 on:
   pull_request:
@@ -35,17 +36,18 @@ jobs:
       # Each executable runs even if the other failed; any failure fails the job.
       - name: Test Hisui.Pdf.Core
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: tests\Hisui.Pdf.Core.Tests\bin\Release\net10.0\Hisui.Pdf.Core.Tests.exe
+        run: tests\Hisui.Pdf.Core.Tests\bin\Release\net10.0\Hisui.Pdf.Core.Tests.exe -result-trx TestResults\core.trx
 
       - name: Test Hisui.Pdf.App
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: tests\Hisui.Pdf.App.Tests\bin\Release\net10.0\Hisui.Pdf.App.Tests.exe
+        run: tests\Hisui.Pdf.App.Tests\bin\Release\net10.0\Hisui.Pdf.App.Tests.exe -result-trx TestResults\app.trx
 
-      - name: Upload test logs
+      # TRX results of both runs (#82), kept on failure to see which tests failed and why.
+      - name: Upload test results
         if: ${{ failure() }}
         uses: actions/upload-artifact@v6
         with:
-          name: test-logs
-          path: tests/**/bin/Release/net10.0/TestResults/**
+          name: test-results
+          path: TestResults/**
           if-no-files-found: ignore
           retention-days: 5

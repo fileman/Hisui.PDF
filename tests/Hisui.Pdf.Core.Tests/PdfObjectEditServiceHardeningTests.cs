@@ -435,7 +435,7 @@ public sealed partial class PdfObjectEditServiceTests
         Assert.Equal(PdfObjectEditStatus.Ok, listing.Status);
         Assert.Equal(8001, listing.TotalObjectCount);
         Assert.Equal("abcdefghijklmnopqrstuvwxyz0123", listing.Objects[7999].Text);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"{watch.Elapsed}"); // object by object: ~13 s
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(4), $"{watch.Elapsed}"); // object by object: ~13 s
     }
 
     [Fact]
@@ -929,7 +929,7 @@ public sealed partial class PdfObjectEditServiceTests
 
         var walk = PageContentWalker.Walk([content], null, TestContext.Current.CancellationToken)!;
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"{watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(5), $"{watch.Elapsed}");
         Assert.Null(walk.PageProblem);
         Assert.Equal(150_000, walk.Draws.Count);
         // Data holding EI is still told apart (the search covers the image's own data).
@@ -1012,7 +1012,7 @@ public sealed partial class PdfObjectEditServiceTests
 
         AssertOk(result);
         Assert.False(result.MayRetainRemovedData);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(10), $"{watch.Elapsed}");
     }
 
     [Fact(Timeout = 120_000)]
@@ -1026,7 +1026,7 @@ public sealed partial class PdfObjectEditServiceTests
         var result = await _sut.DeleteAsync(pdf, image.Ref(0), TestContext.Current.CancellationToken);
 
         Assert.Equal(PdfObjectEditStatus.TooComplex, result.Status);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"{watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(10), $"{watch.Elapsed}");
     }
 
     // ── content in filters decoded here ──────────────────────────────────────
