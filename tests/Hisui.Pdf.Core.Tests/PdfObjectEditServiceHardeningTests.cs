@@ -882,7 +882,7 @@ public sealed partial class PdfObjectEditServiceTests
             OriginalText = "plain words",
         };
 
-        var result = await new PdfTextEditService().ApplyReplacementsAsync(pdf, [replacement], TestContext.Current.CancellationToken);
+        var result = (await new PdfTextEditService().ApplyReplacementsAsync(pdf, [replacement], TestContext.Current.CancellationToken)).Pdf;
 
         using var doc = PdfReader.Open(new MemoryStream(result), PdfDocumentOpenMode.Import);
         var content = Encoding.Latin1.GetString(doc.Pages[0].Contents.CreateSingleContent().Stream.UnfilteredValue);
@@ -1689,7 +1689,7 @@ public sealed class PdfObjectEditBudgetTests : IDisposable
     private static async Task<byte[]> FindAndReplace(byte[] pdf, CancellationToken ct)
     {
         PdfSharp.Fonts.GlobalFontSettings.FontResolver ??= new BundledFontResolver(); // the new text is typed in Arial
-        return await new PdfTextEditService().ApplyReplacementsAsync(pdf, [PlainWords], ct);
+        return (await new PdfTextEditService().ApplyReplacementsAsync(pdf, [PlainWords], ct)).Pdf;
     }
 
     /// <summary>The first content stream of page 0, decoded (the last one with <paramref name="last"/>).</summary>

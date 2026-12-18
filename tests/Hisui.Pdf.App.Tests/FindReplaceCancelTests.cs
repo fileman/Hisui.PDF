@@ -43,8 +43,8 @@ public class FindReplaceCancelTests(UiSession ui)
         public Task<byte[]> ReplaceWordAsync(byte[] pdf, int pageIndex, PdfRect wordBounds, string newText, double fontSizePoints,
             CancellationToken ct = default) => Stuck(ct);
 
-        public Task<byte[]> ApplyReplacementsAsync(byte[] pdf, IReadOnlyList<TextReplacement> replacements, CancellationToken ct = default) =>
-            Stuck(ct);
+        public async Task<TextReplacementResult> ApplyReplacementsAsync(byte[] pdf, IReadOnlyList<TextReplacement> replacements,
+            CancellationToken ct = default) => new(await Stuck(ct), replacements.Count, []);
 
         private async Task<byte[]> Stuck(CancellationToken ct)
         {

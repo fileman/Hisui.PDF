@@ -73,6 +73,7 @@ public partial class MainViewModel
         var shown = _session.Pages.GroupBy(p => (p.SourceDocumentId, p.SourcePageIndex)).ToDictionary(g => g.Key, g => g.Count());
         var redacted = 0;
         int? left = null; // matches of the patterns still in the document after the redaction; null: not searched
+        var images = new Dictionary<int, HashSet<int>>(); // by source: its pages made images (their crops moved onto them)
         var kept = await EditAllSourcesAsync(_loc["Redact.Applying"], async (id, src, ct) =>
         {
             var regions = new List<(int, PdfRect)>();
@@ -82,8 +83,10 @@ public partial class MainViewModel
                     regions.AddRange(hit.Boxes.Select(b => (hit.PageIndex, Inflate(b))));
                     if (hit.Boxes.Count > 0) redacted += shown.GetValueOrDefault((id, hit.PageIndex));
                 }
-            return regions.Count == 0 ? src : await _redaction.RedactAsync(src, regions, 300, ct);
-        }, after: async ct =>
+            if (regions.Count == 0) return src;
+            var made = images[id] = [];
+            return await _redaction.RedactAsync(src, regions, 300, ct, made);
+        }, imagePages: images, after: async ct =>
         {
             // The counts can agree while a match shown is still there (another one redacted in
             // its place): the document as now shown is searched again as the preview was, in the same busy operation.
