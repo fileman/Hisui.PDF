@@ -1221,7 +1221,7 @@ public class PdfSanitizerTests
         Assert.Equal(n / 2, array.Elements.Count);
         Assert.Equal(1, ((PdfInteger)array.Elements[0]).Value);
         Assert.Equal(n - 1, ((PdfInteger)array.Elements[^1]).Value);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"{watch.Elapsed.TotalSeconds:0.0} s");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(5), $"{watch.Elapsed.TotalSeconds:0.0} s");
     }
 
     [Fact(Timeout = Timeout)]
@@ -1245,7 +1245,7 @@ public class PdfSanitizerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _sut.InspectAsync(pdf, cts.Token));
         watch.Stop();
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"{watch.Elapsed.TotalSeconds:0.0} s");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(4), $"{watch.Elapsed.TotalSeconds:0.0} s");
     }
 
     // ── Disclosed, not cleaned: reported as not checked ───────────────────────

@@ -54,7 +54,7 @@ public class ChainedFlateBombTests
         cts.CancelAfter(300);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Assert.ThrowsAny<OperationCanceledException>(() => stream.Read(new byte[4096]));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"cancelled after {clock.Elapsed}");
+        Assert.True(clock.Elapsed < TimeLimit.Seconds(5), $"cancelled after {clock.Elapsed}");
     }
 
     [Fact]

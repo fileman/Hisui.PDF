@@ -45,6 +45,14 @@ public sealed class AppSettings
     public string? CustomPaperColor { get; set; }
     public string? CustomInkColor { get; set; }
 
+    /// <summary>The floating pages-and-zoom bar shows page navigation only.</summary>
+    public bool ViewBarCollapsed { get; set; }
+
+    /// <summary>Where the pages-and-zoom bar was dragged to: its centre as a fraction (0..1) of the page area's width
+    /// and height. Null: the default place, bottom centre.</summary>
+    public double? ViewBarX { get; set; }
+    public double? ViewBarY { get; set; }
+
     /// <summary>Closing the last tab asks before closing the application.</summary>
     public bool ConfirmCloseLastTab { get; set; } = true;
 

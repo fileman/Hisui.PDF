@@ -43,58 +43,93 @@ internal sealed class PdfTextEditService : IPdfTextEditService
         }, ct);
     }
 
-    public Task<byte[]> ApplyReplacementsAsync(
+    public Task<TextReplacementResult> ApplyReplacementsAsync(
         byte[] pdf,
         IReadOnlyList<TextReplacement> replacements,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
         ArgumentNullException.ThrowIfNull(replacements);
-        if (replacements.Count == 0) return Task.FromResult(pdf);
+        if (replacements.Count == 0) return Task.FromResult(new TextReplacementResult(pdf, 0, []));
 
         return Task.Run(() =>
         {
-            using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
-
-            foreach (var group in replacements.GroupBy(r => r.PageIndex))
+            // A page refused is left exactly as it was: the pass that found it may already have edited it (and forms it
+            // draws), so the edits are applied again from the input without the refused pages. Pages are edited apart
+            // (an edited form is a copy of the page's own), so the second pass refuses no other page; the loop ends when
+            // a pass refuses none, at most once per page.
+            var refused = new SortedSet<int>();
+            while (true)
             {
-                ct.ThrowIfCancellationRequested();
-                if ((uint)group.Key >= (uint)doc.PageCount)
-                    throw new ArgumentOutOfRangeException(nameof(replacements),
-                        $"Page {group.Key} does not exist (count = {doc.PageCount}).");
-
-                var page = doc.Pages[group.Key];
-                var edits = group.Where(r => r.Covers.Count > 0).ToList();
-
-                // Take the old glyphs out of the content stream first, so the replaced text no longer
-                // extracts or searches; boxes are padded like the white cover so whole glyphs qualify.
-                var media = page.MediaBox;
-                var regions = edits.SelectMany((r, i) => r.Covers.Select(box =>
-                {
-                    var raw = PageGeometry.ToRaw(page, box);
-                    return new ContentTextRemover.Region(
-                        raw.X1 + media.X1, raw.Y1 + media.Y1, raw.X2 + media.X1, raw.Y2 + media.Y1, i);
-                })).ToList();
-                // Bounded and cancellable: content it can't decode within its limit, or a walk past its limits, removes
-                // nothing (zero counts), so every edit on the page is covered below, as for an unsupported font.
-                var removed = ContentTextRemover.Remove(page, regions, edits.Count, ct: ct);
-
-                // One graphics context per page: each XGraphics appends its own content stream.
-                using var gfx = PageGeometry.OpenGraphics(page);
-                for (var i = 0; i < edits.Count; i++)
-                {
-                    var r = edits[i];
-                    // Paint over whatever could not be removed (unsupported font, text in a form XObject…).
-                    var cover = removed[i] < r.OriginalText.Count(c => !char.IsWhiteSpace(c));
-                    CoverAndRetype(gfx, page, cover ? r.Covers : [], r.Covers[0], r.NewText, r.FontSizePoints,
-                        RetypeStyle.For(r, page));
-                }
+                var (result, replaced, newlyRefused) = Apply(pdf, replacements, refused, ct);
+                if (newlyRefused.Count == 0) return new TextReplacementResult(result, replaced, [.. refused]);
+                refused.UnionWith(newlyRefused);
             }
-
-            using var outMs = new MemoryStream();
-            doc.SaveStamped(outMs);
-            return outMs.ToArray();
         }, ct);
+    }
+
+    /// <summary>One pass of <see cref="ApplyReplacementsAsync"/> over every page not in <paramref name="skip"/>: the
+    /// result (the input when no page was edited), the edits applied, and the pages found to refuse (when any, the result
+    /// is not used).</summary>
+    private static (byte[] Pdf, int Replaced, List<int> Refused) Apply(byte[] pdf, IReadOnlyList<TextReplacement> replacements,
+        IReadOnlySet<int> skip, CancellationToken ct)
+    {
+        using var doc = UnreliableRead.OpenForEdit(pdf, ct); // as PDFium reads it
+        var replaced = 0;
+        var refused = new List<int>();
+
+        foreach (var group in replacements.GroupBy(r => r.PageIndex))
+        {
+            ct.ThrowIfCancellationRequested();
+            if ((uint)group.Key >= (uint)doc.PageCount)
+                throw new ArgumentOutOfRangeException(nameof(replacements),
+                    $"Page {group.Key} does not exist (count = {doc.PageCount}).");
+            if (skip.Contains(group.Key)) continue;
+
+            var page = doc.Pages[group.Key];
+            var edits = group.Where(r => r.Covers.Count > 0).ToList();
+
+            // Take the old glyphs out of the content stream first, so the replaced text no longer
+            // extracts or searches; boxes are padded like the white cover so whole glyphs qualify.
+            var media = page.MediaBox;
+            var regions = edits.SelectMany((r, i) => r.Covers.Select(box =>
+            {
+                var raw = PageGeometry.ToRaw(page, box);
+                return new ContentTextRemover.Region(
+                    raw.X1 + media.X1, raw.Y1 + media.Y1, raw.X2 + media.X1, raw.Y2 + media.Y1, i);
+            })).ToList();
+            // Bounded and cancellable: content it can't decode within its limit, or a walk past its limits, removes
+            // nothing (zero counts), so every edit on the page is covered below, as for an unsupported font.
+            var removed = ContentTextRemover.Remove(page, regions, edits.Count, out var refusal, ct: ct);
+            var cover = edits.Select((r, i) => removed[i] < r.OriginalText.Count(c => !char.IsWhiteSpace(c))).ToList();
+
+            // Text that would stay extractable under a white box because of content not read as PDFium reads it: an
+            // inline image whose end can't be told (what follows it may be read otherwise), or glyphs left in a font
+            // without widths (where they lie is not known). The page is refused instead.
+            if (refusal == ContentTextRemover.Refusal.InlineImage ||
+                refusal == ContentTextRemover.Refusal.FontWithoutWidths && cover.Contains(true))
+            {
+                refused.Add(group.Key);
+                continue;
+            }
+            if (refused.Count > 0) continue; // this pass is not kept: the next one applies the edits
+
+            // One graphics context per page: each XGraphics appends its own content stream.
+            using var gfx = PageGeometry.OpenGraphics(page);
+            for (var i = 0; i < edits.Count; i++)
+            {
+                var r = edits[i];
+                // Paint over whatever could not be removed (unsupported font, text in a form XObject…).
+                CoverAndRetype(gfx, page, cover[i] ? r.Covers : [], r.Covers[0], r.NewText, r.FontSizePoints,
+                    RetypeStyle.For(r, page));
+            }
+            replaced += group.Count();
+        }
+
+        if (refused.Count > 0 || replaced == 0) return (pdf, 0, refused);
+        using var outMs = new MemoryStream();
+        doc.SaveStamped(outMs);
+        return (outMs.ToArray(), replaced, refused);
     }
 
     /// <summary>Paints every box white, then draws <paramref name="text"/> on the <paramref name="anchor"/>'s baseline.</summary>

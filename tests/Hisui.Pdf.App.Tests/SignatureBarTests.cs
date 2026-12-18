@@ -1,3 +1,4 @@
+using Avalonia.VisualTree;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Avalonia.Platform;
@@ -237,6 +238,44 @@ public class SignatureBarTests(UiSession ui)
         }
     });
 
+    /// <summary>
+    /// #79: at the default window size the bar was one trimmed line, and a long time-stamp text lost its warning half
+    /// (the authority not trusted). The text wraps now: shown whole, with the real English texts.
+    /// </summary>
+    [Fact]
+    public Task SignatureBar_LongTextIsShownWhole_AtTheDefaultWindowSize() => ui.RunAsync(async () =>
+    {
+        var signatures = new FakeSignatures([Stamp("Agenzia per l'Italia Digitale - Qualified Time-Stamping Authority 2", 1000, 1,
+            covers: false, trusted: false)]);
+        using var services = TestHost.Build(s => s.AddSingleton<IPdfSignatureService>(signatures));
+        using var temp = new TempFolder();
+        var previous = Localizer.Instance.Language;
+        Localizer.Instance.SetLanguage("en");
+        var window = new Views.MainWindow(services) { Width = 1196, Height = 768 };
+        window.Show();
+        try
+        {
+            var view = window.CurrentView!;
+            var vm = (MainViewModel)view.DataContext!;
+            await vm.OpenPathAsync(temp.Write("signed.pdf", TestPdf.Create(1)));
+            await Ui.WaitUntilAsync(() => vm.ShowSignatureBar, window);
+            Ui.Settle(window);
+
+            var text = view.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().Single(t => t.Classes.Contains("sigbar-text"));
+            Assert.Contains("not trusted", text.Text, StringComparison.Ordinal);
+            Assert.True(text.Bounds.Width > 0);
+            var lines = text.TextLayout.TextLines;
+            Assert.True(lines.Count > 1, "expected the long text to wrap at this width");
+            Assert.DoesNotContain(lines, l => l.HasCollapsed);
+        }
+        finally
+        {
+            window.Close();
+            Ui.Settle(window);
+            Localizer.Instance.SetLanguage(previous);
+        }
+    });
+
     private static readonly DateTime ForgedTime = new(1999, 12, 31, 13, 45, 0);
 
     /// <summary>
@@ -286,13 +325,66 @@ public class SignatureBarTests(UiSession ui)
         }
     });
 
+    /// <summary>
+    /// Issue #78: "Verify signatures" never downloads; when a chain stops at a certificate naming where its issuer can be
+    /// downloaded, the panel says so on that signature, explains who learns of a download, and offers one command that
+    /// checks the same bytes again downloading the issuer certificates; only choosing it downloads, once.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task VerificationPanel_DownloadsIssuers_OnlyWhenTheCommandIsChosen(bool offered, bool chosen) => ui.RunAsync(async () =>
+    {
+        var check = Signature("Ada", SignatureState.CertificateNotTrusted) with { IssuerCertificatesNotDownloaded = offered };
+        var signatures = new FakeSignatures([check]);
+        using var services = Services(signatures);
+        using var temp = new TempFolder();
+        var vm = await OpenAsync(services, temp);
+        try
+        {
+            var reports = new List<string>();
+            (string Notice, string Action)? offer = null;
+            vm.ShowReportAsync = (_, text) =>
+            {
+                reports.Add(text);
+                return Task.CompletedTask;
+            };
+            vm.ShowReportWithActionAsync = (_, text, notice, action) =>
+            {
+                reports.Add(text);
+                offer = (notice, action);
+                return Task.FromResult(chosen);
+            };
+            await vm.VerifySignaturesCommand.ExecuteAsync(null);
+
+            Assert.Equal(offered, offer is not null);
+            Assert.Equal(offered, reports[0].Contains("Sign.IssuersNotDownloaded", StringComparison.Ordinal));
+            if (offered) Assert.Equal(("Sign.IssuersNotice", "Sign.DownloadIssuers"), offer);
+            CertificateRetrieval[] expected = chosen ? [CertificateRetrieval.RootUpdate, CertificateRetrieval.DownloadIssuers] : [CertificateRetrieval.RootUpdate];
+            Assert.Equal(expected, signatures.Retrievals);
+            Assert.Equal(chosen ? 2 : 1, reports.Count);
+            if (chosen)
+            {
+                // The same bytes, checked again with the download; that report offers nothing more.
+                Assert.Same(signatures.CheckedBytes[0], signatures.CheckedBytes[1]);
+                Assert.DoesNotContain("Sign.IssuersNotDownloaded", reports[1], StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            vm.Close();
+        }
+    });
+
     /// <summary>Every key the rows above expect is in the shipped English dictionary (and the Italian base one), so
     /// asserting on keys asserts on real texts.</summary>
     [Fact]
     public Task ExpectedKeys_AreInTheShippedDictionaries() => ui.RunAsync(() =>
     {
         var keys = Rows.Values.SelectMany(r => Regex.Matches(r.Text, @"Sign\.[A-Za-z0-9.]+").Select(m => m.Value))
-            .Concat(["Sign.StampTime", "Sign.StampLine", "Sign.StampNotCheckable", "Sign.Bar.StampUnknownAuthority"])
+            .Concat(["Sign.StampTime", "Sign.StampLine", "Sign.StampNotCheckable", "Sign.Bar.StampUnknownAuthority",
+                "Sign.IssuersNotDownloaded", "Sign.IssuersNotice", "Sign.DownloadIssuers", "Sign.DownloadingIssuers", "Dialog.Close"])
             .ToHashSet();
         foreach (var language in new[] { "en", "it" })
         {
@@ -315,8 +407,25 @@ public class SignatureBarTests(UiSession ui)
             return Task.FromResult(SignatureSummary.From(checks));
         }
 
+        /// <summary>What each verification was allowed to fetch, in order.</summary>
+        public List<CertificateRetrieval> Retrievals { get; } = [];
+
+        /// <summary>The bytes each verification checked, in order.</summary>
+        public List<byte[]> CheckedBytes { get; } = [];
+
         public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null,
-            bool longTermValidation = true) => Task.FromResult(checks);
+            bool longTermValidation = true) => VerifyWithRetrievalAsync(pdf, CertificateRetrieval.RootUpdate, ct, signedFile, longTermValidation);
+
+        public Task<IReadOnlyList<SignatureInfo>> VerifyWithRetrievalAsync(byte[] pdf, CertificateRetrieval retrieval, CancellationToken ct = default,
+            byte[]? signedFile = null, bool longTermValidation = true)
+        {
+            Retrievals.Add(retrieval);
+            CheckedBytes.Add(pdf);
+            // A download check reports no address left uncontacted.
+            return Task.FromResult<IReadOnlyList<SignatureInfo>>(retrieval == CertificateRetrieval.DownloadIssuers
+                ? checks.Select(c => c with { IssuerCertificatesNotDownloaded = false }).ToList()
+                : checks);
+        }
 
         public Task<byte[]> SignAsync(byte[] pdf, SignRequest request, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SigningRefusal?> CheckSigningAsync(byte[] pdf, bool certify, CancellationToken ct = default) => throw new NotSupportedException();

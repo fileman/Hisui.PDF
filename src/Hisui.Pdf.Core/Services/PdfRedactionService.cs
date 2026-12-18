@@ -166,6 +166,9 @@ internal sealed class PdfRedactionService : IPdfRedactionService
                     link.Elements["/Dest"] = new PdfArray(outputDoc, outputDoc.Pages[target].Reference!, new PdfName("/Fit"));
 
         layers.Carry(outputDoc);
+        // Page import carries the kept pages' widgets but not the catalog's /AcroForm (#84): without it they would show
+        // but no longer be fillable.
+        AcroFormRestorer.Restore(outputDoc);
         using var output = new MemoryStream();
         outputDoc.SaveStamped(output);
         return (output.ToArray(), ([], []));

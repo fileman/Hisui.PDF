@@ -35,6 +35,20 @@ internal static class NavigationDialogs
         await dialog.ShowAsync(owner, "OK", showCancel: false);
     }
 
+    /// <summary>A report with <paramref name="notice"/> under it and, beside Close, a button for
+    /// <paramref name="action"/>; true when the user chose the action.</summary>
+    public static Task<bool> ShowReportWithActionAsync(Window owner, string title, string text, string notice, string action)
+    {
+        var dialog = new FormDialog(title, 640);
+        dialog.Add(null, new TextBox
+        {
+            Text = text, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Height = 380, FontFamily = new Avalonia.Media.FontFamily("Cascadia Mono, Consolas, $Default"), FontSize = 12,
+        });
+        dialog.AddText(notice);
+        return dialog.ShowWithActionAsync(owner, action);
+    }
+
     public static async Task<IReadOnlyList<System.Text.RegularExpressions.Regex>?> PromptRedactionPatternsAsync(Window owner)
     {
         var loc = Localizer.Instance;

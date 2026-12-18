@@ -136,12 +136,8 @@ public partial class MainViewModel
     {
         if (!PageOrder.IsIdentity(order))
         {
-            var items = order.Select(i => Pages[i]).ToList();
-            for (var i = 0; i < items.Count; i++)
-            {
-                var at = Pages.IndexOf(items[i]);
-                if (at != i) Pages.Move(at, i);
-            }
+            // One notification per page that moves, not per page passed (each one re-runs the page list's listeners).
+            foreach (var (from, to) in PageOrder.Moves(order)) Pages.Move(from, to);
             Renumber();
             RaiseCanExecute(); // undo stack changed
         }

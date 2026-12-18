@@ -31,3 +31,11 @@ public sealed class TextReplacement
     /// <summary>Whether the first touched word is bold.</summary>
     public bool IsBold { get; init; }
 }
+
+/// <summary>
+/// What <see cref="Abstractions.IPdfTextEditService.ApplyReplacementsAsync"/> did: the document (the input itself when
+/// nothing was replaced), how many edits were applied, and the pages refused and left exactly as they were because their
+/// old text could not be taken out of the content as PDFium reads it (text in a font without widths, an inline image
+/// whose end can't be told): covering it would leave it extractable under a white box.
+/// </summary>
+public sealed record TextReplacementResult(byte[] Pdf, int Replaced, IReadOnlyList<int> RefusedPages);

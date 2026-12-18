@@ -84,13 +84,13 @@ public partial class App : Application
             // The line above is posted at Background priority, so it also counts work queued behind the first frame.
             // The marks time the steps in between and the frame actually drawn ("frame": its composition batch
             // rendered); with a file on the command line a second line times its first page ("page").
-            // A file to open is any argument but a "--convert docx|txt|png" pair, as MainWindow.OpenArgs reads them
+            // A file to open is any argument but a "--convert docx|txt|png" pair or "--combine", as MainWindow.OpenArgs reads them
             // (a missing or failing one ends the marks: StartupMarks.PageAbandoned).
             var startArgs = desktop.Args ?? [];
             for (var i = 0; i < startArgs.Length; i++)
             {
                 if (startArgs[i] == "--convert" && i + 1 < startArgs.Length && startArgs[i + 1] is "docx" or "txt" or "png") i++;
-                else StartupMarks.ExpectPage = true;
+                else if (startArgs[i] != "--combine") StartupMarks.ExpectPage = true;
             }
             StartupMarks.Log = line => startupLog.LogInformation("{Marks}", line);
             window.Opened += (_, _) =>

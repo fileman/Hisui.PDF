@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.Input;
 using Hisui.Pdf.Core.Model;
+using Hisui.Pdf.Core.Services;
 
 namespace Hisui.Pdf.App.ViewModels;
 
@@ -11,6 +12,10 @@ public partial class MainViewModel
 {
     /// <summary>Set by the view: shows a long read-only report (title, text).</summary>
     public Func<string, string, Task>? ShowReportAsync { get; set; }
+
+    /// <summary>Shows a report (title, text) with a notice under it and a command beside Close (notice, command text);
+    /// true when the user chose the command.</summary>
+    public Func<string, string, string, string, Task<bool>>? ShowReportWithActionAsync { get; set; }
 
     /// <summary>Set by the view: picks redaction patterns (built-in keys and/or a custom regex); null = cancelled.</summary>
     public Func<Task<IReadOnlyList<Regex>?>>? PromptRedactionPatternsAsync { get; set; }
@@ -55,24 +60,35 @@ public partial class MainViewModel
 
         // Preview on the document as shown, then redact each source (whose own coordinates the redaction needs).
         var preview = new List<TextSearchResult>();
+        var outside = OutsideTextMatches.None; // matches where the redaction does not reach (#83): told, not redacted
         // A preview that was refused (a page tree read apart), failed or was cancelled found nothing: the status
         // bar keeps saying why, never "no matches".
         if (!await RunBusyAsync(_loc["Redact.Searching"], async ct =>
             {
                 var current = await _pageService.BuildUncroppedAsync(_session, ct); // uncropped, as the preview shows it
                 foreach (var p in patterns) preview.AddRange(await _textExtractor.SearchPatternAsync(current, p, ct));
+                outside = await FindOutsidePageTextAsync(_session, patterns, ct);
             })) return;
-        if (preview.Count == 0) { StatusMessage = _loc["Redact.NoneFound"]; return; }
+        var elsewhere = OutsideNotice(outside);
+        if (preview.Count == 0)
+        {
+            StatusMessage = _loc["Redact.NoneFound"];
+            // Nothing on the pages, but found where this tool does not reach: said, so "no matches" is not taken for "clean".
+            if (elsewhere.Length > 0 && ChooseAsync is not null)
+                await ChooseAsync(_loc["Redact.NoneFoundOnPages"] + "\n\n" + elsewhere, [_loc["Dialog.Ok"]]);
+            return;
+        }
         ShowMarks(preview.OrderBy(r => r.PageIndex).ToList(), _loc.Format("Redact.Found", preview.Count));
-        if (ChooseAsync is null || await ChooseAsync(
-                _loc.Format("Redact.Confirm", preview.Count, preview.Select(r => r.PageIndex).Distinct().Count()),
-                [_loc["Dialog.Cancel"], _loc["Redact.Apply"]]) != 1) return;
+        var confirm = _loc.Format("Redact.Confirm", preview.Count, preview.Select(r => r.PageIndex).Distinct().Count());
+        if (elsewhere.Length > 0) confirm += "\n\n" + elsewhere;
+        if (ChooseAsync is null || await ChooseAsync(confirm, [_loc["Dialog.Cancel"], _loc["Redact.Apply"]]) != 1) return;
 
         // The matches redacted are the ones each source's own search finds, which can differ
         // from the preview's (a source read apart). Counted as the preview counts them: once per page shown.
         var shown = _session.Pages.GroupBy(p => (p.SourceDocumentId, p.SourcePageIndex)).ToDictionary(g => g.Key, g => g.Count());
         var redacted = 0;
         int? left = null; // matches of the patterns still in the document after the redaction; null: not searched
+        var images = new Dictionary<int, HashSet<int>>(); // by source: its pages made images (their crops moved onto them)
         var kept = await EditAllSourcesAsync(_loc["Redact.Applying"], async (id, src, ct) =>
         {
             var regions = new List<(int, PdfRect)>();
@@ -82,8 +98,10 @@ public partial class MainViewModel
                     regions.AddRange(hit.Boxes.Select(b => (hit.PageIndex, Inflate(b))));
                     if (hit.Boxes.Count > 0) redacted += shown.GetValueOrDefault((id, hit.PageIndex));
                 }
-            return regions.Count == 0 ? src : await _redaction.RedactAsync(src, regions, 300, ct);
-        }, after: async ct =>
+            if (regions.Count == 0) return src;
+            var made = images[id] = [];
+            return await _redaction.RedactAsync(src, regions, 300, ct, made);
+        }, imagePages: images, after: async ct =>
         {
             // The counts can agree while a match shown is still there (another one redacted in
             // its place): the document as now shown is searched again as the preview was, in the same busy operation.
@@ -106,5 +124,33 @@ public partial class MainViewModel
             : _loc.Format("Redact.Partial", gone, preview.Count);
 
         static PdfRect Inflate(PdfRect r) => new(Math.Max(0, r.Left - 0.002), Math.Max(0, r.Top - 0.002), Math.Min(1, r.Right + 0.002), Math.Min(1, r.Bottom + 0.002));
+    }
+
+    /// <summary>Matches of <paramref name="patterns"/> in each source's comments, field values, link addresses and attached
+    /// files (#83). A source that cannot be read that way adds nothing (logged).</summary>
+    private async Task<OutsideTextMatches> FindOutsidePageTextAsync(PdfDocumentSession session, IReadOnlyList<System.Text.RegularExpressions.Regex> patterns, CancellationToken ct)
+    {
+        var total = OutsideTextMatches.None;
+        foreach (var id in session.SourceIds.ToList())
+        {
+            try { total += await PatternsOutsidePageText.FindAsync(session.GetSource(id), patterns, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(_log, ex, "Searching outside the page text failed for a source");
+            }
+        }
+        return total;
+    }
+
+    /// <summary>"Also found, not redacted: …" for the places that hold matches; empty when there are none.</summary>
+    private string OutsideNotice(OutsideTextMatches m)
+    {
+        if (m.Total == 0) return "";
+        var parts = new List<string>();
+        if (m.Comments > 0) parts.Add(_loc.Format("Redact.Outside.Comments", m.Comments));
+        if (m.FieldValues > 0) parts.Add(_loc.Format("Redact.Outside.Fields", m.FieldValues));
+        if (m.Links > 0) parts.Add(_loc.Format("Redact.Outside.Links", m.Links));
+        if (m.Attachments > 0) parts.Add(_loc.Format("Redact.Outside.Attachments", m.Attachments));
+        return _loc.Format("Redact.Outside", string.Join(", ", parts));
     }
 }

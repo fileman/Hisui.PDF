@@ -140,6 +140,34 @@ public partial class MainViewModel
         });
     }
 
+    /// <summary>
+    /// Explorer's "Combine with Hisui PDF" (#86): opens <paramref name="paths"/>[0] in this (empty) tab, appends the
+    /// others in order, and makes the result a new unsaved document, so Save asks for a name instead of writing the
+    /// combination over the first file. One path just opens it. A file that is cancelled (password prompt) or fails is
+    /// left out, as when files are dropped on the window.
+    /// </summary>
+    internal async Task CombineFilesAsync(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        await OpenPathAsync(paths[0]);
+        if (paths.Count == 1 || _session is not { } session) return;
+        for (var i = 1; i < paths.Count && ReferenceEquals(_session, session); i++)
+            await AddExistingPathAsync(paths[i]);
+        if (!ReferenceEquals(_session, session)) return; // another document replaced it meanwhile
+
+        // No longer the first file: Save asks for a name, the signature bar and the Security view no longer describe it.
+        var name = _loc.Format("Combine.Name", Path.GetFileNameWithoutExtension(paths[0]));
+        ForgetRecoveryEntry(); // its copy, if any, was recorded as the first file's
+        _currentPath = null;
+        _openedSecurity = null;
+        _recoveredTitle = name; // the name Save As suggests and recovery copies carry
+        _savedVersion = long.MinValue; // nothing of it is on disk: unsaved whatever is undone
+        ResetSignatureBar();
+        Title = $"Hisui PDF — {name}";
+        OnPropertyChanged(nameof(HasUnsavedChanges));
+        StatusMessage = _loc.Format("Status.Combined", session.SourceCount, Pages.Count); // files left out (cancelled, failed) not counted
+    }
+
     // ── Pages to images ──────────────────────────────────────────────────────
 
     /// <summary>Exports pages as PNG or JPEG files (one per page, into a folder) or as one multi-page TIFF, rendered as

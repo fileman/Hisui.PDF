@@ -29,6 +29,26 @@ public class PdfRedactionServiceTests
         Assert.Same(pdf, result); // should be the identical reference (short-circuit)
     }
 
+    /// <summary>#84: the output lost the catalog's /AcroForm, so the fields on pages kept as they were showed but could
+    /// no longer be filled.</summary>
+    [Fact]
+    public async Task Redact_KeepsTheFieldsOfTheOtherPagesFillable()
+    {
+        var pdf = new RawPdf().Obj(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")
+            .Obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>")
+            .Obj(3, "<< /Type /Page /Parent 2 0 R >>")
+            .Obj(4, "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>")
+            .Obj(5, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /V (Ada) /Rect [20 20 200 50] /P 4 0 R >>")
+            .BuildClassic(1);
+        var forms = new PdfFormService(_renderer);
+        Assert.Contains(await forms.ReadFieldsAsync(pdf), f => f.Name == "Name");
+
+        var result = await Sut.RedactAsync(pdf, [(0, new PdfRect(0.1, 0.1, 0.9, 0.9))]);
+
+        var field = Assert.Single(await forms.ReadFieldsAsync(result), f => f.Name == "Name");
+        Assert.Equal("Ada", field.Value);
+    }
+
     [Fact]
     public async Task Redact_PreservesPageCount()
     {

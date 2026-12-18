@@ -63,6 +63,14 @@ public sealed class TextSelectionLayer : Canvas
         all.Click += (_, _) => SelectAll();
         menu.Items.Add(copy);
         menu.Items.Add(all);
+        // A comment on the selected text (#85): a note beside the selection's first line, with the text quoted.
+        var comment = new MenuItem
+        {
+            Header = loc["Text.AddComment"],
+            IsEnabled = SelectedText().Length > 0 && _vm is not null && Page is not null && _vm.CanAddComment,
+        };
+        comment.Click += async (_, _) => await AddCommentAsync();
+        menu.Items.Add(comment);
         menu.Items.Add(new Separator());
 
         var capture = new MenuItem
@@ -217,6 +225,19 @@ public sealed class TextSelectionLayer : Canvas
     {
         var text = SelectedText();
         if (text.Length > 0 && TopLevel.GetTopLevel(this)?.Clipboard is { } cb) await cb.SetTextAsync(text);
+    }
+
+    private async Task AddCommentAsync()
+    {
+        if (_vm is not { } vm || Page is not { } page || Range() is not { } range) return;
+        var words = Words;
+        // The note's icon goes at the right end of the selection's first line, as a reader looks for it.
+        var first = words[range.From].BoundingBox;
+        var lineRight = first.Right;
+        for (var i = range.From + 1; i <= range.To && words[i].BoundingBox.Top < (first.Top + first.Bottom) / 2; i++)
+            lineRight = Math.Max(lineRight, words[i].BoundingBox.Right);
+        var at = PdfRect.FromLTWH(Math.Clamp(lineRight, 0, 1), Math.Clamp(first.Top, 0, 1), 0, 0);
+        if (await vm.AddCommentWithPromptAsync(page, at, SelectedText())) ClearSelection();
     }
 
     private (int From, int To)? Range()

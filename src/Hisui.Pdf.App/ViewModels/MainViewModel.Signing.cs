@@ -47,7 +47,8 @@ public partial class MainViewModel
             refusal = await _signatures.CheckSigningAsync(current, certify: false, ct);
             if (refusal is not (null or SigningRefusal.CertificationNotVerifiable)) return;
             notCertifiable = await _signatures.CheckSigningAsync(current, certify: true, ct);
-            existing = await _signatures.VerifyAsync(current, ct, longTermValidation: false); // integrity only
+            // Integrity only, and offline: nothing is fetched to check the signatures before signing.
+            existing = await _signatures.VerifyWithRetrievalAsync(current, CertificateRetrieval.None, ct, longTermValidation: false);
             if (fieldName is not null) offered = await _signatures.ListEmptySignatureFieldsAsync(current, ct);
         });
         if (refusal is { } refused && refused != SigningRefusal.CertificationNotVerifiable)
@@ -155,20 +156,24 @@ public partial class MainViewModel
     private string ChangesText(CertificationChanges? changes) =>
         _loc[changes == CertificationChanges.None ? "Sign.Cert.NoChanges" : "Sign.Cert.NotChecked"];
 
-    /// <summary>Lists the document's signatures with integrity, coverage, certificate trust and time-stamp.</summary>
+    /// <summary>Lists the document's signatures with integrity, coverage, certificate trust and time-stamp. Nothing is
+    /// fetched from an address the file names; when a chain stops at a certificate naming where its issuer can be
+    /// downloaded, the panel says so and offers one check again that downloads the issuer certificates (for that check
+    /// only: nothing is kept).</summary>
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private async Task VerifySignaturesAsync()
     {
         if (_session is null) return;
         IReadOnlyList<SignatureInfo>? infos = null;
+        byte[]? bytes = null, file = null;
         var notChecked = false;
         await RunBusyAsync(_loc["Sign.Verifying"], async ct =>
         {
             // Verify the file as opened: rebuilding would rewrite it and break every signature. A decrypted copy, as
             // opened, is checked against the encrypted file it came from (the bytes the signatures cover).
             var unchanged = _session.UnchangedSingleSource();
-            var bytes = unchanged ?? await _pageService.BuildFromSessionAsync(_session, ct);
-            var file = SignedFileOf(unchanged);
+            bytes = unchanged ?? await _pageService.BuildFromSessionAsync(_session, ct);
+            file = SignedFileOf(unchanged);
             try { infos = await _signatures.VerifyAsync(bytes, ct, file); }
             catch (InvalidDataException) when (file is not null) { notChecked = true; } // the copy lost the signature fields
         });
@@ -176,6 +181,29 @@ public partial class MainViewModel
         if (infos is null) return;
         if (infos.Count == 0) { StatusMessage = _loc["Sign.None"]; return; }
 
+        var report = SignatureReport(infos);
+        if (!infos.Any(s => s.IssuerCertificatesNotDownloaded) || ShowReportWithActionAsync is null)
+        {
+            if (ShowReportAsync is not null) await ShowReportAsync(_loc["Sign.ReportTitle"], report);
+            return;
+        }
+        if (!await ShowReportWithActionAsync(_loc["Sign.ReportTitle"], report, _loc["Sign.IssuersNotice"], _loc["Sign.DownloadIssuers"])) return;
+
+        // Asked for by the user, for this check only: the same bytes checked again, the issuer certificates downloaded.
+        IReadOnlyList<SignatureInfo>? again = null;
+        await RunBusyAsync(_loc["Sign.DownloadingIssuers"], async ct =>
+        {
+            try { again = await _signatures.VerifyWithRetrievalAsync(bytes!, CertificateRetrieval.DownloadIssuers, ct, file); }
+            catch (InvalidDataException) when (file is not null) { notChecked = true; }
+        });
+        if (notChecked) { StatusMessage = _loc["Sign.NotCheckedDecrypted"]; return; }
+        if (again is null || again.Count == 0) return;
+        if (ShowReportAsync is not null) await ShowReportAsync(_loc["Sign.ReportTitle"], SignatureReport(again));
+    }
+
+    /// <summary>The verification panel's text for <paramref name="infos"/>.</summary>
+    private string SignatureReport(IReadOnlyList<SignatureInfo> infos)
+    {
         var sb = new StringBuilder();
         foreach (var s in infos)
         {
@@ -213,6 +241,7 @@ public partial class MainViewModel
             sb.AppendLine("   " + (s.CertificateTrusted ? _loc[stamp ? "Sign.StampTrusted" : "Sign.Trusted"]
                 : s.CertificateNotChecked ? _loc[stamp ? "Sign.StampCertNotChecked" : "Sign.CertNotChecked"]
                 : _loc.Format(stamp ? "Sign.StampUntrusted" : "Sign.Untrusted", s.Problem ?? "")));
+            if (s.IssuerCertificatesNotDownloaded) sb.AppendLine("   " + _loc["Sign.IssuersNotDownloaded"]);
             sb.AppendLine("   " + _loc[s.LtvMaterial switch
             {
                 LtvMaterial.Embedded => "Sign.Ltv.Embedded",
@@ -224,7 +253,7 @@ public partial class MainViewModel
             sb.AppendLine();
         }
         sb.AppendLine(_loc["Sign.VerifyNote"]);
-        if (ShowReportAsync is not null) await ShowReportAsync(_loc["Sign.ReportTitle"], sb.ToString());
+        return sb.ToString();
     }
 
     // ── Signature bar: shown above the page when the document carries signatures ──

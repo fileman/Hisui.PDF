@@ -433,7 +433,7 @@ public sealed class FormValueCopiesTests : IDisposable
         var exported = Encoding.UTF8.GetString(await _forms.ExportDataAsync(pdf, FormDataFormat.Csv, ct));
         var reset = await _forms.ResetAndCalculateAsync(pdf, ["x"], ct);
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(20), $"took {watch.Elapsed}");
         var group = listed.Where(w => w.Name.StartsWith("g.", StringComparison.Ordinal)).ToList();
         Assert.Equal(Fields, group.Count);
         Assert.All(group, w => Assert.Equal("", w.Value)); // inflates to nothing
@@ -498,7 +498,7 @@ public sealed class FormValueCopiesTests : IDisposable
         var exported = Encoding.UTF8.GetString(await _forms.ExportDataAsync(pdf, FormDataFormat.Csv, ct));
         var reset = await _forms.ResetAndCalculateAsync(pdf, null, ct);
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(20), $"took {watch.Elapsed}");
         Assert.Contains("kept", exported);
         Assert.Null(Assert.Single((await _forms.ReadAllWidgetsAsync(reset.Pdf, ct))[0], w => w.Name == "z").Value);
     }
@@ -529,7 +529,7 @@ public sealed class FormValueCopiesTests : IDisposable
         var filled = await _forms.FillAndCalculateAsync(pdf, new Dictionary<string, string> { [name] = "" }, ct);
         var reset = await _forms.ResetAndCalculateAsync(pdf, null, ct);
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeLimit.Seconds(10), $"took {watch.Elapsed}");
         Assert.Empty(filled.NotFilled);
         Assert.False(RawPdf.Contains(filled.Pdf, Secret));
         Assert.False(RawPdf.Contains(reset.Pdf, Secret));

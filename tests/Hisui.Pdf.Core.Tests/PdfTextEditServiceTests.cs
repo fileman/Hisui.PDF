@@ -60,7 +60,7 @@ public class PdfTextEditServiceTests
         var edits = new List<TextReplacement>();
         for (var page = 0; page < PageCount(pdf); page++)
             edits.AddRange(await _extractor.PlanReplacementsAsync(pdf, page, query, replacement));
-        return await _sut.ApplyReplacementsAsync(pdf, edits);
+        return (await _sut.ApplyReplacementsAsync(pdf, edits)).Pdf;
     }
 
     [Fact]
@@ -195,7 +195,7 @@ public class PdfTextEditServiceTests
         }
 
         var edits = await _extractor.PlanReplacementsAsync(pdf, 0, "draft", "final");
-        var result = await _sut.ApplyReplacementsAsync(pdf, edits);
+        var result = (await _sut.ApplyReplacementsAsync(pdf, edits)).Pdf;
 
         var page1 = await _extractor.ExtractTextAsync(result, 0);
         var page2 = await _extractor.ExtractTextAsync(result, 1);
@@ -209,7 +209,7 @@ public class PdfTextEditServiceTests
     public async Task ApplyReplacements_NoEdits_ReturnsInput()
     {
         var pdf = PdfFixtureBuilder.CreateWithText("Hello");
-        Assert.Same(pdf, await _sut.ApplyReplacementsAsync(pdf, []));
+        Assert.Same(pdf, (await _sut.ApplyReplacementsAsync(pdf, [])).Pdf);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

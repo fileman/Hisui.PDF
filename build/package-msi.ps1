@@ -3,13 +3,18 @@
   Builds and signs the MSI installer for Hisui PDF (Windows x64).
 
 .DESCRIPTION
-  1. Installs the WiX v4 dotnet tool if not already present.
-  2. Runs dotnet publish (win-x64 profile).
-  3. Builds the WiX project → bin/installer/HisuiPDF-{Version}-win-x64.msi
-  4. Signs the MSI with signtool.exe.
+  1. Runs dotnet publish (win-x64 profile) with -p:Version, so the executable carries the version too.
+  2. Builds the WiX project (WixToolset.Sdk, restored from NuGet: no global tool needed)
+     → bin/installer/HisuiPDF-{Version}-win-x64.msi
+  3. Signs the MSI with signtool.exe, unless -NoSign.
 
 .PARAMETER Version
-  Version string embedded in the MSI (default: 1.0.0).
+  Version for the executable and the MSI. Default: 0.1.<commit count>, the scheme releases use
+  (release.yml: X.Y.<commit count>).
+
+.PARAMETER NoSign
+  Local test build: no signing, so no certificate, no signtool and no time-stamp server.
+  Windows shows an unknown publisher when the MSI is run.
 
 .PARAMETER CertPath
   Path to a PFX code-signing certificate (default: build\dev-cert.pfx).
@@ -26,6 +31,9 @@
   build/tools/winsdk/ — no Windows SDK installation required.
 
 .EXAMPLE
+  # Local test MSI, unsigned, version from the commit count
+  .\build\package-msi.ps1 -NoSign
+
   # First time — generate cert + download SDK tools if needed
   .\build\package-msi.ps1 -Version 1.0.0 -GenerateCert -DownloadSdk
 
@@ -36,15 +44,24 @@
   .\build\package-msi.ps1 -Version 1.0.0 -CertPath build\release.pfx -CertPassword "s3cr3t"
 #>
 param(
-    [string]$Version      = "1.0.0",
+    [string]$Version      = "",
     [string]$CertPath     = "",
     [string]$CertPassword = "dev",
     [switch]$GenerateCert,
-    [switch]$DownloadSdk
+    [switch]$DownloadSdk,
+    [switch]$NoSign
 )
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+if (-not $Version) {
+    $count = (& git -C $root rev-list --count HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $count) { throw "Cannot count commits for the default version; pass -Version." }
+    $Version = "0.1.$count"
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must be X.Y.Z (MSI product versions), got '$Version'." }
+Write-Host "Version: $Version"
 
 # ---- helpers (shared with package-win.ps1) ----------------------------------
 
@@ -120,44 +137,34 @@ function Get-OrCreateDevCert([string]$PfxPath) {
     return $PfxPath
 }
 
-# ---- 1. locate signtool ------------------------------------------------------
+if (-not $NoSign) {
+    # ---- 1. locate signtool ------------------------------------------------------
 
-Write-Host "Locating signtool.exe..."
-if ($DownloadSdk) { Install-WinSdkBuildTools | Out-Null }
-$signtool = Find-WinSdkTool "signtool.exe"
-Write-Host "  Found: $signtool"
+    Write-Host "Locating signtool.exe..."
+    if ($DownloadSdk) { Install-WinSdkBuildTools | Out-Null }
+    $signtool = Find-WinSdkTool "signtool.exe"
+    Write-Host "  Found: $signtool"
 
-# ---- 2. resolve certificate --------------------------------------------------
+    # ---- 2. resolve certificate --------------------------------------------------
 
-if (-not $CertPath) { $CertPath = "$root\build\dev-cert.pfx" }
-$CertPath = [System.IO.Path]::GetFullPath($CertPath)
+    if (-not $CertPath) { $CertPath = "$root\build\dev-cert.pfx" }
+    $CertPath = [System.IO.Path]::GetFullPath($CertPath)
 
-if ($GenerateCert) {
-    Write-Host ""
-    Write-Host "Resolving code-signing certificate..."
-    $CertPath = Get-OrCreateDevCert $CertPath
-} elseif (-not (Test-Path $CertPath)) {
-    throw "Certificate not found: $CertPath`nRun with -GenerateCert to create a dev cert, or supply -CertPath."
+    if ($GenerateCert) {
+        Write-Host ""
+        Write-Host "Resolving code-signing certificate..."
+        $CertPath = Get-OrCreateDevCert $CertPath
+    } elseif (-not (Test-Path $CertPath)) {
+        throw "Certificate not found: $CertPath`nRun with -GenerateCert to create a dev cert, or supply -CertPath."
+    }
 }
 
-# ---- 3. ensure WiX toolset ---------------------------------------------------
-
-Write-Host ""
-Write-Host "Checking WiX toolset..."
-$wixInstalled = & dotnet tool list --global 2>$null | Select-String "wix"
-if (-not $wixInstalled) {
-    Write-Host "  Installing WiX v4..."
-    & dotnet tool install --global wix --version 4.0.5
-    if ($LASTEXITCODE -ne 0) { throw "Failed to install WiX toolset" }
-} else {
-    Write-Host "  WiX already installed: $wixInstalled"
-}
 
 # ---- 4. publish win-x64 -----------------------------------------------------
 
 Write-Host ""
 Write-Host "Publishing win-x64..."
-& dotnet publish "$root\src\Hisui.Pdf.App\Hisui.Pdf.App.csproj" /p:PublishProfile=win-x64
+& dotnet publish "$root\src\Hisui.Pdf.App\Hisui.Pdf.App.csproj" /p:PublishProfile=win-x64 -p:Version=$Version
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
 # ---- 5. build MSI -----------------------------------------------------------
@@ -175,13 +182,18 @@ if ($LASTEXITCODE -ne 0) { throw "WiX build failed" }
 
 # ---- 6. sign MSI ------------------------------------------------------------
 
-Write-Host ""
-Write-Host "Signing MSI..."
-& $signtool sign /fd SHA256 /f $CertPath /p $CertPassword /tr "http://timestamp.digicert.com" /td SHA256 $msiPath
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Timestamping failed (no internet?); retrying without timestamp..."
-    & $signtool sign /fd SHA256 /f $CertPath /p $CertPassword $msiPath
-    if ($LASTEXITCODE -ne 0) { throw "signtool sign failed" }
+if ($NoSign) {
+    Write-Host ""
+    Write-Host "Not signed (-NoSign): a local test build."
+} else {
+    Write-Host ""
+    Write-Host "Signing MSI..."
+    & $signtool sign /fd SHA256 /f $CertPath /p $CertPassword /tr "http://timestamp.digicert.com" /td SHA256 $msiPath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Timestamping failed (no internet?); retrying without timestamp..."
+        & $signtool sign /fd SHA256 /f $CertPath /p $CertPassword $msiPath
+        if ($LASTEXITCODE -ne 0) { throw "signtool sign failed" }
+    }
 }
 
 Write-Host ""

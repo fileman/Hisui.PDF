@@ -76,6 +76,27 @@ public partial class MainViewModel
     public Task AddCommentAsync(PageItemViewModel page, PdfRect at, string text) =>
         EditCommentsAsync(page, src => _commentService.AddCommentAsync(src, page.SourcePageIndex, at, text, CommentAuthor), byIndex: false);
 
+    /// <summary>Comments can be added now: a document is open and the tab is not busy.</summary>
+    public bool CanAddComment => _session is not null && !IsBusy;
+
+    /// <summary>
+    /// Asks for a comment's text and adds it on <paramref name="page"/> at <paramref name="at"/> (#85: on selected text
+    /// or a captured area). <paramref name="quote"/>, the text commented on, is shown in the prompt and not stored.
+    /// True when a comment was added.
+    /// </summary>
+    public async Task<bool> AddCommentWithPromptAsync(PageItemViewModel page, PdfRect at, string? quote = null)
+    {
+        if (PromptTextAsync is null || !CanAddComment) return false;
+        var title = string.IsNullOrWhiteSpace(quote) ? _loc["Comments.Add"]
+            : _loc.Format("Comments.AddOn", Shorten(quote.ReplaceLineEndings(" "), 60));
+        var text = await PromptTextAsync(title, "", true);
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        await AddCommentAsync(page, at, text);
+        return true;
+
+        static string Shorten(string s, int max) => s.Length <= max ? s : s[..(max - 1)].TrimEnd() + "…";
+    }
+
     public Task MoveCommentAsync(CommentItem item, double dx, double dy) =>
         EditCommentsAsync(item.Page, src => _commentService.MoveAsync(src, item.Page.SourcePageIndex, item.Comment.AnnotIndex, dx, dy), item.ListedFrom);
 

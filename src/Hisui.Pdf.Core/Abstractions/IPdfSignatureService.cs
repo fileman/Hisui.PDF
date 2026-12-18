@@ -33,9 +33,20 @@ public interface IPdfSignatureService
     /// <see cref="InvalidDataException"/> when <paramref name="signedFile"/> holds signatures the copy no longer has (a
     /// rebuild that dropped its form). <paramref name="longTermValidation"/> false: the long-term validation material is
     /// not looked at (<see cref="SignatureInfo.LtvMaterial"/> stays <see cref="LtvMaterial.NotChecked"/>), for a caller
-    /// that reads only the other checks.</summary>
+    /// that reads only the other checks.
+    /// Never contacts an address written in the file: the chains are built with what the file and this computer hold,
+    /// Windows keeping its automatic root update (<see cref="CertificateRetrieval.RootUpdate"/>). A chain that stops at a
+    /// certificate naming where its issuer can be downloaded reports <see cref="SignatureInfo.IssuerCertificatesNotDownloaded"/>.</summary>
     Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null,
         bool longTermValidation = true);
+
+    /// <summary>The checks of <see cref="VerifyAsync"/> with <paramref name="retrieval"/> deciding what may be fetched
+    /// to build the certificate chains: <see cref="CertificateRetrieval.None"/> nothing (as on open, for a check of the
+    /// signatures before signing), <see cref="CertificateRetrieval.RootUpdate"/> as <see cref="VerifyAsync"/>,
+    /// <see cref="CertificateRetrieval.DownloadIssuers"/> also the missing issuer certificates, by the app, for this
+    /// check only (only when the user asked for it: the server the file's author chose learns of the check).</summary>
+    Task<IReadOnlyList<SignatureInfo>> VerifyWithRetrievalAsync(byte[] pdf, CertificateRetrieval retrieval, CancellationToken ct = default,
+        byte[]? signedFile = null, bool longTermValidation = true);
 
     /// <summary>
     /// Count, first signer and overall state of the filled signature fields (the checks of <see cref="VerifyAsync"/>),
