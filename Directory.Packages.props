@@ -8,32 +8,32 @@
     <PackageVersion Include="PDFsharp" Version="[6.2.4]" />
     <PackageVersion Include="PdfPig" Version="0.1.16" />
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
-    <PackageVersion Include="PDFtoImage" Version="5.4.0" />
+    <PackageVersion Include="PDFtoImage" Version="6.1.0" />
     <!-- OCR for scanned PDFs (Tesseract 5 engine). Apache-2.0; bundles Windows natives,
          uses system libtesseract/libleptonica on Linux/macOS. -->
-    <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.153.1" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+    <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="[10.0.16,11.0.0)" />
     <PackageVersion Include="Tesseract" Version="5.2.0" />
   </ItemGroup>
   <!-- Windows printing (System.Drawing.Printing): printer enumeration, duplex, page ranges. Used only
        behind OperatingSystem.IsWindows() guards; throws on other platforms (which use the shell fallback). -->
   <ItemGroup Label="Printing (Windows)">
-    <PackageVersion Include="System.Drawing.Common" Version="10.0.14" />
+    <PackageVersion Include="System.Drawing.Common" Version="[10.0.16,11.0.0)" />
   </ItemGroup>
   <!-- MVVM + Generic Host for the app. -->
   <ItemGroup Label="App / MVVM / Hosting">
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="[10.0.16,11.0.0)" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="[10.0.16,11.0.0)" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.16,11.0.0)" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="[10.0.16,11.0.0)" />
   </ItemGroup>
   <!-- Avalonia UI — cross-platform desktop (Windows / Linux / macOS). -->
   <ItemGroup Label="Avalonia">
-    <PackageVersion Include="Avalonia" Version="12.1.4" />
-    <PackageVersion Include="Avalonia.Desktop" Version="12.1.4" />
-    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.1.4" />
-    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.1.4" />
+    <PackageVersion Include="Avalonia" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.2" />
   </ItemGroup>
   <!-- WiX v4 extensions for the MSI installer project. -->
   <ItemGroup Label="Installer (WiX)">
@@ -42,12 +42,12 @@
   </ItemGroup>
   <!-- Test stack: xUnit v3 on Microsoft Testing Platform (NOT VSTest), Moq. -->
   <ItemGroup Label="Tests">
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
-    <PackageVersion Include="xunit.v3" Version="4.0.2" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="Moq" Version="4.21.0" />
     <!-- App UI tests only (tests/Hisui.Pdf.App.Tests): Avalonia's headless platform, same version as the app's Avalonia.
          Not Avalonia.Headless.XUnit: 12.1.4 is built against xunit.v3.extensibility.core 3.2.2, xunit.v3 here is 4.x. -->
-    <PackageVersion Include="Avalonia.Headless" Version="12.1.4" />
+    <PackageVersion Include="Avalonia.Headless" Version="12.2.2" />
   </ItemGroup>
 </Project>

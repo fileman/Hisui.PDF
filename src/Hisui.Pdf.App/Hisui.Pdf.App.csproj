@@ -31,7 +31,7 @@
     <!-- Avalonia.Skia drags in the 3.119 native libSkiaSharp.so while PDFtoImage ships the 4.150 one
          (SkiaSharp.NativeAssets.Linux.NoDependencies); both land at the same path on linux-x64 and the old
          one wins, crashing at startup ("native libSkiaSharp (119.0) is incompatible"). Drop the old assets. -->
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux" VersionOverride="4.153.1" ExcludeAssets="all" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" VersionOverride="4.159.0" ExcludeAssets="all" />
     <!-- Windows print path (printer list, duplex, page ranges). Cross-platform builds keep compiling;
          the API is only called behind OperatingSystem.IsWindows() guards. -->
     <PackageReference Include="System.Drawing.Common" />
@@ -59,8 +59,7 @@
   <!-- The Tesseract package copies both x86\ and x64\ natives; a win-x64 build only ever loads x64\. -->
   <Target Name="DropX86TesseractNatives" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
-                             Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('/', '\').StartsWith('x86\'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('/', '\').StartsWith('x86\'))" />
     </ItemGroup>
   </Target>
 
