@@ -161,6 +161,18 @@ internal sealed class PdfTextExtractor : IPdfTextExtractor
             int written;
             unsafe { fixed (char* p = buffer) written = PdfiumNative.FPDFText_GetText(text, 0, chars, p); }
             var s = new string(buffer, 0, Math.Max(0, written - 1)); // drop the terminating NUL
+            if (HasUnmappedCodes(text, chars))
+            {
+                // Rebuilt character by character so codes without a Unicode mapping can be repaired.
+                var unmapped = new UnmappedCodes();
+                var rebuilt = new StringBuilder(chars);
+                for (var i = 0; i < chars; i++)
+                {
+                    var u = unmapped.Resolve(text, i, PdfiumNative.FPDFText_GetUnicode(text, i));
+                    if (u is > 0 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF)) rebuilt.Append(char.ConvertFromUtf32((int)u));
+                }
+                s = rebuilt.ToString();
+            }
             return s.Replace("\r\n", "\n").Replace('\r', '\n');
         }
         finally
@@ -232,9 +244,10 @@ internal sealed class PdfTextExtractor : IPdfTextExtractor
             var count = Math.Max(0, PdfiumNative.FPDFText_CountChars(text));
             var glyphs = new List<Glyph>(count);
             var previousWasSeparator = false;
+            var unmapped = new UnmappedCodes();
             for (var i = 0; i < count; i++)
             {
-                var u = PdfiumNative.FPDFText_GetUnicode(text, i);
+                var u = unmapped.Resolve(text, i, PdfiumNative.FPDFText_GetUnicode(text, i));
                 var ch = u <= 0xFFFF ? (char)u : '�';
                 var separator = u == 0 || u == 0xFFFE || u == 0xFFFF || char.IsWhiteSpace(ch) || char.IsControl(ch);
                 if (separator || PdfiumNative.FPDFText_GetCharBox(text, i, out var l, out var r, out var b, out var t) == 0)
@@ -268,6 +281,44 @@ internal sealed class PdfTextExtractor : IPdfTextExtractor
             PdfiumNative.FPDF_ClosePage(page);
         }
     });
+
+    private static bool HasUnmappedCodes(IntPtr text, int chars)
+    {
+        for (var i = 0; i < chars; i++)
+            if (PdfiumNative.FPDFText_HasUnicodeMapError(text, i) == 1) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Repairs characters whose font has no Unicode mapping. PDFium then reports the raw character code, which for
+    /// an Identity-H font is the glyph id: the embedded font program's own cmap / glyph names give the character
+    /// back. Maps are cached per font for one page; a code the font cannot explain is kept as it is.
+    /// </summary>
+    private sealed class UnmappedCodes
+    {
+        private readonly Dictionary<IntPtr, IReadOnlyDictionary<int, int>?> _fonts = [];
+
+        public uint Resolve(IntPtr textPage, int index, uint code)
+        {
+            if (code == 0 || PdfiumNative.FPDFText_HasUnicodeMapError(textPage, index) != 1) return code;
+            var obj = PdfiumNative.FPDFText_GetTextObject(textPage, index);
+            var font = obj == IntPtr.Zero ? IntPtr.Zero : PdfiumNative.FPDFTextObj_GetFont(obj);
+            if (font == IntPtr.Zero) return code;
+            if (!_fonts.TryGetValue(font, out var map)) _fonts[font] = map = ReadFont(font);
+            return map is not null && map.TryGetValue((int)code, out var u) ? (uint)u : code;
+        }
+
+        private const int MaxFontBytes = 32 << 20;
+
+        private static unsafe IReadOnlyDictionary<int, int>? ReadFont(IntPtr font)
+        {
+            if (PdfiumNative.FPDFFont_GetFontData(font, null, 0, out var size) == 0 || size == 0 || size > MaxFontBytes) return null;
+            var data = new byte[(int)size];
+            fixed (byte* p = data)
+                if (PdfiumNative.FPDFFont_GetFontData(font, p, size, out size) == 0 || (int)size > data.Length) return null;
+            return SfntGlyphUnicode.Read(data.AsSpan(0, (int)size));
+        }
+    }
 
     // ── segmentation ─────────────────────────────────────────────────────────
 
