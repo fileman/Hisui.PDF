@@ -494,6 +494,7 @@ public partial class MainViewModel
         var baseName = Path.GetFileNameWithoutExtension(_currentPath ?? "documento.pdf");
 
         Avalonia.Media.Imaging.Bitmap? bitmap = null;
+        byte[] pixels = [];
         await RunBusyAsync(_loc["Status.CapturingArea"], async ct =>
         {
             // The built document has the on-screen page rotation baked in, so rotate the region the same way.
@@ -510,6 +511,7 @@ public partial class MainViewModel
             var crop = new byte[w * h * 4];
             for (var y = 0; y < h; y++)
                 Buffer.BlockCopy(page.Bgra, (y0 + y) * page.Stride + x0 * 4, crop, y * w * 4, w * 4);
+            pixels = crop;
             bitmap = Imaging.BitmapConversions.ToFrozenBitmap(new RenderedPage(w, h, w * 4, crop));
         });
         if (bitmap is null) return;
@@ -532,7 +534,17 @@ public partial class MainViewModel
             {
                 try
                 {
-                    if (GetMainWindow()?.Clipboard is { } cb)
+                    if (OperatingSystem.IsWindows() && GetMainWindow()?.TryGetPlatformHandle()?.Handle is { } hwnd)
+                    {
+                        // Avalonia's own Windows clipboard renders CF_BITMAP black and CF_DIBV5 empty (see
+                        // WindowsImageClipboard), so paste in Paint, Office or a chat gave a black image or nothing.
+                        using var png = new MemoryStream();
+                        bitmap.Save(png, new PngBitmapEncoderOptions());
+                        StatusMessage = Imaging.WindowsImageClipboard.TrySetImage(hwnd, w, h, w * 4, pixels, png.ToArray())
+                            ? _loc.Format("Status.AreaCopied", w, h)
+                            : _loc["Status.AreaCopyFailed"];
+                    }
+                    else if (GetMainWindow()?.Clipboard is { } cb)
                     {
                         // The clipboard reads the pixels only when another app pastes (on Windows, OLE delayed
                         // rendering; on X11, on request), so the bitmap must outlive this method: disposing it
