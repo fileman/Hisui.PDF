@@ -78,6 +78,8 @@
   "Cmd.PageLabels": "Page labels…",
   "Cmd.PageLabels.Tooltip": "Number pages as i, ii, iii, A-1… (page labels)",
   "Thumbs.Name": "Pages",
+  "Thumbs.Smaller": "Smaller thumbnails (Ctrl+Wheel)",
+  "Thumbs.Larger": "Larger thumbnails (Ctrl+Wheel)",
   "PageTools.Insert.Title": "Insert pages from file",
   "PageTools.Move.Title": "Move pages",
   "PageTools.File": "{0} ({1} pages)",
