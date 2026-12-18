@@ -104,8 +104,9 @@ internal sealed class IssuerFetcher : IDisposable
             ? uri : null;
 
     /// <summary>The production rule: true for an address the download never connects to (loopback, link-local,
-    /// unspecified, multicast; for IPv4 also "this network" 0/8, the reserved 240/4 and broadcast). IPv4-mapped IPv6
-    /// addresses are judged as the IPv4 address they carry.</summary>
+    /// unspecified, multicast; for IPv4 also "this network" 0/8, the reserved 240/4 and broadcast; for IPv6 also the
+    /// deprecated site-local fec0::/10). IPv6 addresses carrying an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64
+    /// 64:ff9b::/96, 6to4 2002::/16) are judged as that IPv4 address.</summary>
     public static bool IsRefused(IPAddress address)
     {
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
@@ -117,12 +118,19 @@ internal sealed class IssuerFetcher : IDisposable
                 return b[0] == 0 || b[0] == 127 || (b[0] == 169 && b[1] == 254) || b[0] >= 224;
             case AddressFamily.InterNetworkV6:
                 if (address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.IPv6Loopback) || address.IsIPv6LinkLocal ||
-                    address.IsIPv6Multicast)
+                    address.IsIPv6Multicast || address.IsIPv6SiteLocal) // fec0::/10, deprecated
                     return true;
-                // ::a.b.c.d (IPv4-compatible, deprecated): judged as the IPv4 address it carries.
+                // Forms carrying an IPv4 address, which the network may translate to it: judged as that address.
                 var v6 = address.GetAddressBytes();
+                // ::a.b.c.d (IPv4-compatible, deprecated)
                 if (v6.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
                     return IsRefused(new IPAddress(v6.AsSpan(12, 4)));
+                // 64:ff9b::a.b.c.d (NAT64 well-known prefix, RFC 6052)
+                if (v6.AsSpan(0, 12).SequenceEqual((ReadOnlySpan<byte>)[0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]))
+                    return IsRefused(new IPAddress(v6.AsSpan(12, 4)));
+                // 2002:aabb:ccdd::/48 (6to4, RFC 3056)
+                if (v6[0] == 0x20 && v6[1] == 0x02)
+                    return IsRefused(new IPAddress(v6.AsSpan(2, 4)));
                 return false;
             default:
                 return true;

@@ -265,6 +265,15 @@ public class PdfSignatureIssuerDownloadTests
     [InlineData("ff02::1", true)]
     [InlineData("::ffff:127.0.0.1", true)]
     [InlineData("::ffff:169.254.1.1", true)]
+    [InlineData("::127.0.0.1", true)]
+    [InlineData("64:ff9b::7f00:1", true)] // NAT64 of 127.0.0.1
+    [InlineData("64:ff9b::a9fe:a9fe", true)] // NAT64 of 169.254.169.254
+    [InlineData("2002:7f00:1::", true)] // 6to4 of 127.0.0.1
+    [InlineData("2002:a9fe:a9fe::1", true)] // 6to4 of 169.254.169.254
+    [InlineData("fec0::1", true)] // deprecated site-local
+    [InlineData("64:ff9b::c0a8:10a", false)] // NAT64 of 192.168.1.10
+    [InlineData("64:ff9b::5db8:d822", false)] // NAT64 of 93.184.216.34
+    [InlineData("2002:c0a8:10a::1", false)] // 6to4 of 192.168.1.10
     [InlineData("10.0.0.1", false)] // company certificate authorities are reachable
     [InlineData("172.16.5.4", false)]
     [InlineData("192.168.1.10", false)]
