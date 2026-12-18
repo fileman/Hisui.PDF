@@ -32,21 +32,48 @@ public partial class PageItemViewModel : ObservableObject
     [ObservableProperty]
     private IImage? _thumbnail;
 
-    // Thumbnail slot: the page's own proportions fitted into a 96×130 box (1px border included).
-    // The box follows the page's visual orientation; the image keeps its unrotated size and is rotated inside it.
-    private const double ThumbSlotWidth = 94, ThumbSlotHeight = 128, ThumbBorder = 2;
+    /// <summary>Resolution <see cref="Thumbnail"/> was rendered at (the thumbnails are drawn again when the size the
+    /// user chose needs more).</summary>
+    internal int ThumbDpi { get; set; } = ThumbnailSizes.DpiFor(ThumbnailSizes.Default);
+
+    // Thumbnail slot: the page's own proportions fitted into a 96×130 box (1px border included) times the size the
+    // user chose (ThumbScale). The box follows the page's visual orientation; the image keeps its unrotated size and
+    // is rotated inside it.
+    private const double ThumbBorder = ThumbnailSizes.Border;
+    private double _thumbScale = ThumbnailSizes.Default;
+
+    private double ThumbSlotWidth => ThumbnailSizes.SlotWidth(_thumbScale);
+
+    private double ThumbSlotHeight => ThumbnailSizes.SlotHeight(_thumbScale);
+
+    /// <summary>The thumbnail size in force (<see cref="ThumbnailSizes"/>).</summary>
+    public double ThumbScale
+    {
+        get => _thumbScale;
+        set
+        {
+            if (_thumbScale == value) return;
+            _thumbScale = value;
+            LabelMaxWidth = ThumbnailSizes.ColumnWidth(value) - 2;
+            UpdateThumbSlot();
+        }
+    }
 
     [ObservableProperty]
-    private double _thumbWidth = ThumbSlotWidth + ThumbBorder;
+    private double _thumbWidth = ThumbnailSizes.SlotWidth(ThumbnailSizes.Default) + ThumbBorder;
 
     [ObservableProperty]
-    private double _thumbHeight = ThumbSlotHeight + ThumbBorder;
+    private double _thumbHeight = ThumbnailSizes.SlotHeight(ThumbnailSizes.Default) + ThumbBorder;
 
     [ObservableProperty]
-    private double _imageWidth = ThumbSlotWidth;
+    private double _imageWidth = ThumbnailSizes.SlotWidth(ThumbnailSizes.Default);
 
     [ObservableProperty]
-    private double _imageHeight = ThumbSlotHeight;
+    private double _imageHeight = ThumbnailSizes.SlotHeight(ThumbnailSizes.Default);
+
+    /// <summary>The room the label under the thumbnail gets before it is trimmed: its column's width.</summary>
+    [ObservableProperty]
+    private double _labelMaxWidth = ThumbnailSizes.ColumnWidth(ThumbnailSizes.Default) - 2;
 
     /// <summary>The source bytes this page's overlays (fields, annotations, links, words) were last loaded from.</summary>
     internal byte[]? OverlaySource { get; set; }
