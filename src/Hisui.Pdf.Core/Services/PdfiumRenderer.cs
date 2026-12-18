@@ -271,7 +271,7 @@ internal sealed class PdfiumRenderer : IPdfRenderer, IPdfiumDocumentHost, IPdfPa
         {
             handle.Free();
         }
-        return output.ToArray();
+        return PdfSecurityService.WithReadableHeader(output.ToArray());
     }
 
     /// <summary><c>FPDF_FILEWRITE.WriteBlock</c>: appends a block to the stream <see cref="PdfiumNative.FileWrite.Output"/>
