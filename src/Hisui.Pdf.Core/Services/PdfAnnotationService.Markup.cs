@@ -57,16 +57,8 @@ internal sealed partial class PdfAnnotationService
 
         public static PageFrame Of(PdfPage page)
         {
-            double x1 = 0, y1 = 0, x2 = page.Width.Point, y2 = page.Height.Point;
-            if (InheritedRect(page, "/MediaBox") is { } m)
-                (x1, y1, x2, y2) = (Math.Min(m[0], m[2]), Math.Min(m[1], m[3]), Math.Max(m[0], m[2]), Math.Max(m[1], m[3]));
-            if (InheritedRect(page, "/CropBox") is { } c)
-            {
-                double cx1 = Math.Min(c[0], c[2]), cy1 = Math.Min(c[1], c[3]), cx2 = Math.Max(c[0], c[2]), cy2 = Math.Max(c[1], c[3]);
-                if (cx2 - cx1 > 0 && cy2 - cy1 > 0) // an absent or degenerate crop box is ignored, like PDFium does
-                    (x1, y1, x2, y2) = (Math.Max(x1, cx1), Math.Max(y1, cy1), Math.Min(x2, cx2), Math.Min(y2, cy2));
-            }
-            return new PageFrame(x1, y1, Math.Max(1, x2 - x1), Math.Max(1, y2 - y1), PageGeometry.Rotation(page));
+            var (x1, y1, x2, y2) = PageGeometry.VisibleBox(page);
+            return new PageFrame(x1, y1, x2 - x1, y2 - y1, PageGeometry.Rotation(page));
         }
 
         /// <summary>Visual points → raw user space.</summary>
@@ -119,22 +111,6 @@ internal sealed partial class PdfAnnotationService
             var (bx, by) = ToRaw(right, bottom);
             return [Math.Min(ax, bx), Math.Min(ay, by), Math.Max(ax, bx), Math.Max(ay, by)];
         }
-    }
-
-    /// <summary>A 4-number rectangle from the page or its ancestors, read from the raw dictionary: the PdfPage.CropBox
-    /// getter writes a [0 0 0 0] CropBox onto pages that lack one. PDFsharp turns the boxes it reads into PdfRectangle.</summary>
-    private static double[]? InheritedRect(PdfDictionary? node, string key)
-    {
-        for (var guard = 0; node is not null && guard < 32; guard++)
-        {
-            switch (Resolve(node.Elements[key]))
-            {
-                case PdfRectangle r: return [r.X1, r.Y1, r.X2, r.Y2];
-                case PdfArray { Elements.Count: 4 } a: return [Number(a.Elements[0]), Number(a.Elements[1]), Number(a.Elements[2]), Number(a.Elements[3])];
-            }
-            node = node.Elements.GetDictionary("/Parent");
-        }
-        return null;
     }
 
     private static string F(double v) => Math.Round(v, 3).ToString("0.###", CultureInfo.InvariantCulture);

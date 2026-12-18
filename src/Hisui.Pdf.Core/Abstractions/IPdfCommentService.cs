@@ -11,7 +11,9 @@ public interface IPdfCommentService
     /// <summary>Every markup annotation of the document (sticky notes, highlights, shapes, ink, stamps…), replies included.</summary>
     Task<IReadOnlyList<PdfComment>> ReadCommentsAsync(byte[] pdf, CancellationToken ct = default);
 
-    /// <summary>Adds a sticky-note comment whose icon's top-left corner is at <paramref name="at"/> (normalised, rendered orientation).</summary>
+    /// <summary>Adds a sticky-note comment (normalised, rendered orientation). An empty <paramref name="at"/> is the icon's
+    /// top-left corner; one with a size is a line of text the comment is on: the icon goes just after it (before it when
+    /// the page has no room there), centred on it, so it does not cover the text.</summary>
     Task<byte[]> AddCommentAsync(byte[] pdf, int pageIndex, PdfRect at, string text, string author, CancellationToken ct = default);
 
     /// <summary>Replies to a comment (a note linked to it with /IRT).</summary>

@@ -10,7 +10,8 @@ namespace Hisui.Pdf.App.Views;
 
 /// <summary>
 /// While the Comments panel is open: a box over each visible comment of the page. Click selects it in the list, drag
-/// moves it, double-click edits its text, Del deletes it.
+/// moves it, double-click edits its text, Del deletes it. With the panel closed: a clear area over each comment's icon
+/// that shows its text as a tip and, clicked, opens the panel on it.
 /// </summary>
 public sealed class CommentLayer : Canvas
 {
@@ -52,7 +53,8 @@ public sealed class CommentLayer : Canvas
     private void OnVmChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.CommentList) or nameof(MainViewModel.IsCommentsPanel)
-            or nameof(MainViewModel.SelectedComment) or nameof(MainViewModel.IsAnnotationActive))
+            or nameof(MainViewModel.SelectedComment) or nameof(MainViewModel.IsAnnotationActive)
+            or nameof(MainViewModel.IsFormLayoutMode))
             Rebuild();
     }
 
@@ -60,9 +62,14 @@ public sealed class CommentLayer : Canvas
     {
         Children.Clear();
         _builtFor = Bounds.Size;
-        if (_vm is not { IsCommentsPanel: true, IsAnnotationActive: false } vm || Page is not { } page) return;
+        if (_vm is not { IsAnnotationActive: false } vm || Page is not { } page) return;
         var (w, h) = (Bounds.Width, Bounds.Height);
         if (w <= 0 || h <= 0) return;
+        if (!vm.IsCommentsPanel)
+        {
+            if (!vm.IsFormLayoutMode) AddOpeners(vm, page, w, h);
+            return;
+        }
 
         foreach (var item in vm.CommentList.Where(c => ReferenceEquals(c.Page, page) && !c.IsReply && !c.Comment.IsHidden))
         {
@@ -120,6 +127,33 @@ public sealed class CommentLayer : Canvas
                 e.Handled = true;
             };
             Children.Add(box);
+        }
+    }
+
+    /// <summary>The panel is closed: the comment icons PDFium draws on the page would not answer a click, so a clear
+    /// area over each one opens the panel on its comment.</summary>
+    private void AddOpeners(MainViewModel vm, PageItemViewModel page, double w, double h)
+    {
+        foreach (var item in vm.CommentList.Where(c => ReferenceEquals(c.Page, page) && !c.IsReply && !c.Comment.IsHidden))
+        {
+            var r = item.Comment.Rect;
+            var area = new Border
+            {
+                Background = Brushes.Transparent,
+                Width = Math.Max(12, r.Width * w),
+                Height = Math.Max(12, r.Height * h),
+                Cursor = new Cursor(StandardCursorType.Hand),
+            };
+            ToolTip.SetTip(area, $"{item.Header}\n{item.Text}");
+            area.PointerPressed += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(area).Properties.IsLeftButtonPressed) return;
+                e.Handled = true;
+                vm.ShowComment(item);
+            };
+            SetLeft(area, r.Left * w);
+            SetTop(area, r.Top * h);
+            Children.Add(area);
         }
     }
 }

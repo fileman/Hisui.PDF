@@ -248,7 +248,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ShowSpreadPage));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(HasUnsavedChanges));
-        _ = RefreshCommentsAsync(); // no-op unless the Comments panel shows and the document changed
+        _ = RefreshCommentsAsync(); // no-op unless the document changed
         _ = RefreshBookmarksAsync();
         AddBookmarkCommand.NotifyCanExecuteChanged();
         AddHeaderFooterCommand.NotifyCanExecuteChanged();
