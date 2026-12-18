@@ -10,8 +10,9 @@ using Hisui.Pdf.App.Localization;
 namespace Hisui.Pdf.App.Views;
 
 /// <summary>
-/// The floating pages-and-zoom bar can be dragged by its grip anywhere over the page (double-click the grip: back to
-/// bottom centre) and collapsed to page navigation only. Both are remembered and shared by every tab and window.
+/// The pages-and-zoom bar sits docked under the page, in a strip of its own, so it never covers the text. It can be
+/// dragged by its grip anywhere over the page, where it floats (double-click the grip: back to its dock), and
+/// collapsed to page navigation only. Both are remembered and shared by every tab and window.
 /// </summary>
 public partial class DocumentView
 {
@@ -74,12 +75,29 @@ public partial class DocumentView
         {
             ViewBar.HorizontalAlignment = HorizontalAlignment.Center;
             ViewBar.VerticalAlignment = VerticalAlignment.Bottom;
-            ViewBar.Margin = DefaultViewBarMargin;
+            ViewBar.Margin = ReserveViewBarStrip(docked: true) ? DockedViewBarMargin : DefaultViewBarMargin;
             ViewBar.RenderTransform = null;
             _barMoved = false;
             return;
         }
+        ReserveViewBarStrip(docked: false);
         SetViewBarTopLeft(ViewBarPlacement.TopLeft(new Point(x, y), host.Bounds.Size, ViewBar.Bounds.Size));
+    }
+
+    private const double DockGap = 6;
+    private static readonly Thickness DockedViewBarMargin = new(0, 0, 0, DockGap);
+
+    /// <summary>Docked, the bar gets a strip under the page scrollers (they end above it); moved, in full screen or
+    /// while presenting it floats over the page and they take the whole area. True when the strip is there.</summary>
+    private bool ReserveViewBarStrip(bool docked)
+    {
+        var strip = docked && ViewBar.IsVisible && ViewBar.Bounds.Height > 0
+            && DataContext is ViewModels.MainViewModel { IsFullScreen: false, IsPresenting: false }
+            ? ViewBar.Bounds.Height + 2 * DockGap : 0;
+        var margin = new Thickness(0, 0, 0, strip);
+        foreach (var scroller in new[] { ContinuousScroll, PreviewScroll, SpreadScroll })
+            if (scroller.Margin != margin) scroller.Margin = margin;
+        return strip > 0;
     }
 
     // A moved bar is laid out at the area's top-left and translated when drawn: a margin would shrink the room it is

@@ -219,6 +219,7 @@ public partial class DocumentView : UserControl
         cols[2].MinWidth = thumbs ? 140 : 0;
         cols[2].Width = new GridLength(thumbs ? thumbWidth : 0);
         cols[3].Width = new GridLength(thumbs ? 5 : 0);
+        PlaceViewBar(); // full screen: the docked bar gives its strip back to the page
     }
 
     private double _thumbColumnWidth;

@@ -2029,12 +2029,12 @@
                         </Grid>
                     </Border>
 
-                    <!-- ── View toolbar: floats bottom-centre over the page — pages · zoom · fit · layout ── -->
+                    <!-- ── View toolbar: docked bottom-centre under the page (the scrollers end above it), or floating where the user dragged it — pages · zoom · fit · layout ── -->
                     <Border x:Name="ViewBar" Classes="floating" Padding="4" Margin="0,0,0,18"
                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
                             IsVisible="{Binding IsDocumentLoaded}" AutomationProperties.Name="{loc:Tr ViewBar.Title}">
                         <StackPanel Orientation="Horizontal" Spacing="1">
-                            <!-- Grip: drag to move the bar over the page, double-click to put it back bottom-centre. -->
+                            <!-- Grip: drag to move the bar over the page, double-click to put it back in its dock. -->
                             <Border x:Name="ViewBarGrip" Classes="vb-grip" Width="14" Background="Transparent" Cursor="SizeAll"
                                     ToolTip.Tip="{loc:Tr ViewBar.Move}" AutomationProperties.Name="{loc:Tr ViewBar.Move}">
                                 <Path Classes="glyph" Width="6" Height="10" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"
