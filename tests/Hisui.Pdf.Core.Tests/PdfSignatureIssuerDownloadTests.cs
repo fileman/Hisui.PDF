@@ -523,10 +523,21 @@ public class PdfSignatureIssuerDownloadTests
                 break;
             default:
             {
+                // A self-signed root this machine actually trusts: not every root in the store builds a trusted chain
+                // (on GitHub's Windows runners the first one did not), so each candidate is checked offline first.
                 using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
                 store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-                cert = store.Certificates.OfType<X509Certificate2>()
-                    .First(c => c.NotAfter > DateTime.Now.AddYears(1) && c.NotBefore < DateTime.Now && c.SubjectName.RawData.AsSpan().SequenceEqual(c.IssuerName.RawData));
+                var root = store.Certificates.OfType<X509Certificate2>()
+                    .Where(c => c.NotAfter > DateTime.Now.AddYears(1) && c.NotBefore < DateTime.Now && c.SubjectName.RawData.AsSpan().SequenceEqual(c.IssuerName.RawData))
+                    .FirstOrDefault(c =>
+                    {
+                        using var probe = new X509Chain();
+                        probe.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                        probe.ChainPolicy.DisableCertificateDownloads = true;
+                        return probe.Build(c);
+                    });
+                if (root is null) Assert.Skip("No trusted self-signed root in this machine's store.");
+                cert = root;
                 break;
             }
         }
