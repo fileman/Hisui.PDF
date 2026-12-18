@@ -521,7 +521,13 @@ public partial class MainViewModel
             // Ask where the image should go: clipboard or a PNG file (cancel discards the capture).
             var choice = ChooseAsync is null
                 ? 1
-                : await ChooseAsync(_loc.Format("Capture.Choose", w, h), [_loc["Dialog.Cancel"], _loc["Capture.Copy"], _loc["Capture.Save"]]);
+                : await ChooseAsync(_loc.Format("Capture.Choose", w, h), [_loc["Dialog.Cancel"], _loc["Capture.Copy"], _loc["Capture.Save"], _loc["Capture.Comment"]]);
+            if (choice == 3) // a comment on the area (#85): its note at the area's top-right corner
+            {
+                if (Pages.ElementAtOrDefault(pageIndex) is { } commented)
+                    await AddCommentWithPromptAsync(commented, PdfRect.FromLTWH(region.Right, region.Top, 0, 0));
+                return;
+            }
             if (choice == 1)
             {
                 try
