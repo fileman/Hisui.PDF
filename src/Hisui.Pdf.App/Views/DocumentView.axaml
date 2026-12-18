@@ -509,6 +509,17 @@
             <Setter Property="Foreground" Value="{DynamicResource RibbonCriticalBrush}" />
         </Style>
 
+        <!-- View bar: collapsed shows only grip, page navigation and the expand button. -->
+        <Style Selector="Border#ViewBar.collapsed :is(Control).vb-extra">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Border.vb-grip">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+        <Style Selector="Border.vb-grip:pointerover">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+
         <!-- Hairline between groups on the floating surfaces -->
         <Style Selector="Border.fw-sep">
             <Setter Property="Width" Value="1" />
@@ -1964,7 +1975,13 @@
                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
                             IsVisible="{Binding IsDocumentLoaded}" AutomationProperties.Name="{loc:Tr ViewBar.Title}">
                         <StackPanel Orientation="Horizontal" Spacing="1">
-                            <Button Classes="fw" Command="{Binding FirstPageCommand}"
+                            <!-- Grip: drag to move the bar over the page, double-click to put it back bottom-centre. -->
+                            <Border x:Name="ViewBarGrip" Classes="vb-grip" Width="14" Background="Transparent" Cursor="SizeAll"
+                                    ToolTip.Tip="{loc:Tr ViewBar.Move}" AutomationProperties.Name="{loc:Tr ViewBar.Move}">
+                                <Path Classes="glyph" Width="6" Height="10" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M0 0h2v2H0z M4 0h2v2H4z M0 4h2v2H0z M4 4h2v2H4z M0 8h2v2H0z M4 8h2v2H4z" />
+                            </Border>
+                            <Button Classes="fw vb-extra" Command="{Binding FirstPageCommand}"
                                     ToolTip.Tip="{loc:Tr ViewBar.FirstPage}" AutomationProperties.Name="{loc:Tr ViewBar.FirstPage}">
                                 <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconFirstPage}" />
                             </Button>
@@ -1982,19 +1999,19 @@
                                     ToolTip.Tip="{loc:Tr ViewBar.NextPage}" AutomationProperties.Name="{loc:Tr ViewBar.NextPage}">
                                 <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconChevronRight}" />
                             </Button>
-                            <Button Classes="fw" Command="{Binding LastPageCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding LastPageCommand}"
                                     ToolTip.Tip="{loc:Tr ViewBar.LastPage}" AutomationProperties.Name="{loc:Tr ViewBar.LastPage}">
                                 <Path Classes="glyph" Width="12" Height="12" Data="{StaticResource IconLastPage}" />
                             </Button>
 
-                            <Border Classes="fw-sep" />
+                            <Border Classes="fw-sep vb-extra" />
 
-                            <Button Classes="fw" Command="{Binding ZoomOutCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding ZoomOutCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.Out}" AutomationProperties.Name="{loc:Tr Zoom.Out}">
                                 <!-- Unscaled 16-unit frame: a flat line has no height to Stretch="Uniform" against. -->
                                 <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M4 8h8" />
                             </Button>
-                            <Button Classes="fw" Width="66" ToolTip.Tip="{loc:Tr Zoom.Presets}"
+                            <Button Classes="fw vb-extra" Width="66" ToolTip.Tip="{loc:Tr Zoom.Presets}"
                                     AutomationProperties.Name="{loc:Tr Zoom.Presets}">
                                 <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
                                     <TextBlock Text="{Binding ZoomLabel}" FontSize="12.5" VerticalAlignment="Center" />
@@ -2016,40 +2033,44 @@
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
-                            <Button Classes="fw" Command="{Binding ZoomInCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding ZoomInCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.In}" AutomationProperties.Name="{loc:Tr Zoom.In}">
                                 <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M8 4v8 M4 8h8" />
                             </Button>
 
-                            <Border Classes="fw-sep" />
+                            <Border Classes="fw-sep vb-extra" />
 
-                            <Button Classes="fw" Command="{Binding FitWidthCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding FitWidthCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.FitWidth}" AutomationProperties.Name="{loc:Tr Zoom.FitWidth}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitWidth}" />
                             </Button>
-                            <Button Classes="fw" Command="{Binding FitHeightCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding FitHeightCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.FitHeight}" AutomationProperties.Name="{loc:Tr Zoom.FitHeight}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitHeight}" />
                             </Button>
-                            <Button Classes="fw" Command="{Binding FitPageCommand}"
+                            <Button Classes="fw vb-extra" Command="{Binding FitPageCommand}"
                                     ToolTip.Tip="{loc:Tr Zoom.FitPage.Tooltip}" AutomationProperties.Name="{loc:Tr Zoom.FitPage}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconFitPage}" />
                             </Button>
-                            <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsContinuousView}"
+                            <ToggleButton Classes="fw view-toggle vb-extra" IsChecked="{Binding IsContinuousView}"
                                           ToolTip.Tip="{loc:Tr View.Continuous}" AutomationProperties.Name="{loc:Tr View.Continuous}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconContinuous}" />
                             </ToggleButton>
-                            <ToggleButton Classes="fw view-toggle" IsChecked="{Binding IsSpreadView}"
+                            <ToggleButton Classes="fw view-toggle vb-extra" IsChecked="{Binding IsSpreadView}"
                                           ToolTip.Tip="{loc:Tr View.TwoPage.Tooltip}" AutomationProperties.Name="{loc:Tr View.TwoPage}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconSpread}" />
                             </ToggleButton>
-                            <Button Classes="fw" Click="OnViewOptionsClick"
+                            <Button Classes="fw vb-extra" Click="OnViewOptionsClick"
                                     ToolTip.Tip="{loc:Tr View.Options}" AutomationProperties.Name="{loc:Tr View.Options}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconViewOptions}" />
                             </Button>
                             <Button Classes="fw" Command="{Binding ToggleFullScreenCommand}" IsVisible="{Binding IsFullScreen}"
                                     ToolTip.Tip="{loc:Tr View.ExitFullScreen}" AutomationProperties.Name="{loc:Tr View.ExitFullScreen}">
                                 <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconExitFullScreen}" />
+                            </Button>
+                            <!-- Collapse to pages only / expand again (remembered). -->
+                            <Button x:Name="ViewBarCollapseButton" Classes="fw" Click="OnViewBarCollapseClick">
+                                <Path x:Name="ViewBarCollapseGlyph" Classes="glyph" Width="12" Height="12" Data="{StaticResource IconChevronLeft}" />
                             </Button>
                         </StackPanel>
                     </Border>

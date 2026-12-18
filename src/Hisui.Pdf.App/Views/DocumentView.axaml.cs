@@ -43,6 +43,7 @@ public partial class DocumentView : UserControl
         _renderer = renderer;
         _updates = updates;
         _settings = settings;
+        InitViewBar(); // movable, collapsible pages-and-zoom bar
 
         // Lets the view model prompt for a password when opening an encrypted PDF.
         viewModel.RequestPasswordAsync = async () =>
