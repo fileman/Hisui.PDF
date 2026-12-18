@@ -245,6 +245,8 @@
   "Replace.All.Tooltip": "Replace every match in the document (Ctrl+Alt+Enter)",
   "Replace.Done": "Replaced {0} occurrence(s)",
   "Replace.Skipped": "This match is in rotated text and cannot be replaced",
+  "Replace.Refused": "This match can't be replaced: its text can't be taken out of the page safely (its font or an inline image can't be read for certain), so the page was left as it was.",
+  "Replace.PagesRefused": "Replaced {0} occurrence(s). Not replaced on page(s) {1}: the text there can't be taken out of the page safely (its font or an inline image can't be read for certain), so those pages were left as they were.",
   "Zoom.In": "Zoom in (Ctrl+Wheel)",
   "Zoom.Out": "Zoom out (Ctrl+Wheel)",
   "Zoom.Actual": "Actual size (100%)",

@@ -245,6 +245,8 @@
   "Replace.All.Tooltip": "Sostituisci tutti i risultati nel documento (Ctrl+Alt+Invio)",
   "Replace.Done": "Sostituite {0} occorrenze",
   "Replace.Skipped": "Questo risultato è in un testo ruotato e non può essere sostituito",
+  "Replace.Refused": "Questo risultato non si può sostituire: il testo non si può togliere dalla pagina in modo sicuro (il carattere o un'immagine incorporata non si leggono con certezza), quindi la pagina è rimasta com'era.",
+  "Replace.PagesRefused": "Sostituite {0} occorrenze. Non sostituito alle pagine {1}: lì il testo non si può togliere dalla pagina in modo sicuro (il carattere o un'immagine incorporata non si leggono con certezza), quindi quelle pagine sono rimaste com'erano.",
   "Zoom.In": "Ingrandisci (Ctrl+Rotella)",
   "Zoom.Out": "Riduci (Ctrl+Rotella)",
   "Zoom.Actual": "Dimensione reale (100%)",

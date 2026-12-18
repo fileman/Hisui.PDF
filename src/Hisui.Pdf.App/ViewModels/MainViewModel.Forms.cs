@@ -764,8 +764,12 @@ public partial class MainViewModel
     /// was.</returns>
     /// <param name="after">Run in the same busy operation once the edit is in the document (a check of the
     /// result), so no other edit comes between.</param>
+    /// <param name="imagePages">Filled by <paramref name="edit"/>, by source id: the pages of its result that are images
+    /// of their page (redaction, IPdfRedactionService's imagePages). Such a page is the old page as shown (its visible
+    /// box, turned), upright at 0,0, so a crop pending on it, in the old page's raw coordinates, is moved onto the image
+    /// (<see cref="CropOnImage"/>), in the same undo step: it keeps showing the same part of the page.</param>
     private async Task<bool> EditAllSourcesAsync(string status, Func<int, byte[], CancellationToken, Task<byte[]>> edit,
-        Func<CancellationToken, Task>? after = null)
+        Func<CancellationToken, Task>? after = null, IReadOnlyDictionary<int, HashSet<int>>? imagePages = null)
     {
         if (_session is not { } session) return false;
         var kept = false;
@@ -778,8 +782,20 @@ public partial class MainViewModel
                 var updated = await edit(id, source, ct);
                 if (!ReferenceEquals(updated, source)) updates.Add((id, source, updated));
             }
+            // The old geometry of the sources with pages made images that have a crop (read before the check below,
+            // so nothing comes between it and the update).
+            var geometries = new Dictionary<int, IReadOnlyList<SourcePageGeometry>>();
+            foreach (var (id, read, _) in updates)
+                if (imagePages?.GetValueOrDefault(id) is { Count: > 0 } images &&
+                    session.Pages.Any(p => p.SourceDocumentId == id && p.Crop is not null && images.Contains(p.SourcePageIndex)))
+                    geometries[id] = await _pageService.GetPageGeometryAsync(read, ct);
             // A field, comment or outline edit (not busy) may have replaced a source meanwhile: all or nothing.
             if (updates.Any(u => !IsCurrentSource(session, u.Id, u.Read))) { StatusMessage = _loc["Status.EditStale"]; return; }
+            var crops = new List<(int, PageBox?)>();
+            for (var i = 0; i < session.Pages.Count; i++)
+                if (session.Pages[i] is { Crop: { } crop } p && geometries.TryGetValue(p.SourceDocumentId, out var geometry) &&
+                    imagePages![p.SourceDocumentId].Contains(p.SourcePageIndex) && p.SourcePageIndex < geometry.Count)
+                    crops.Add((i, CropOnImage(crop, geometry[p.SourcePageIndex])));
             if (updates.Count == 0)
             {
                 kept = true;
@@ -787,7 +803,10 @@ public partial class MainViewModel
                 return;
             }
             using (session.BeginTransaction())
+            {
                 foreach (var (id, _, bytes) in updates) session.UpdateSource(id, bytes);
+                if (crops.Count > 0) session.SetCrops(crops);
+            }
             kept = true; // in the document: a cancel from here on only stops the refresh
             foreach (var (id, _, _) in updates) RefreshSourceRenders(id);
             foreach (var page in Pages) { page.Thumbnail = null; page.Fields = []; page.FieldsReadFrom = null; }

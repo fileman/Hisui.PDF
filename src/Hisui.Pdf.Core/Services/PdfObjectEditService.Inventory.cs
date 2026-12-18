@@ -375,7 +375,7 @@ internal sealed partial class PdfObjectEditService
 
     /// <summary>The components of colour space resource <paramref name="name"/> where PDFium's count is certain (a device
     /// colour space, or an indexed one over a device base with a lookup string or stream); else -1.</summary>
-    private static int ColorSpaceComponents(PdfDictionary? colorSpaces, string name)
+    internal static int ColorSpaceComponents(PdfDictionary? colorSpaces, string name)
     {
         return Resolve(colorSpaces?.Elements[name]) switch
         {

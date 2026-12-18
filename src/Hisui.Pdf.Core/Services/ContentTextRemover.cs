@@ -36,6 +36,21 @@ internal static class ContentTextRemover
     /// <summary>Test seam: called, in the flow that set it, just before each check of cancellation during the walk.</summary>
     internal static readonly AsyncLocal<Action?> CheckingForTesting = new();
 
+    /// <summary>Why the page's old text can't be taken out as PDFium reads it, so covering it would leave it extractable:
+    /// find and replace refuses such a page instead (<see cref="PdfTextEditService"/>).</summary>
+    public enum Refusal
+    {
+        None,
+        /// <summary>Text shown in a simple font without /Widths (a standard-14 font without metrics): its glyph advances,
+        /// so where its glyphs and those after it in the text object lie, are not known. Its glyphs are not removed; a
+        /// shortfall in the counts may come from it.</summary>
+        FontWithoutWidths,
+        /// <summary>An inline image whose end can't be told as PDFium tells it (filtered data, CCITT among them, which
+        /// PDFium decodes to find its end; a size that can't be told; data holding a delimited "EI"; no "EI" after it):
+        /// what follows may be read otherwise. Nothing is removed and the page keeps its content.</summary>
+        InlineImage,
+    }
+
     /// <summary>A region in raw user space (origin bottom-left) and the group it counts towards.</summary>
     public readonly record struct Region(double X1, double Y1, double X2, double Y2, int Group);
 
@@ -54,8 +69,16 @@ internal static class ContentTextRemover
     /// only is edited: form XObjects are left as they are (and not counted as missed). <paramref name="decodedContent"/>,
     /// when given, is the page's content already decoded, read instead of decoding it again.</summary>
     public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount, bool walkForms = true,
-        JoinedContent? decodedContent = null, CancellationToken ct = default)
+        JoinedContent? decodedContent = null, CancellationToken ct = default) =>
+        Remove(page, regions, groupCount, out _, walkForms, decodedContent, ct);
+
+    /// <summary><see cref="Remove(PdfPage, IReadOnlyList{Region}, int, bool, JoinedContent?, CancellationToken)"/>, also
+    /// telling what of the page's content can't be read as PDFium reads it (<paramref name="refusal"/>): with
+    /// <see cref="Refusal.InlineImage"/> every count is zero and the page keeps its content.</summary>
+    public static int[] Remove(PdfPage page, IReadOnlyList<Region> regions, int groupCount, out Refusal refusal,
+        bool walkForms = true, JoinedContent? decodedContent = null, CancellationToken ct = default)
     {
+        refusal = Refusal.None;
         ct.ThrowIfCancellationRequested();
         var removed = new int[groupCount];
         var streams = ContentStreamsOf(page);
@@ -68,7 +91,9 @@ internal static class ContentTextRemover
         var walk = new FormWalk(page.Owner, ct);
         var rewritten = new Rewriter(content.Bytes, page.Resources, regions, removed, initial, depth: 0, walk, walkForms)
             { Joins = content.Joins }.Run();
+        refusal = walk.InlineImageUnreadable ? Refusal.InlineImage : walk.FontWithoutWidths ? Refusal.FontWithoutWidths : Refusal.None;
         if (walk.Incomplete) Array.Clear(removed);
+        if (refusal == Refusal.InlineImage) return removed; // what follows it may be read otherwise: nothing written
         if (rewritten is null) return removed;
 
         PdfContent single;
@@ -174,6 +199,19 @@ internal static class ContentTextRemover
             try { metrics = walk.Font(fonts.Elements.GetDictionary(name)); }
             catch (Exception ex) when (FontReader.IsMalformed(ex)) { metrics = null; }
             return _cache[name] = metrics;
+        }
+
+        /// <summary>Whether <paramref name="name"/> is a simple font without /Widths (a standard-14 font without metrics).</summary>
+        public bool LacksWidths(string? name)
+        {
+            if (name is null || fonts is null) return false;
+            try
+            {
+                return fonts.Elements.GetDictionary(name) is { } font
+                       && font.Elements.GetName("/Subtype") is "/Type1" or "/TrueType" or "/MMType1"
+                       && font.Elements.GetArray("/Widths") is null;
+            }
+            catch (Exception ex) when (FontReader.IsMalformed(ex)) { return false; }
         }
     }
 
@@ -308,6 +346,8 @@ internal static class ContentTextRemover
         public string Text = "";
         /// <summary>An array's items (null for any other token).</summary>
         public List<Token>? Items;
+        /// <summary>An inline image's dictionary as read so far ("BI" only).</summary>
+        public InlineImageDictionary? Image;
     }
 
     /// <summary>
@@ -346,6 +386,12 @@ internal static class ContentTextRemover
 
         /// <summary>Some form drawn on the page was not walked, or a stream's walk stopped: glyphs may remain.</summary>
         public bool Incomplete { get; set; }
+
+        /// <summary>Text was shown in a simple font without /Widths (<see cref="Refusal.FontWithoutWidths"/>).</summary>
+        public bool FontWithoutWidths { get; set; }
+
+        /// <summary>An inline image's end could not be told as PDFium tells it (<see cref="Refusal.InlineImage"/>).</summary>
+        public bool InlineImageUnreadable { get; set; }
 
         /// <summary>One more unit of work (a token, a glyph, a width): cancellation is checked every 4096.</summary>
         public void Tick()
@@ -623,6 +669,7 @@ internal static class ContentTextRemover
         {
             var font = fonts.Get(_gs.Font);
             var fs = _gs.FontSize;
+            if (font is null && fonts.LacksWidths(_gs.Font)) walk.FontWithoutWidths = true;
             if (font is null || fs == 0 || !_positionKnown) { _positionKnown = false; return; }
 
             var th = _gs.HScale;
@@ -779,11 +826,13 @@ internal static class ContentTextRemover
                     if (token.Kind == Kind.Operator && token.Text == "ID")
                     {
                         _open.Pop();
-                        SkipImageData();
+                        SkipImageData(open);
                         token = Close(open);
                         continue;
                     }
-                    break; // the inline image's dictionary
+                    // The inline image's dictionary: read as it comes (nothing kept), to size its data as PDFium does.
+                    (open.Image ??= new InlineImageDictionary()).Read(token, src, resources);
+                    break;
                 }
             }
         }
@@ -969,22 +1018,104 @@ internal static class ContentTextRemover
             }
         }
 
-        /// <summary>Skips "&lt;binary&gt; EI" after an inline image's ID: binary data may contain anything, so look for a
-        /// delimited EI.</summary>
-        private void SkipImageData()
+        /// <summary>
+        /// Skips an inline image's data and its "EI", after its "ID", as PDFium does (PageContentWalker.SkipInlineImage):
+        /// PDFium skips unfiltered data of the size its dictionary tells (W × H × components × BPC) and reads "EI" next,
+        /// and decodes filtered data to find its end. Where that size can't be told exactly here (filtered data, CCITT
+        /// among them; a colour space whose components can't be told; an irregular dictionary), the data holds a
+        /// delimited "EI" (another reader may stop there) or no "EI" follows it, the read stops and the page is refused
+        /// (<see cref="Refusal.InlineImage"/>): what follows the image may be read otherwise.
+        /// </summary>
+        private void SkipImageData(Token image)
         {
-            if (_pos < src.Length) _pos++; // single whitespace after ID
-            while (_pos + 2 < src.Length)
+            if (_pos < src.Length && IsWhite(src[_pos])) _pos++; // the single white-space byte after ID
+            var dataStart = _pos;
+            var size = (image.Image ?? new InlineImageDictionary()).DataSize();
+            if (size < 0 || dataStart + size > src.Length || FindEndImage(dataStart, (int)(dataStart + size) - 1) >= 0)
             {
-                if (IsWhite(src[_pos]) && src[_pos + 1] == 'E' && src[_pos + 2] == 'I' &&
-                    (_pos + 3 >= src.Length || IsWhite(src[_pos + 3]) || IsDelimiter(src[_pos + 3])))
-                {
-                    _pos += 3;
-                    return;
-                }
-                _pos++;
+                RefuseImage();
+                return;
             }
-            _pos = src.Length;
+            var p = (int)(dataStart + size);
+            while (p < src.Length && IsWhite(src[p])) p++;
+            if (p + 1 < src.Length && src[p] == 'E' && src[p + 1] == 'I' && (p + 2 == src.Length || IsWhite(src[p + 2]) || IsDelimiter(src[p + 2])))
+                _pos = p + 2;
+            else RefuseImage();
         }
+
+        private void RefuseImage()
+        {
+            walk.InlineImageUnreadable = true;
+            walk.Incomplete = true;
+            Stop();
+        }
+
+        /// <summary>The end of the first delimited "EI" (preceded by white space) whose white space byte lies in
+        /// [<paramref name="from"/> - 1, <paramref name="before"/>), or -1.</summary>
+        private int FindEndImage(int from, int before)
+        {
+            for (var p = Math.Max(from - 1, 0); p < before && p + 2 < src.Length; p++)
+            {
+                if (IsWhite(src[p]) && src[p + 1] == 'E' && src[p + 2] == 'I' &&
+                    (p + 3 >= src.Length || IsWhite(src[p + 3]) || IsDelimiter(src[p + 3])))
+                    return p + 3;
+            }
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// An inline image's dictionary, read token by token as PageContentWalker.SkipInlineImage reads it, keeping only what
+    /// sizes its data: width, height, bits, image mask, colour space components, whether it is filtered, and whether it is
+    /// regular (names as keys, each of those keys once, a value for every key). Constant size, whatever the dictionary holds.
+    /// </summary>
+    private sealed class InlineImageDictionary
+    {
+        private long _width = -1, _height = -1, _bits = -1;
+        private bool? _imageMask;
+        private bool _filtered, _irregular;
+        private int _seen;
+        private string? _key;
+        private int _components; // 0: no colour space; -1: one whose components can't be told
+
+        public void Read(Token token, byte[] src, PdfDictionary? resources)
+        {
+            if (_key is null)
+            {
+                if (token.Kind != Kind.Name) _irregular = true;
+                _key = token.Text;
+                return;
+            }
+            var bit = _key switch
+            {
+                "/W" or "/Width" => 1,
+                "/H" or "/Height" => 2,
+                "/BPC" or "/BitsPerComponent" => 4,
+                "/IM" or "/ImageMask" => 8,
+                "/F" or "/Filter" => 16,
+                "/CS" or "/ColorSpace" => 32,
+                _ => 0,
+            };
+            _key = null;
+            if ((_seen & bit) != 0) _irregular = true; // which one PDFium keeps depends on its abbreviation pass
+            _seen |= bit;
+            var span = src.AsSpan(token.Start, token.End - token.Start);
+            switch (bit)
+            {
+                case 1: _width = PageContentWalker.Integer(span); break;
+                case 2: _height = PageContentWalker.Integer(span); break;
+                case 4: _bits = PageContentWalker.Integer(span); break;
+                case 8: _imageMask = span.SequenceEqual("true"u8) ? true : span.SequenceEqual("false"u8) ? false : null; break;
+                case 16: _filtered = !(token.Kind == Kind.Array && token.Items!.Count == 0 || span.SequenceEqual("null"u8)); break;
+                case 32:
+                    _components = PageContentWalker.InlineColorSpaceComponents(span,
+                        name => PdfObjectEditService.ColorSpaceComponents(resources?.Elements.GetDictionary("/ColorSpace"), name));
+                    break;
+            }
+        }
+
+        /// <summary>The bytes of the data as PDFium sizes it, or -1 when that can't be told here.</summary>
+        public long DataSize() => _irregular || _key is not null || _filtered ? -1
+            : PageContentWalker.InlineSampleBytes(_width, _height, _bits, _imageMask, _components);
     }
 }

@@ -121,6 +121,7 @@ public partial class MainViewModel
         var replacement = ReplaceText ?? string.Empty;
         var options = CurrentSearchOptions;
         var replaced = 0;
+        var refused = false;
 
         var kept = await EditAllSourcesAsync(_loc["Status.ReplacingText"], async (id, src, ct) =>
         {
@@ -128,11 +129,14 @@ public partial class MainViewModel
             var edits = await _textExtractor.PlanReplacementsAsync(src, pageRef.SourcePageIndex, query, replacement, options, ordinal, ct);
             if (edits.Count == 0) return src;
             var result = await _textEdit.ApplyReplacementsAsync(src, edits, ct);
-            replaced = edits.Count; // counted once replaced, not when planned
-            return result;
+            replaced = result.Replaced; // counted once replaced, not when planned
+            refused = result.RefusedPages.Count > 0;
+            return result.Pdf;
         });
         _cachedWordsKey = null;
         if (!kept) return; // cancelled, failed or refused: the status bar says so, and nothing was replaced
+        // The page's text can't be taken out safely: the page is as it was (not covered with the text still under it).
+        if (refused) { StatusMessage = _loc["Replace.Refused"]; MoveMatch(+1); return; }
         if (replaced == 0) { StatusMessage = _loc["Replace.Skipped"]; MoveMatch(+1); return; }
 
         // Stay on the same index (the replaced match is gone, so it now holds the next one), unless the
@@ -153,6 +157,7 @@ public partial class MainViewModel
         var replacement = ReplaceText ?? string.Empty;
         var options = CurrentSearchOptions;
         var replaced = 0;
+        var refused = new List<(int Source, int Page)>();
 
         // Only pages still in the document, by source (a source page appears at most once in a session).
         var pagesBySource = _session.Pages
@@ -166,13 +171,22 @@ public partial class MainViewModel
                 edits.AddRange(await _textExtractor.PlanReplacementsAsync(src, page, query, replacement, options, null, ct));
             if (edits.Count == 0) return src;
             var result = await _textEdit.ApplyReplacementsAsync(src, edits, ct);
-            replaced += edits.Count; // counted once replaced, not when planned
-            return result;
+            replaced += result.Replaced; // counted once replaced, not when planned
+            refused.AddRange(result.RefusedPages.Select(p => (id, p)));
+            return result.Pdf;
         });
         _cachedWordsKey = null;
         InvalidateSearch();
         // Cancelled, failed or refused: the status bar keeps saying so (not "replaced N"), and the document is as it was.
         if (!kept) return;
+        if (refused.Count > 0)
+        {
+            // Pages whose text can't be taken out safely were left as they were: told by their number in the document.
+            var numbers = (_session?.Pages ?? []).Select((p, i) => (p, i)).Where(x => refused.Contains((x.p.SourceDocumentId, x.p.SourcePageIndex)))
+                .Select(x => (x.i + 1).ToString(System.Globalization.CultureInfo.CurrentCulture));
+            StatusMessage = _loc.Format("Replace.PagesRefused", replaced, string.Join(", ", numbers));
+            return;
+        }
         StatusMessage = replaced == 0 ? _loc["Search.NoResults"] : _loc.Format("Replace.Done", replaced);
     }
 
