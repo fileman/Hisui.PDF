@@ -168,6 +168,7 @@ public partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(PageCountLabel));
             OnPropertyChanged(nameof(SignatureBarText));
             RaiseObjectEditTextsChanged();
+            RebuildCommentFilters(SelectedComment);
             if (!IsBusy) StatusMessage = _loc["Status.Ready"];
         };
         _loc.PropertyChanged += _onLanguageChanged;
