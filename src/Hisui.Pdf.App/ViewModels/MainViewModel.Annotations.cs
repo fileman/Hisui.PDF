@@ -310,6 +310,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsAnnotationActive));
         OnPropertyChanged(nameof(CanAnnotate));
         OnPropertyChanged(nameof(CanvasTooltip));
+        RefreshToolOptions();
         if (value != AnnotationTool.None) StatusMessage = _toolHint = CanvasTooltip;
         else if (StatusMessage == _toolHint) StatusMessage = _loc["Status.Ready"]; // the hint of a tool no longer active
         RaiseFormLayoutModeChanged();

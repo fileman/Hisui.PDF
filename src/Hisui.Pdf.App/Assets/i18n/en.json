@@ -1358,5 +1358,10 @@
   "ObjectEdit.Delete": "Delete object",
   "ObjectEdit.Delete.Tooltip": "Remove the selected object from the page (Del)",
   "ObjectEdit.Exit": "Done",
-  "ObjectEdit.Exit.Tooltip": "Leave object editing (Esc)"
+  "ObjectEdit.Exit.Tooltip": "Leave object editing (Esc)",
+  "ToolOptions.Opacity": "Opacity",
+  "ToolOptions.LineWidth": "Line width",
+  "ToolOptions.Fill": "Fill",
+  "ToolOptions.More": "More options (custom colour, fill colour)",
+  "ToolOptions.Done": "Done"
 }

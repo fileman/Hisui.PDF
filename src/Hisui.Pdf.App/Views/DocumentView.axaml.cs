@@ -1219,9 +1219,20 @@ public partial class DocumentView : UserControl
             };
         }
 
+        // A tool with nothing to ask but its look draws with the options the command bar shows: no dialog.
+        if (DataContext is MainViewModel vm && vm.ToolStyleFor(tool) is { } style) return style;
+
         var dialog = new AnnotationInputDialog(tool);
         var ok = await dialog.ShowDialog<bool>(Owner);
         return ok ? dialog.Result : null;
+    }
+
+    /// <summary>The active tool's full options (any colour, a fill colour of its own): the dialog, then the bar follows.</summary>
+    private async void OnToolOptionsMoreClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel { HasToolOptions: true } vm) return;
+        var dialog = new AnnotationInputDialog(vm.ActiveTool);
+        if (await dialog.ShowDialog<bool>(Owner)) vm.RefreshToolOptions();
     }
 
     // ── Print ─────────────────────────────────────────────────────────────────

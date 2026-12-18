@@ -1358,5 +1358,10 @@
   "ObjectEdit.Delete": "Elimina oggetto",
   "ObjectEdit.Delete.Tooltip": "Togli l'oggetto selezionato dalla pagina (Canc)",
   "ObjectEdit.Exit": "Fine",
-  "ObjectEdit.Exit.Tooltip": "Esci dalla modifica degli oggetti (Esc)"
+  "ObjectEdit.Exit.Tooltip": "Esci dalla modifica degli oggetti (Esc)",
+  "ToolOptions.Opacity": "Opacità",
+  "ToolOptions.LineWidth": "Spessore della linea",
+  "ToolOptions.Fill": "Riempimento",
+  "ToolOptions.More": "Altre opzioni (colore personalizzato, colore di riempimento)",
+  "ToolOptions.Done": "Fine"
 }

@@ -645,7 +645,7 @@
             <Border DockPanel.Dock="Top" Height="40" IsVisible="{Binding ShowChrome}"
                     Background="{DynamicResource RibbonTabStripBrush}"
                     BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,0,1">
-                <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto">
+                <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button Classes="ribbon-filepill" Content="{loc:Tr Ribbon.FilePill}" Click="OnFileBackstageClick"
                                 ToolTip.Tip="{loc:Tr Ribbon.FilePill.Tooltip}" />
@@ -681,13 +681,64 @@
                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                     </Grid>
 
+                    <!-- The active tool's options: set here, taken by each drawing as they are (no dialog in between) -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,8,0"
+                                IsVisible="{Binding IsAnnotationActive}">
+                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasToolOptions}">
+                            <TextBlock Text="{Binding ToolOptionsName}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource RibbonTextBrush}" />
+                            <ItemsControl ItemsSource="{Binding ToolSwatches}" VerticalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ToolSwatch">
+                                        <Button Classes="ribbon-icon" Padding="2" ToolTip.Tip="{Binding Hex}" AutomationProperties.Name="{Binding Hex}"
+                                                CommandParameter="{Binding Hex}"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SetToolColorCommand}">
+                                            <Panel Width="20" Height="20">
+                                                <Ellipse Stroke="{DynamicResource RibbonTextBrush}" StrokeThickness="1.5" IsVisible="{Binding IsSelected}" />
+                                                <Ellipse Width="13" Height="13" Fill="{Binding Brush}"
+                                                         Stroke="{DynamicResource RibbonFloatBorderBrush}" StrokeThickness="1" />
+                                            </Panel>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <ComboBox ItemsSource="{Binding ToolOpacityChoices}" SelectedItem="{Binding ToolOpacity, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolOpacity}" MinHeight="26" MinWidth="72" Padding="8,2,0,2" FontSize="12"
+                                      VerticalAlignment="Center" ToolTip.Tip="{loc:Tr ToolOptions.Opacity}"
+                                      AutomationProperties.Name="{loc:Tr ToolOptions.Opacity}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="x:Int32"><TextBlock Text="{Binding StringFormat='{}{0}%'}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <ComboBox ItemsSource="{Binding ToolLineWidthChoices}" SelectedItem="{Binding ToolLineWidth, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolLineWidth}" MinHeight="26" MinWidth="72" Padding="8,2,0,2" FontSize="12"
+                                      VerticalAlignment="Center" ToolTip.Tip="{loc:Tr ToolOptions.LineWidth}"
+                                      AutomationProperties.Name="{loc:Tr ToolOptions.LineWidth}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="x:Double"><TextBlock Text="{Binding StringFormat='{}{0:0.#} pt'}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <CheckBox Content="{loc:Tr ToolOptions.Fill}" IsChecked="{Binding ToolFill, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolFill}" FontSize="12" MinWidth="0" VerticalAlignment="Center" />
+                            <Button Classes="ribbon-icon" Click="OnToolOptionsMoreClick" ToolTip.Tip="{loc:Tr ToolOptions.More}"
+                                    AutomationProperties.Name="{loc:Tr ToolOptions.More}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="M3.5 8v.01 M8 8v.01 M12.5 8v.01" StrokeThickness="2.2" Stretch="None" />
+                            </Button>
+                        </StackPanel>
+                        <Button Classes="ribbon-filepill" Content="{loc:Tr ToolOptions.Done}" Command="{Binding ClearActiveToolCommand}"
+                                ToolTip.Tip="{loc:Tr Tool.Clear.Tooltip}" />
+                    </StackPanel>
+
                     <!-- Find (opens the floating find widget over the page) -->
-                    <Button Grid.Column="2" Classes="ribbon-icon" Click="OnFindClick" IsEnabled="{Binding IsDocumentLoaded}"
+                    <Button Grid.Column="3" Classes="ribbon-icon" Click="OnFindClick" IsEnabled="{Binding IsDocumentLoaded}"
                             ToolTip.Tip="{loc:Tr Find.Open.Tooltip}" AutomationProperties.Name="{loc:Tr Find.Open}">
                         <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconSearch}" />
                     </Button>
 
-                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                         <Border Width="1" Height="18" Background="{DynamicResource RibbonDividerBrush}" Margin="6,0" />
                         <!-- Help in plain sight: report, request, share, updates, about. -->
                         <Button Classes="ribbon-icon" Click="OnHelpClick"
