@@ -230,14 +230,35 @@ public sealed class TextSelectionLayer : Canvas
     private async Task AddCommentAsync()
     {
         if (_vm is not { } vm || Page is not { } page || Range() is not { } range) return;
-        var words = Words;
-        // The note's icon goes at the right end of the selection's first line, as a reader looks for it.
-        var first = words[range.From].BoundingBox;
-        var lineRight = first.Right;
-        for (var i = range.From + 1; i <= range.To && words[i].BoundingBox.Top < (first.Top + first.Bottom) / 2; i++)
-            lineRight = Math.Max(lineRight, words[i].BoundingBox.Right);
-        var at = PdfRect.FromLTWH(Math.Clamp(lineRight, 0, 1), Math.Clamp(first.Top, 0, 1), 0, 0);
-        if (await vm.AddCommentWithPromptAsync(page, at, SelectedText())) ClearSelection();
+        // The note goes beside the whole line the selection starts on (the service puts it after the line's end, centred
+        // on it): placed at the selection's own end it covered the rest of the line.
+        if (await vm.AddCommentWithPromptAsync(page, LineOf(Words, range.From, Bounds.Width > 0 ? Bounds.Height / Bounds.Width : Math.Sqrt(2)), SelectedText())) ClearSelection();
+    }
+
+    /// <summary>The box of the text line word <paramref name="index"/> is on: the words before and after it in reading
+    /// order while they stay on its line, stopping at a gap wider than a few letters (the next column).</summary>
+    /// <param name="aspect">Page height over width: turns the line's normalised height into normalised width.</param>
+    public static PdfRect LineOf(IReadOnlyList<TextWord> words, int index, double aspect)
+    {
+        var line = words[index].BoundingBox;
+        var height = Math.Max(line.Height, 1e-6);
+        var em = height * aspect;   // the line's height across the page
+        var maxGap = em * 3;        // wider than this between words is a column gutter, not a space
+        bool OnLine(PdfRect b) => Math.Abs((b.Top + b.Bottom) / 2 - (line.Top + line.Bottom) / 2) < height / 2;
+
+        for (var i = index + 1; i < words.Count; i++)
+        {
+            var b = words[i].BoundingBox;
+            if (!words[i].IsHorizontal || !OnLine(b) || b.Left < line.Right - em || b.Left - line.Right > maxGap) break;
+            line = new PdfRect(line.Left, Math.Min(line.Top, b.Top), Math.Max(line.Right, b.Right), Math.Max(line.Bottom, b.Bottom));
+        }
+        for (var i = index - 1; i >= 0; i--)
+        {
+            var b = words[i].BoundingBox;
+            if (!words[i].IsHorizontal || !OnLine(b) || b.Right > line.Left + em || line.Left - b.Right > maxGap) break;
+            line = new PdfRect(Math.Min(line.Left, b.Left), Math.Min(line.Top, b.Top), line.Right, Math.Max(line.Bottom, b.Bottom));
+        }
+        return line;
     }
 
     private (int From, int To)? Range()

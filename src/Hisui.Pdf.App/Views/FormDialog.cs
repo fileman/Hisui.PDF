@@ -94,7 +94,12 @@ internal sealed class FormDialog : Window
         string? checkText, string[] choices)
     {
         var dialog = new FormDialog(title);
-        dialog.AddText(message);
+        // The button row does not wrap: at a fixed width a fourth choice was cut off (area capture). The window
+        // grows to fit the buttons instead, never narrower than usual, with the message wrapping at a readable width.
+        dialog.Width = double.NaN;
+        dialog.MinWidth = 460;
+        dialog.SizeToContent = SizeToContent.WidthAndHeight;
+        dialog.AddText(message).MaxWidth = 520;
         var check = checkText is null ? null : dialog.Add(null, new CheckBox { Content = checkText });
         for (var i = 0; i < choices.Length; i++)
         {

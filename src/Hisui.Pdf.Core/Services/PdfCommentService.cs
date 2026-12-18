@@ -17,6 +17,8 @@ internal sealed class PdfCommentService : IPdfCommentService
     ];
 
     private const double NoteSize = 20; // pt, the sticky-note icon
+    private const double NoteGap = 3;   // pt between a line of text and its note's icon
+    private const double MinLineNoteSize = 12; // pt, the smallest icon beside a line of small text
 
     public Task<IReadOnlyList<PdfComment>> ReadCommentsAsync(byte[] pdf, CancellationToken ct = default)
     {
@@ -58,9 +60,22 @@ internal sealed class PdfCommentService : IPdfCommentService
         Edit(pdf, pageIndex, ct, (doc, page, annots) =>
         {
             var (vw, vh) = PageGeometry.VisualSize(page);
-            var left = Math.Clamp(at.Left, 0, 1 - NoteSize / vw);
-            var top = Math.Clamp(at.Top, 0, 1 - NoteSize / vh);
-            var note = NewNote(doc, page, PageGeometry.ToRaw(page, PdfRect.FromLTWH(left, top, NoteSize / vw, NoteSize / vh)), text, author);
+            var (nw, nh) = (NoteSize / vw, NoteSize / vh);
+            var (left, top) = (at.Left, at.Top);
+            if (at.Width > 0 || at.Height > 0) // a line of text: beside it, centred on it, never over it
+            {
+                // As tall as the line's text, a little more: a full-size icon reached into the lines above and below.
+                var size = Math.Clamp(at.Height * vh * 1.25, MinLineNoteSize, NoteSize);
+                (nw, nh) = (size / vw, size / vh);
+                var gap = NoteGap / vw;
+                left = at.Right + gap + nw <= 1 ? at.Right + gap
+                    : at.Left - gap - nw >= 0 ? at.Left - gap - nw
+                    : 1 - nw;
+                top = at.Top + at.Height / 2 - nh / 2;
+            }
+            left = Math.Clamp(left, 0, Math.Max(0, 1 - nw));
+            top = Math.Clamp(top, 0, Math.Max(0, 1 - nh));
+            var note = NewNote(doc, page, PageGeometry.ToRaw(page, PdfRect.FromLTWH(left, top, nw, nh)), text, author);
             annots.Elements.Add(note.Reference!);
         });
 
@@ -158,7 +173,37 @@ internal sealed class PdfCommentService : IPdfCommentService
         note.Elements.SetInteger("/F", 28); // Print | NoZoom | NoRotate, the usual flags of a note
         note.Elements["/C"] = new PdfArray(doc, new PdfReal(1), new PdfReal(0.82), new PdfReal(0));
         note.Elements["/P"] = page.Reference;
+        SetNoteAppearance(doc, note, PageGeometry.Rotation(page));
         return note;
+    }
+
+    /// <summary>
+    /// The note's own look, drawn to fill its /Rect: without one PDFium draws its default 20 pt icon from the rect's
+    /// bottom-left corner up, whatever the rect's size, so a note sized to a line of text reached into the line above.
+    /// The form is turned against the page's /Rotate so the icon stands upright as the page is shown.
+    /// </summary>
+    private static void SetNoteAppearance(PdfDocument doc, PdfDictionary note, int rotation)
+    {
+        // Drawn in a 20×20 box; the viewer scales it into /Rect.
+        const string Content =
+            "q 1 0.82 0 rg 0.15 0.15 0.15 RG 1 w 0.5 4.5 19 15 re B " +           // the note
+            "0.5 4.5 m 6 4.5 l 4 0.8 l h B " +                                      // its tail
+            "0.8 w 4 15.5 m 16 15.5 l 4 12.5 m 16 12.5 l 4 9.5 m 13 9.5 l S Q";     // its lines
+        var form = new PdfDictionary(doc);
+        form.Elements.SetName("/Type", "/XObject");
+        form.Elements.SetName("/Subtype", "/Form");
+        form.Elements["/BBox"] = new PdfArray(doc, new PdfReal(0), new PdfReal(0), new PdfReal(NoteSize), new PdfReal(NoteSize));
+        if (rotation != 0)
+        {
+            var (sin, cos) = Math.SinCos(rotation * Math.PI / 180); // counter-clockwise in user space undoes /Rotate
+            form.Elements["/Matrix"] = new PdfArray(doc, new PdfReal(Math.Round(cos)), new PdfReal(Math.Round(sin)),
+                new PdfReal(-Math.Round(sin)), new PdfReal(Math.Round(cos)), new PdfReal(0), new PdfReal(0));
+        }
+        form.CreateStream(System.Text.Encoding.ASCII.GetBytes(Content));
+        doc.Internals.AddObject(form);
+        var ap = new PdfDictionary(doc);
+        ap.Elements["/N"] = form.Reference;
+        note.Elements["/AP"] = ap; // the viewer fits the form's box to /Rect
     }
 
     /// <summary>Moves every coordinate an annotation carries.</summary>

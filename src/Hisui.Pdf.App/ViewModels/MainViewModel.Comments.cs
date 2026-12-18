@@ -32,17 +32,20 @@ public partial class MainViewModel
 
     private static string CommentAuthor => Environment.UserName;
     private long _commentsVersion = -1;
+    private object? _commentsSession; // the session the list was read from: another document may be at the same version
 
     partial void OnSelectedCommentChanged(CommentItem? value)
     {
         if (value is not null && !ReferenceEquals(SelectedPage, value.Page)) SelectedPage = value.Page;
     }
 
-    /// <summary>Re-reads the comments when the panel is showing and the document changed since the last read.</summary>
+    /// <summary>Re-reads the comments when the document changed since the last read. Read with the panel closed too:
+    /// the page's comment icons are clickable then (they open the panel on the comment), so their places are needed.</summary>
     private async Task RefreshCommentsAsync(bool force = false)
     {
-        if (_session is null) { CommentList = []; return; }
-        if (!IsCommentsPanel || (!force && _commentsVersion == _session.Version)) return;
+        if (_session is null) { CommentList = []; _commentsSession = null; return; }
+        if (!force && ReferenceEquals(_commentsSession, _session) && _commentsVersion == _session.Version) return;
+        _commentsSession = _session;
         _commentsVersion = _session.Version;
         try
         {
@@ -71,6 +74,18 @@ public partial class MainViewModel
         {
             StatusMessage = _loc.Format("Status.Error", ex.Message);
         }
+    }
+
+    /// <summary>A comment's icon was clicked on the page: the Comments panel opens (if closed) with it selected, so its
+    /// text shows.</summary>
+    public void ShowComment(CommentItem item)
+    {
+        if (!IsCommentsPanel)
+        {
+            RibbonTab = RibbonTab.Comments;
+            IsToolPanelOpen = true;
+        }
+        SelectedComment = item;
     }
 
     public Task AddCommentAsync(PageItemViewModel page, PdfRect at, string text) =>
