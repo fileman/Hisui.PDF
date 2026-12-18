@@ -1138,6 +1138,8 @@
   "Status.ImagesProgress": "Conversione delle immagini: {0} di {1} ({2} pagine)...",
   "Status.ImagesInserted": "{0} pagine inserite da immagini",
   "Status.ImagesCreated": "Nuovo documento da immagini: {0} pagine (non ancora salvato)",
+  "Combine.Name": "{0} (combinato)",
+  "Status.Combined": "Combinati {0} file: {1} pagine (non ancora salvato)",
   "Export.Images.Title": "Esporta pagine come immagini",
   "Export.Images.Format": "Formato",
   "Export.Images.Png": "PNG (un file per pagina)",

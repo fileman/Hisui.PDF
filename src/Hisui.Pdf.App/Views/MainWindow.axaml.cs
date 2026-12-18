@@ -268,14 +268,71 @@ public partial class MainWindow : Window
     private static readonly SemaphoreSlim ConvertGate = new(1, 1);
 
     /// <summary>Handles command-line arguments: files to open, optionally preceded by <c>--convert docx|txt|png</c>
-    /// (open the file, then export it).</summary>
+    /// (open the file, then export it) or by <c>--combine</c> (combine the files into one new document).</summary>
     public void OpenArgs(IReadOnlyList<string> args)
     {
         string? convert = null;
+        var combine = false;
         for (var i = 0; i < args.Count; i++)
         {
             if (args[i] == "--convert" && i + 1 < args.Count && args[i + 1] is "docx" or "txt" or "png") convert = args[++i];
+            else if (args[i] == "--combine") combine = true;
+            else if (combine) QueueCombine(args[i]);
             else OpenInTabWhenFound(args[i], convert, emptyTabIfMissing: false);
+        }
+    }
+
+    // Explorer's "Combine with Hisui PDF" (#86) starts one launch per selected file, each forwarded to this process: the
+    // files are gathered until none has arrived for CombineQuietTime, then combined in one new tab, in name order.
+    private static readonly TimeSpan CombineQuietTime = TimeSpan.FromMilliseconds(1500);
+    private static readonly List<string> CombineBatch = [];
+    private static Avalonia.Threading.DispatcherTimer? _combineTimer;
+    private static MainWindow? _combineTarget;
+
+    private void QueueCombine(string path)
+    {
+        CombineBatch.Add(path);
+        _combineTarget = this;
+        if (_combineTimer is null)
+        {
+            _combineTimer = new Avalonia.Threading.DispatcherTimer { Interval = CombineQuietTime };
+            _combineTimer.Tick += (_, _) =>
+            {
+                _combineTimer!.Stop();
+                var paths = CombineOrder.Of(CombineBatch);
+                CombineBatch.Clear();
+                (Active ?? _combineTarget)?.CombineInTab(paths);
+                _combineTarget = null;
+            };
+        }
+        _combineTimer.Stop(); // restart the quiet time
+        _combineTimer.Start();
+    }
+
+    /// <summary>Combines the <paramref name="paths"/> that exist (checked off the UI thread, in the order of the other
+    /// opens) into one new unsaved document in an empty tab; a single one just opens.</summary>
+    private void CombineInTab(IReadOnlyList<string> paths)
+    {
+        var checks = paths.Select(p => FileProbe.Shared.ExistsAsync(p)).ToList();
+        var previous = _pendingOpens;
+        _pendingOpens = CombineInOrderAsync();
+
+        async Task CombineInOrderAsync()
+        {
+            await previous;
+            try
+            {
+                var found = new List<string>(paths.Count);
+                for (var i = 0; i < paths.Count; i++)
+                    if (await checks[i]) found.Add(paths[i]);
+                if (found.Count == 0) StartupMarks.PageAbandoned();
+                else if (found.Count == 1) OpenInTab(found[0]);
+                else if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.CombineFilesAsync(found);
+            }
+            catch (Exception ex)
+            {
+                _services.GetService<ILogger<MainWindow>>()?.LogError(ex, "Combining {Count} files failed", paths.Count);
+            }
         }
     }
 

@@ -114,6 +114,10 @@
       <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages" Name="MUIVerb" Type="string" Value="Convert to images with Hisui PDF" />
       <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
       <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert png &quot;%1&quot;" />
+      <!-- One launch per selected file (Explorer's default for up to 15): the running instance gathers them (#86). -->
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Combine" Name="MUIVerb" Type="string" Value="Combine with Hisui PDF" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Combine" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Combine\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --combine &quot;%1&quot;" />
     </Component>
   </Fragment>
 
