@@ -65,6 +65,20 @@ internal sealed class FormDialog : Window
         return await ShowDialog<object?>(owner) is true;
     }
 
+    /// <summary>Shows the rows with a secondary button for <paramref name="actionText"/> and a primary Close (Enter and Esc
+    /// close); true only when the action was chosen.</summary>
+    public async Task<bool> ShowWithActionAsync(Window owner, string actionText)
+    {
+        var action = new Button { Content = actionText, Padding = new Thickness(16, 6) };
+        var close = new Button { Content = Localizer.Instance["Dialog.Close"], Classes = { "primary" } };
+        action.Click += (_, _) => Close(true);
+        close.Click += (_, _) => Close(null);
+        Accept = () => Close(null);
+        _buttons.Children.Add(action);
+        _buttons.Children.Add(close);
+        return await ShowDialog<object?>(owner) is true;
+    }
+
     /// <summary>Message with one button per choice; returns the chosen index, or -1 when dismissed (Esc / close).
     /// The last choice is the default (Enter).</summary>
     public static async Task<int> ChooseAsync(Window owner, string title, string message, params string[] choices) =>

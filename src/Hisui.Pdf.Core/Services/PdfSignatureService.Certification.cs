@@ -66,7 +66,7 @@ internal sealed partial class PdfSignatureService
 
     /// <summary>Why a signature (<paramref name="certify"/>: a certification) cannot be added to the document as read.
     /// An approval signature: <see cref="SigningRefusal.CertificationNotVerifiable"/> when the catalog's /Perms /DocMDP
-    /// names anything but a certification this app confirms (<see cref="Verify(byte[], byte[], PdfDictionary, bool, CancellationToken, LtvWork)"/>,
+    /// names anything but a certification this app confirms (<see cref="Verify(byte[], byte[], PdfDictionary, CertificateRetrieval, CancellationToken, LtvWork)"/>,
     /// offline), so a signer's signature is never added under a planted or broken certification unless the declaration
     /// is removed in the same revision; refused at a confirmed level 1. A catalog with /Perms is rewritten by an approval
     /// signature too (see <see cref="SignIncrementalAsync"/>), so it must be writable as read.</summary>
@@ -77,7 +77,7 @@ internal sealed partial class PdfSignatureService
             if (!catalog.Elements.ContainsKey("/Perms")) return null;
             if (!Rewritable(catalog)) return SigningRefusal.UnsupportedFile;
             if (Resolve(catalog.Elements["/Perms"]) is not PdfDictionary declared || !declared.Elements.ContainsKey("/DocMDP")) return null;
-            var confirmed = Verify(pdf, pdf, catalog, downloadCertificates: false, ct)
+            var confirmed = Verify(pdf, pdf, catalog, CertificateRetrieval.None, ct)
                 .FirstOrDefault(s => s.Certification is not null)?.Certification;
             return confirmed switch
             {
