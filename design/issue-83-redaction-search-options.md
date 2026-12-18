@@ -31,6 +31,8 @@ Leave removal to **Sanitize**, which already deletes those categories as a whole
 confirmation when something was found. Revisit **C** for comments and links only (the easy, low-risk part) if users
 ask for it; field values stay with Sanitize/flatten.
 
-## Decision needed
+## Status
 
-Which option to implement (B recommended). Nothing is implemented beyond A until that is decided.
+**B implemented**: `PatternsOutsidePageText` (Core) counts the comments, form fields, links and attached files that
+hold a match, per source; the confirmation (and, with no match on the pages, a notice) says where, that they are not
+redacted, and points to Remove hidden information. C and D are not implemented.
