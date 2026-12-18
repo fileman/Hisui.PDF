@@ -13,6 +13,10 @@ public partial class MainViewModel
     /// <summary>Set by the view: shows a long read-only report (title, text).</summary>
     public Func<string, string, Task>? ShowReportAsync { get; set; }
 
+    /// <summary>Shows a report (title, text) with a notice under it and a command beside Close (notice, command text);
+    /// true when the user chose the command.</summary>
+    public Func<string, string, string, string, Task<bool>>? ShowReportWithActionAsync { get; set; }
+
     /// <summary>Set by the view: picks redaction patterns (built-in keys and/or a custom regex); null = cancelled.</summary>
     public Func<Task<IReadOnlyList<Regex>?>>? PromptRedactionPatternsAsync { get; set; }
 

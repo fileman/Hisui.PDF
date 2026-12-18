@@ -220,7 +220,7 @@ internal sealed partial class PdfSignatureService
     /// <summary>Test seam: the full verification of <paramref name="pdf"/> (offline) with its LTV pass counted in
     /// <paramref name="work"/>.</summary>
     internal static IReadOnlyList<SignatureInfo> VerifyForTesting(byte[] pdf, LtvWork work, CancellationToken ct = default) =>
-        Verify(pdf, pdf, downloadCertificates: false, ct, work);
+        Verify(pdf, pdf, CertificateRetrieval.None, ct, work);
 
     /// <summary>The digests an OCSP CertID may use here; any other drops the answer.</summary>
     private enum Digest { Sha1, Sha256, Sha384, Sha512 }

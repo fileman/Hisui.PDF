@@ -77,6 +77,22 @@ public sealed class SigningRefusedException(SigningRefusal refusal, string messa
     public SigningRefusal Refusal { get; } = refusal;
 }
 
+/// <summary>What a signature check may fetch over the network to build certificate chains. Revocation (OCSP, CRL) is
+/// never checked online.</summary>
+public enum CertificateRetrieval
+{
+    /// <summary>Nothing: the certificates in the file and on this computer only.</summary>
+    None,
+    /// <summary>On Windows, the chain engine may update the computer's trusted roots from Microsoft (automatic root
+    /// update); an address written in the file is never contacted. Elsewhere as <see cref="None"/>.</summary>
+    RootUpdate,
+    /// <summary>As <see cref="RootUpdate"/>, and the issuer certificates the document's certificates point to (web
+    /// addresses only) are downloaded by the app, once, within strict limits, kept in memory for this check only. A
+    /// downloaded certificate is never trusted for being downloaded: trust still needs a root this computer trusts.
+    /// The server the file's author chose learns that the file is being checked, when, and from which address.</summary>
+    DownloadIssuers,
+}
+
 /// <summary>Result of checking one signature of a document.</summary>
 public sealed record SignatureInfo
 {
@@ -108,6 +124,14 @@ public sealed record SignatureInfo
     /// field order only; certificates not too many, not too large, without too many policy or name extension bytes).
     /// <see cref="CertificateTrusted"/> is then false and gives no verdict; <see cref="Problem"/> says why.</summary>
     public bool CertificateNotChecked { get; init; }
+    /// <summary>The chain stops at a certificate whose issuer is neither in the file nor on this computer, and that
+    /// certificate names a web address (http or https, its authority information access) where the issuer may be found:
+    /// nothing was downloaded from it. <see cref="CertificateTrusted"/> is false (a verdict: not trusted, never "not
+    /// checked"). Only a check with <see cref="CertificateRetrieval.DownloadIssuers"/> contacts that address, and then
+    /// never reports this.</summary>
+    public bool IssuerCertificatesNotDownloaded { get; init; }
+    /// <summary>The status flags of the chain built (all elements), for tests; NoError when none was built.</summary>
+    internal X509ChainStatusFlags ChainStatus { get; init; }
     /// <summary>Chain problems, or the reason the signature could not be checked.</summary>
     public string? Problem { get; init; }
     public DateTime? CertificateNotAfter { get; init; }

@@ -66,6 +66,7 @@ public partial class DocumentView : UserControl
         viewModel.PromptLinkAsync = () => NavigationDialogs.PromptLinkAsync(Owner);
         viewModel.PromptHeaderFooterAsync = () => NavigationDialogs.PromptHeaderFooterAsync(Owner);
         viewModel.ShowReportAsync = (title, text) => NavigationDialogs.ShowReportAsync(Owner, title, text);
+        viewModel.ShowReportWithActionAsync = (title, text, notice, action) => NavigationDialogs.ShowReportWithActionAsync(Owner, title, text, notice, action);
         viewModel.PromptCompareAsync = prompt => CompareDialogs.SetupAsync(Owner, prompt);
         viewModel.ShowVisualComparisonAsync = async model =>
         {

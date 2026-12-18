@@ -32,6 +32,10 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
 
     public PdfSignatureService(HttpClient http) => _http = http;
 
+    /// <summary>Makes the issuer downloader of one <see cref="CertificateRetrieval.DownloadIssuers"/> check (disposed with
+    /// it). Tests replace it to reach a loopback server; the production rule refuses loopback.</summary>
+    internal Func<IssuerFetcher> IssuerFetcherFactory { get; init; } = () => new IssuerFetcher(IssuerFetchLimits.Default);
+
     public Task<byte[]> SignAsync(byte[] pdf, SignRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdf);
@@ -143,7 +147,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
         }
 
         var visible = rect.Width > 0 && rect.Height > 0;
-        var appearance = WriteAppearance(update, Math.Abs(rect.Width), Math.Abs(rect.Height),
+        var appearance = WriteAppearance(update, Math.Abs(rect.Width), Math.Abs(rect.Height), RotationOf(page),
             visible ? new Appearance(signer, request.Reason, request.Location, request.Image) : null);
 
         // Signature dictionary with room for the CMS; /ByteRange and /Contents are filled in once the file is complete.
@@ -291,12 +295,31 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             if (!taken.Contains($"Firma{n}")) return $"Firma{n}";
     }
 
+    /// <summary>The page's /Rotate (inherited through /Parent when the page has none), as 0, 90, 180 or 270; 0 for any
+    /// other value.</summary>
+    private static int RotationOf(PdfDictionary page)
+    {
+        var node = page;
+        for (var depth = 0; node is not null && depth < 64; depth++)
+        {
+            if (Resolve(node.Elements["/Rotate"]) is PdfInteger rotate)
+            {
+                var r = ((rotate.Value % 360) + 360) % 360;
+                return r % 90 == 0 ? r : 0;
+            }
+            node = Resolve(node.Elements["/Parent"]) as PdfDictionary;
+        }
+        return 0;
+    }
+
     /// <summary>
     /// Writes the signature's appearance (a form XObject) and returns its object number. PDFsharp draws it on a scratch
     /// page; the page's content becomes the form's stream and its resources (fonts, images) are copied over.
-    /// ponytail: drawn upright in raw page space, so on a rotated page it looks rotated (no /MK /R handling).
+    /// <paramref name="width"/> x <paramref name="height"/> is the widget's box in raw page space; on a page shown rotated
+    /// by <paramref name="rotate"/> the appearance is drawn as the box is seen (width and height swapped at 90 and 270)
+    /// and its /Matrix turns it back by the page's rotation, so it reads upright on screen and on paper.
     /// </summary>
-    private static int WriteAppearance(PdfIncrementalUpdate update, double width, double height, Appearance? look)
+    private static int WriteAppearance(PdfIncrementalUpdate update, double width, double height, int rotate, Appearance? look)
     {
         var num = update.Allocate();
         if (look is null || width <= 0 || height <= 0)
@@ -304,6 +327,16 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             update.WriteObject(num, 0, "<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] /Length 0 >>", []);
             return num;
         }
+        if (rotate is 90 or 270) (width, height) = (height, width);
+        // The form space turned counter-clockwise by the page's (clockwise) rotation: its box then fits the widget's
+        // raw rectangle (a reader maps the transformed box onto /Rect).
+        var matrix = rotate switch
+        {
+            90 => " /Matrix [0 1 -1 0 0 0]",
+            180 => " /Matrix [-1 0 0 -1 0 0]",
+            270 => " /Matrix [0 -1 1 0 0 0]",
+            _ => "",
+        };
         using var scratchOut = new MemoryStream();
         using (var scratch = new PdfDocument())
         {
@@ -337,7 +370,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
         }
         var resources = PdfIncrementalUpdate.Serialize(page.Elements["/Resources"], Map);
         update.WriteObject(num, 0,
-            $"<< /Type /XObject /Subtype /Form /BBox [0 0 {PdfIncrementalUpdate.Num(width)} {PdfIncrementalUpdate.Num(height)}] /Resources {resources} /Length {content.Length} >>",
+            $"<< /Type /XObject /Subtype /Form /BBox [0 0 {PdfIncrementalUpdate.Num(width)} {PdfIncrementalUpdate.Num(height)}]{matrix} /Resources {resources} /Length {content.Length} >>",
             content.ToArray());
         while (pending.TryDequeue(out var item))
         {
@@ -420,10 +453,21 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     // ── verification ─────────────────────────────────────────────────────────
 
     public Task<IReadOnlyList<SignatureInfo>> VerifyAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null,
-        bool longTermValidation = true)
+        bool longTermValidation = true) =>
+        VerifyWithRetrievalAsync(pdf, CertificateRetrieval.RootUpdate, ct, signedFile, longTermValidation);
+
+    public Task<IReadOnlyList<SignatureInfo>> VerifyWithRetrievalAsync(byte[] pdf, CertificateRetrieval retrieval, CancellationToken ct = default,
+        byte[]? signedFile = null, bool longTermValidation = true)
     {
         ArgumentNullException.ThrowIfNull(pdf);
-        return Task.Run(() => Verify(pdf, signedFile ?? pdf, downloadCertificates: true, ct, longTermValidation ? new LtvWork() : null), ct);
+        if (!Enum.IsDefined(retrieval)) throw new ArgumentOutOfRangeException(nameof(retrieval));
+        var factory = IssuerFetcherFactory;
+        return Task.Run(() =>
+        {
+            // The downloader lives for this check only: what it fetched is dropped with it.
+            using var issuers = retrieval == CertificateRetrieval.DownloadIssuers ? factory() : null;
+            return Verify(pdf, signedFile ?? pdf, retrieval, ct, longTermValidation ? new LtvWork() : null, new CheckWork { Issuers = issuers });
+        }, ct);
     }
 
     public async Task<SignatureSummary?> SummarizeAsync(byte[] pdf, CancellationToken ct = default, byte[]? signedFile = null)
@@ -436,7 +480,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             if (!HasByteRange(pdf) && (signedFile is null || !HasByteRange(signedFile))) return null;
             // Offline: the certificates come from the document, so fetching their issuers (AIA) would let any file
             // make the app contact a server of its choosing just by being opened.
-            return SignatureSummary.From(Verify(pdf, signedFile ?? pdf, downloadCertificates: false, ct));
+            return SignatureSummary.From(Verify(pdf, signedFile ?? pdf, CertificateRetrieval.None, ct));
         }, ct);
     }
 
@@ -482,23 +526,25 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
         /// <summary>Signatures with a certificate whose chain was not built (<see cref="SignatureInfo.CertificateNotChecked"/>).</summary>
         public int ChainsNotBuilt { get; set; }
         public Action? BeforeChainBuild { get; init; }
+        /// <summary>The issuer downloader of a <see cref="CertificateRetrieval.DownloadIssuers"/> check; null otherwise.</summary>
+        public IssuerFetcher? Issuers { get; init; }
     }
 
     /// <summary>Test seam: the verification of <paramref name="pdf"/> (offline, no long-term validation pass) with its
     /// signature checks counted in <paramref name="work"/>.</summary>
     internal static IReadOnlyList<SignatureInfo> VerifyForTesting(byte[] pdf, CheckWork work, CancellationToken ct = default) =>
-        Verify(pdf, pdf, downloadCertificates: false, ct, check: work);
+        Verify(pdf, pdf, CertificateRetrieval.None, ct, check: work);
 
     /// <summary>The signatures <paramref name="structure"/> lists, each checked against the bytes of
     /// <paramref name="signed"/> (the same array, or the encrypted file <paramref name="structure"/> was decrypted
     /// from). <paramref name="ltv"/> (not null): also report the long-term validation material (<see cref="SetLtvMaterial"/>).</summary>
-    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, bool downloadCertificates, CancellationToken ct, LtvWork? ltv = null,
+    private static IReadOnlyList<SignatureInfo> Verify(byte[] structure, byte[] signed, CertificateRetrieval retrieval, CancellationToken ct, LtvWork? ltv = null,
         CheckWork? check = null)
     {
         List<SignatureInfo> result;
         using (var stream = new MemoryStream(structure, writable: false))
         using (var doc = PdfReader.Open(stream, PdfDocumentOpenMode.Import))
-            result = Verify(structure, signed, doc.Internals.Catalog, downloadCertificates, ct, ltv, check ?? new CheckWork());
+            result = Verify(structure, signed, doc.Internals.Catalog, retrieval, ct, ltv, check ?? new CheckWork());
         // "No signatures" must not be said of a file that has some only because its decrypted copy lost them.
         if (result.Count == 0 && !ReferenceEquals(structure, signed) && HasByteRange(signed))
             throw new InvalidDataException("The signatures of the encrypted file could not be read from its decrypted copy.");
@@ -519,13 +565,13 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     /// <paramref name="ltv"/> (not null): the long-term validation material is reported too (<see cref="SetLtvMaterial"/>), only
     /// when the dictionaries are tied to the bytes (not for a decrypted copy).
     /// </summary>
-    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct,
+    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, CertificateRetrieval retrieval, CancellationToken ct,
         LtvWork? ltv = null) =>
-        Verify(structure, signed, catalog, downloadCertificates, ct, ltv, new CheckWork());
+        Verify(structure, signed, catalog, retrieval, ct, ltv, new CheckWork());
 
     /// <summary>See the overload above; <paramref name="check"/> counts this verification's chain builds (at most
     /// <see cref="MaxChainBuilds"/>).</summary>
-    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, bool downloadCertificates, CancellationToken ct,
+    private static List<SignatureInfo> Verify(byte[] structure, byte[] signed, PdfDictionary catalog, CertificateRetrieval retrieval, CancellationToken ct,
         LtvWork? ltv, CheckWork check)
     {
         var result = new List<SignatureInfo>();
@@ -543,7 +589,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             // The signature the catalog's /Perms /DocMDP names (once, even if two fields share it) may certify the document.
             if (certifying < 0 && certification is { } c && ReferenceEquals(sig, c.Signature)) certifying = result.Count;
             if (!checkedOnce.TryGetValue(sig, out var info))
-                checkedOnce[sig] = info = Check(signed, name, sig, downloadCertificates, check, ct, tied) with
+                checkedOnce[sig] = info = Check(signed, name, sig, retrieval, check, ct, tied) with
                 {
                     DictionaryId = checkedOnce.Count,
                     CertificationDeclared = ReferenceEquals(sig, declared),
@@ -570,7 +616,7 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
     /// (<see cref="DocumentTimeStampSubFilter"/>) is an RFC 3161 token whose message imprint must be the hash of the ranges
     /// under its own hash algorithm (<see cref="DocumentTimeStampMatches"/>). The certificate chain is built within
     /// <paramref name="chains"/>'s limits only (<see cref="ChainNotBuilt"/>), cancellation checked before it.</summary>
-    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, bool downloadCertificates, CheckWork chains, CancellationToken ct,
+    private static SignatureInfo Check(byte[] pdf, string name, PdfDictionary sig, CertificateRetrieval retrieval, CheckWork chains, CancellationToken ct,
         bool tie = true)
     {
         var subFilter = sig.Elements.GetName("/SubFilter").TrimStart('/');
@@ -654,7 +700,8 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                         stampTime = token.TokenInfo.Timestamp.LocalDateTime;
 
             string? problem = null;
-            bool trusted = false, notChecked = false;
+            bool trusted = false, notChecked = false, notDownloaded = false;
+            var chainStatus = X509ChainStatusFlags.NoError;
             if (cert is not null)
             {
                 var certificates = cms.Certificates;
@@ -666,22 +713,14 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                 }
                 else
                 {
-                    // Path building cannot be cancelled once started: the request is honoured before each one.
-                    chains.BeforeChainBuild?.Invoke();
-                    ct.ThrowIfCancellationRequested();
-                    chains.ChainBuilds++;
-                    using var chain = new X509Chain();
-                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // offline: no OCSP/CRL lookups
-                    chain.ChainPolicy.DisableCertificateDownloads = !downloadCertificates;
-                    chain.ChainPolicy.ExtraStore.AddRange(certificates);
                     // Validity at signing time, as a signature time-stamp attests it; a document time-stamp's own time is
-                    // the key holder's word, so its chain is checked now.
-                    if (!documentStamp && stampTime is { } t) chain.ChainPolicy.VerificationTime = t;
-                    // A document time-stamp's chain must be good for time-stamping (id-kp-timeStamping), so a root this
-                    // computer trusts only for other purposes does not make its authority trusted.
-                    if (documentStamp) chain.ChainPolicy.ApplicationPolicy.Add(new Oid(TimeStampingEku));
-                    trusted = chain.Build(cert);
-                    if (!trusted) problem = string.Join("; ", chain.ChainStatus.Select(s => s.StatusInformation.Trim()).Where(s => s.Length > 0).Distinct());
+                    // the key holder's word, so its chain is checked now. A document time-stamp's chain must be good for
+                    // time-stamping (id-kp-timeStamping), so a root this computer trusts only for other purposes does not
+                    // make its authority trusted.
+                    var built = BuildChain(cert, certificates, documentStamp ? null : stampTime, documentStamp ? TimeStampingEku : null,
+                        retrieval, chains, work, ct);
+                    (trusted, chainStatus, notDownloaded) = (built.Trusted, built.Status, built.IssuerNotDownloaded);
+                    problem = built.Problem;
                 }
             }
             return info with
@@ -693,6 +732,8 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
                 IntegrityOk = integrity,
                 CertificateTrusted = trusted,
                 CertificateNotChecked = notChecked,
+                IssuerCertificatesNotDownloaded = notDownloaded,
+                ChainStatus = chainStatus,
                 HasTimestamp = stampTime is not null,
                 SigningTime = stampTime ?? info.SigningTime,
                 Problem = problem,
@@ -817,19 +858,115 @@ internal sealed partial class PdfSignatureService : IPdfSignatureService
             return $"chain not checked: only the certificates of the first {MaxChainBuilds} signatures of a document are checked.";
         if (shape.Certificates > MaxChainCertificates || certificates.Count > MaxChainCertificates)
             return $"chain not checked: the signature carries more than {MaxChainCertificates} certificates.";
+        return TooComplex(certificates, work) ? tooComplex : null;
+    }
+
+    /// <summary>Whether a certificate of <paramref name="certificates"/> is past the limits of <see cref="ReadCertificate"/>
+    /// (or not read by it), or all together hold more than <see cref="MaxChainPolicyBytes"/> of policy and name extension
+    /// values. Each certificate is walked (charged to <paramref name="work"/>) before .NET lists its extensions.</summary>
+    private static bool TooComplex(X509Certificate2Collection certificates, LtvWork work)
+    {
         long policyBytes = 0;
         try
         {
             foreach (var certificate in certificates)
             {
-                if (ReadCertificate(certificate.RawData, work, counted: false) is null) return tooComplex;
+                if (ReadCertificate(certificate.RawData, work, counted: false) is null) return true;
                 foreach (var extension in certificate.Extensions)
                     if (extension.Oid?.Value is "2.5.29.17" or "2.5.29.30" or "2.5.29.32" or "2.5.29.33")
                         policyBytes += extension.RawData.Length;
             }
         }
-        catch (Exception ex) when (ex is AsnContentException or LtvBudgetExceeded or CryptographicException) { return tooComplex; }
-        return policyBytes > MaxChainPolicyBytes ? tooComplex : null;
+        catch (Exception ex) when (ex is AsnContentException or LtvBudgetExceeded or CryptographicException) { return true; }
+        return policyBytes > MaxChainPolicyBytes;
+    }
+
+    /// <summary>What <see cref="BuildChain"/> found: the verdict, the status flags of the chain, the problem text when not
+    /// trusted, and whether the chain stops at a certificate naming a web address for its issuer that was not contacted.</summary>
+    private readonly record struct ChainVerdict(bool Trusted, X509ChainStatusFlags Status, string? Problem, bool IssuerNotDownloaded);
+
+    /// <summary>Most issuer addresses read from one certificate's authority information access.</summary>
+    private const int MaxIssuerAddressesRead = 16;
+
+    /// <summary>
+    /// Builds <paramref name="cert"/>'s chain with the signature's <paramref name="certificates"/> as candidate issuers,
+    /// never revocation, and never an address a certificate names fetched by the platform:
+    /// <see cref="CertificateRetrieval.None"/>: fully offline (as on open);
+    /// <see cref="CertificateRetrieval.RootUpdate"/>: on Windows by <see cref="WindowsChain"/> (root update kept, no AIA),
+    /// elsewhere offline;
+    /// <see cref="CertificateRetrieval.DownloadIssuers"/>: as RootUpdate, and while the chain stops at a certificate that
+    /// names http/https issuer addresses, the app fetches its issuer (<see cref="CheckWork.Issuers"/>, at most
+    /// <see cref="IssuerFetchLimits.MaxIssuerLevels"/> levels), adds what it got to the candidates (never to a store, never
+    /// as trusted) and builds again, each build counted against <see cref="MaxChainBuilds"/> and the whole set kept within
+    /// <see cref="MaxChainCertificates"/> and <see cref="TooComplex"/>.
+    /// </summary>
+    private static ChainVerdict BuildChain(X509Certificate2 cert, X509Certificate2Collection certificates, DateTime? time, string? usage,
+        CertificateRetrieval retrieval, CheckWork chains, LtvWork work, CancellationToken ct)
+    {
+        var candidates = new X509Certificate2Collection(certificates);
+        var issuers = retrieval == CertificateRetrieval.DownloadIssuers ? chains.Issuers : null;
+        for (var levels = 0; ; levels++)
+        {
+            // Path building cannot be cancelled once started: the request is honoured before each one.
+            chains.BeforeChainBuild?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            chains.ChainBuilds++;
+            bool trusted;
+            X509Chain chain;
+            if (retrieval != CertificateRetrieval.None && OperatingSystem.IsWindows())
+                trusted = WindowsChain.Build(cert, candidates, time, usage, out chain);
+            else
+            {
+                chain = new X509Chain();
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // no OCSP/CRL lookups
+                chain.ChainPolicy.DisableCertificateDownloads = true;
+                chain.ChainPolicy.ExtraStore.AddRange(candidates);
+                if (time is { } t) chain.ChainPolicy.VerificationTime = t;
+                if (usage is not null) chain.ChainPolicy.ApplicationPolicy.Add(new Oid(usage));
+                trusted = chain.Build(cert);
+            }
+            using (chain)
+            {
+                var status = chain.ChainStatus.Aggregate(X509ChainStatusFlags.NoError, (f, s) => f | s.Status);
+                var problem = trusted ? null
+                    : string.Join("; ", chain.ChainStatus.Select(s => s.StatusInformation.Trim()).Where(s => s.Length > 0).Distinct());
+                var top = chain.ChainElements.Count > 0 ? chain.ChainElements[^1].Certificate : cert;
+                var addresses = trusted || !status.HasFlag(X509ChainStatusFlags.PartialChain) ? [] : IssuerAddresses(top);
+                var verdict = new ChainVerdict(trusted, status, problem,
+                    IssuerNotDownloaded: retrieval != CertificateRetrieval.DownloadIssuers && addresses.Count > 0);
+                if (issuers is null || addresses.Count == 0 || levels >= issuers.Limits.MaxIssuerLevels || chains.ChainBuilds >= MaxChainBuilds)
+                    return verdict;
+                var fetched = issuers.FetchIssuer(top, addresses, ct)
+                    .Where(f => !candidates.OfType<X509Certificate2>().Any(c => c.RawData.AsSpan().SequenceEqual(f.RawData))).ToList();
+                if (fetched.Count == 0) return verdict;
+                var grown = new X509Certificate2Collection(candidates);
+                grown.AddRange(fetched.ToArray());
+                if (grown.Count > MaxChainCertificates || TooComplex(grown, work)) return verdict;
+                candidates = grown;
+            }
+        }
+    }
+
+    /// <summary>The http/https issuer addresses (authority information access, caIssuers) <paramref name="certificate"/>
+    /// names, in its order, at most <see cref="MaxIssuerAddressesRead"/>; none when the extension cannot be read.</summary>
+    private static List<Uri> IssuerAddresses(X509Certificate2 certificate)
+    {
+        var result = new List<Uri>();
+        try
+        {
+            foreach (var extension in certificate.Extensions)
+            {
+                if (extension.Oid?.Value != "1.3.6.1.5.5.7.1.1") continue; // id-pe-authorityInfoAccess
+                var read = 0;
+                foreach (var url in new X509AuthorityInformationAccessExtension(extension.RawData, extension.Critical).EnumerateCAIssuersUris())
+                {
+                    if (++read > MaxIssuerAddressesRead) break;
+                    if (IssuerFetcher.WebAddress(url) is { } uri) result.Add(uri);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is CryptographicException or AsnContentException or ArgumentException or UriFormatException) { return []; }
+        return result;
     }
 
     /// <summary>A string PDFsharp read as bytes (one character per byte) holding exactly <paramref name="bytes"/>.</summary>

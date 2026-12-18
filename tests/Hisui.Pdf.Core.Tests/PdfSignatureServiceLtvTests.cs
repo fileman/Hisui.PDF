@@ -232,7 +232,7 @@ public class PdfSignatureServiceLtvTests
     }
 
     /// <summary>A time-stamp token (SHA-256 message imprint <paramref name="hash"/>) signed by <paramref name="tsa"/>.</summary>
-    private static byte[] TimeStampToken(byte[] hash, X509Certificate2 tsa, byte[]? nonce = null, X509IncludeOption include = X509IncludeOption.EndCertOnly,
+    internal static byte[] TimeStampToken(byte[] hash, X509Certificate2 tsa, byte[]? nonce = null, X509IncludeOption include = X509IncludeOption.EndCertOnly,
         int extraValues = 0)
     {
         var w = new AsnWriter(AsnEncodingRules.DER);
@@ -472,7 +472,7 @@ public class PdfSignatureServiceLtvTests
     /// <summary>Appends a signature field whose dictionary is signed with <paramref name="sign"/> over its byte ranges
     /// (0 to the end of the file but its /Contents): an approval signature (ETSI.CAdES.detached) or, with
     /// <paramref name="documentTimeStamp"/>, a document time-stamp (ETSI.RFC3161).</summary>
-    private static byte[] AppendSigned(byte[] pdf, Func<byte[], byte[]> sign, bool documentTimeStamp = false, int size = 16_384)
+    internal static byte[] AppendSigned(byte[] pdf, Func<byte[], byte[]> sign, bool documentTimeStamp = false, int size = 16_384)
     {
         using var doc = PdfReader.Open(new MemoryStream(pdf), PdfDocumentOpenMode.Import);
         var catalog = doc.Internals.Catalog;
