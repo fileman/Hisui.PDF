@@ -86,6 +86,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsPlacedLayerVisible));
         // The hint goes out when the panel brings the layer up; with a tool active the tool's own tooltip is showing.
         if (IsPlacedLayerVisible && !_placedLayerWasVisible && !IsAnnotationActive) StatusMessage = _loc["Annotate.PlacedHint"];
+        else if (!IsPlacedLayerVisible && StatusMessage == _loc["Annotate.PlacedHint"]) StatusMessage = _loc["Status.Ready"]; // the layer is gone
         _placedLayerWasVisible = IsPlacedLayerVisible;
     }
 
@@ -298,6 +299,8 @@ public partial class MainViewModel
         _ => _loc["Annotate.CanvasTooltip"],
     };
 
+    private string? _toolHint;
+
     partial void OnActiveToolChanged(AnnotationTool value)
     {
         ClearSketch(); // a polygon or ink in progress is dropped, like a pending box
@@ -307,7 +310,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(IsAnnotationActive));
         OnPropertyChanged(nameof(CanAnnotate));
         OnPropertyChanged(nameof(CanvasTooltip));
-        if (value != AnnotationTool.None) StatusMessage = CanvasTooltip;
+        if (value != AnnotationTool.None) StatusMessage = _toolHint = CanvasTooltip;
+        else if (StatusMessage == _toolHint) StatusMessage = _loc["Status.Ready"]; // the hint of a tool no longer active
         RaiseFormLayoutModeChanged();
         OnViewModeChanged(); // a tool takes over from the continuous and two-page views
     }

@@ -524,6 +524,7 @@ public partial class MainWindow : Window
         var item = new TabItem { Tag = view, Content = new Border(), Header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { label, close } } };
         close.Click += (_, _) => _ = CloseTabAsync(item);
         var loc = Localization.Localizer.Instance;
+        Avalonia.Automation.AutomationProperties.SetName(close, loc["Tab.Close"]);
         var closeThis = new MenuItem { Header = loc["Tab.Close"], InputGesture = new KeyGesture(Key.W, KeyModifiers.Control) };
         var closeOthers = new MenuItem { Header = loc["Tab.CloseOthers"] };
         var closeAll = new MenuItem { Header = loc["Tab.CloseAll"], InputGesture = new KeyGesture(Key.W, KeyModifiers.Control | KeyModifiers.Shift) };
@@ -572,6 +573,7 @@ public partial class MainWindow : Window
             close.Content = vm.HasUnsavedChanges ? "●" : "✕"; // unsaved marker, like an editor tab
             // An empty tab reads "New tab", not a second copy of the app name in front of the documents.
             label.Text = vm.Title.Contains(" — ") ? vm.Title[(vm.Title.IndexOf(" — ", StringComparison.Ordinal) + 3)..] : Localization.Localizer.Instance["Tab.New"];
+            Avalonia.Automation.AutomationProperties.SetName(item, label.Text); // else a screen reader reads the header panel's type
             ToolTip.SetTip(item, vm.CurrentPath is { } p ? $"{Path.GetFileName(p)}\n{p}" : label.Text);
             if (ReferenceEquals(Tabs.SelectedItem, item)) UpdateWindowTitle();
         }
