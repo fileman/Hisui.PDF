@@ -87,10 +87,11 @@ public partial class App : Application
             // A file to open is any argument but a "--convert docx|txt|png" pair or "--combine", as MainWindow.OpenArgs reads them
             // (a missing or failing one ends the marks: StartupMarks.PageAbandoned).
             var startArgs = desktop.Args ?? [];
+            var startsWithFile = false;
             for (var i = 0; i < startArgs.Length; i++)
             {
                 if (startArgs[i] == "--convert" && i + 1 < startArgs.Length && startArgs[i + 1] is "docx" or "txt" or "png") i++;
-                else if (startArgs[i] != "--combine") StartupMarks.ExpectPage = true;
+                else if (startArgs[i] != "--combine") StartupMarks.ExpectPage = startsWithFile = true;
             }
             StartupMarks.Log = line => startupLog.LogInformation("{Marks}", line);
             window.Opened += (_, _) =>
@@ -124,6 +125,8 @@ public partial class App : Application
 
             // "Open with" / command-line: open every file passed (the first reuses the empty startup tab).
             window.OpenArgs(desktop.Args ?? []);
+            // No file to open: the tabs of the last session come back (Preferences; files that still exist).
+            if (!startsWithFile) window.RestoreSession();
 
             // Arguments forwarded by later launches (single instance) open as extra tabs here.
             SingleInstance.Received = args => Avalonia.Threading.Dispatcher.UIThread.Post(() =>

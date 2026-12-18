@@ -413,6 +413,20 @@ public partial class DocumentView : UserControl
         };
         preferences.Items.Add(confirmClose);
 
+        // Reopen the last session's tabs at the next start with no file; off also forgets the stored tab list.
+        var restoreSession = new MenuItem
+        {
+            Header = loc["Menu.RestoreSession"],
+            Icon = _settings.Settings.RestoreSession ? new TextBlock { Text = "✓" } : null,
+        };
+        restoreSession.Click += (_, _) =>
+        {
+            _settings.Settings.RestoreSession = !_settings.Settings.RestoreSession;
+            if (TopLevel.GetTopLevel(this) is MainWindow window) window.SaveSession(); // stores or empties the list, and saves
+            else _settings.Save();
+        };
+        preferences.Items.Add(restoreSession);
+
         // Crash-recovery copies: how often, or off; the note says which documents are never copied.
         var autoSave = new MenuItem { Header = loc["Menu.AutoSave"] };
         foreach (var minutes in new[] { 0, 1, 2, 5, 10 })

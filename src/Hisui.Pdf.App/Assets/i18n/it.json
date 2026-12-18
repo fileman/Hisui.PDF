@@ -433,6 +433,7 @@
   "Recent.Pin.Tooltip": "Fissa in alto / Rimuovi dai fissati",
   "Recent.Remove.Tooltip": "Rimuovi dall'elenco",
   "Menu.ConfirmCloseLastTab": "Chiedi prima di chiudere l'ultima scheda",
+  "Menu.RestoreSession": "Riapri le schede dell'ultima sessione all'avvio",
   "Menu.Recent": "Recenti",
   "Menu.About": "Informazioni...",
   "Menu.Exit": "Esci",

@@ -433,6 +433,7 @@
   "Recent.Pin.Tooltip": "Pin to top / Unpin",
   "Recent.Remove.Tooltip": "Remove from list",
   "Menu.ConfirmCloseLastTab": "Ask before closing the last tab",
+  "Menu.RestoreSession": "Reopen the last session's tabs at startup",
   "Menu.Recent": "Recent",
   "Menu.About": "About...",
   "Menu.Exit": "Exit",
