@@ -27,7 +27,7 @@ public sealed class TextSelectionLayer : Canvas
         set => SetValue(PageProperty, value);
     }
 
-    private static readonly IBrush SelectionFill = new SolidColorBrush(Color.FromArgb(0x55, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush SelectionFill = new SolidColorBrush(Color.FromArgb(0x55, 0x0F, 0x6E, 0x56));
     private MainViewModel? _vm;
     private PageItemViewModel? _subscribed;
     private int _anchor = -1, _caret = -1;
