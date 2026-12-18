@@ -1736,8 +1736,9 @@
                             AutomationProperties.Name="{loc:Tr Sign.Bar.Name}">
                         <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                             <TextBlock Classes="sigbar-glyph" Text="{Binding SignatureBarGlyph}" Margin="0,0,8,0" />
+                            <!-- Wraps (#79): the warning half of a long text (an authority not trusted) must stay visible. -->
                             <TextBlock Grid.Column="1" Classes="sigbar-text" Text="{Binding SignatureBarText}"
-                                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SignatureBarText}"
+                                       TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SignatureBarText}"
                                        AutomationProperties.LiveSetting="Polite" />
                             <Button Grid.Column="2" Classes="fw-text" Margin="8,0,2,0" Content="{loc:Tr Sign.Bar.Details}"
                                     Command="{Binding ShowSignatureDetailsCommand}"

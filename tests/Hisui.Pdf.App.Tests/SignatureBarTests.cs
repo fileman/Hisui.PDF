@@ -1,3 +1,4 @@
+using Avalonia.VisualTree;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Avalonia.Platform;
@@ -234,6 +235,44 @@ public class SignatureBarTests(UiSession ui)
         finally
         {
             vm.Close();
+        }
+    });
+
+    /// <summary>
+    /// #79: at the default window size the bar was one trimmed line, and a long time-stamp text lost its warning half
+    /// (the authority not trusted). The text wraps now: shown whole, with the real English texts.
+    /// </summary>
+    [Fact]
+    public Task SignatureBar_LongTextIsShownWhole_AtTheDefaultWindowSize() => ui.RunAsync(async () =>
+    {
+        var signatures = new FakeSignatures([Stamp("Agenzia per l'Italia Digitale - Qualified Time-Stamping Authority 2", 1000, 1,
+            covers: false, trusted: false)]);
+        using var services = TestHost.Build(s => s.AddSingleton<IPdfSignatureService>(signatures));
+        using var temp = new TempFolder();
+        var previous = Localizer.Instance.Language;
+        Localizer.Instance.SetLanguage("en");
+        var window = new Views.MainWindow(services) { Width = 1196, Height = 768 };
+        window.Show();
+        try
+        {
+            var view = window.CurrentView!;
+            var vm = (MainViewModel)view.DataContext!;
+            await vm.OpenPathAsync(temp.Write("signed.pdf", TestPdf.Create(1)));
+            await Ui.WaitUntilAsync(() => vm.ShowSignatureBar, window);
+            Ui.Settle(window);
+
+            var text = view.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().Single(t => t.Classes.Contains("sigbar-text"));
+            Assert.Contains("not trusted", text.Text, StringComparison.Ordinal);
+            Assert.True(text.Bounds.Width > 0);
+            var lines = text.TextLayout.TextLines;
+            Assert.True(lines.Count > 1, "expected the long text to wrap at this width");
+            Assert.DoesNotContain(lines, l => l.HasCollapsed);
+        }
+        finally
+        {
+            window.Close();
+            Ui.Settle(window);
+            Localizer.Instance.SetLanguage(previous);
         }
     });
 
