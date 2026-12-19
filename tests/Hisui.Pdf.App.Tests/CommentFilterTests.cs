@@ -218,6 +218,43 @@ public class CommentFilterPanelTests(UiSession ui)
         finally { vm.Close(); }
     });
 
+    /// <summary>Two edits in a row start two reads of the comments; the first one's (one comment) may end after the
+    /// second's (two). The list keeps the newer read: here the older one is held back until the newer is shown.</summary>
+    [Fact]
+    public Task AnOlderReadThatEndsLater_DoesNotReplaceTheNewerList() => ui.RunAsync(async () =>
+    {
+        using var temp = new TempFolder();
+        using var real = TestHost.Build();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var olderReadEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = System.Reflection.DispatchProxy.Create<IPdfCommentService, HoldingComments>();
+        ((HoldingComments)(object)slow).Set(real.GetRequiredService<IPdfCommentService>(), async read =>
+        {
+            var comments = await read;
+            if (comments.Count != 1) return comments;
+            await held.Task; // the read of the document with its first comment only
+            olderReadEnded.TrySetResult();
+            return comments;
+        });
+        using var services = TestHost.Build(s => s.AddSingleton(slow));
+        var vm = services.GetRequiredService<MainViewModel>();
+        await vm.OpenPathAsync(temp.Write("doc.pdf", TestPdf.Create(3)));
+        try
+        {
+            await vm.AddCommentAsync(vm.Pages[0], PdfRect.FromLTWH(0.2, 0.2, 0, 0), "first");
+            await vm.AddCommentAsync(vm.Pages[2], PdfRect.FromLTWH(0.2, 0.2, 0, 0), "second");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (vm.CommentList.Count < 2 && watch.ElapsedMilliseconds < 10_000) await Task.Delay(20);
+            Assert.Equal(2, vm.CommentList.Count);
+
+            held.SetResult();
+            await olderReadEnded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            for (var i = 0; i < 10; i++) await Task.Delay(20); // its continuation on the UI thread has run
+            Assert.Equal(["first", "second"], vm.CommentList.Select(c => c.Comment.Text));
+        }
+        finally { held.TrySetResult(); vm.Close(); }
+    });
+
     [Fact]
     public Task ACommentHiddenByAFilter_IsShownWhenItsIconIsClicked() => ui.RunAsync(async () =>
     {
@@ -390,4 +427,23 @@ public class CommentFilterPanelTests(UiSession ui)
             Ui.Settle(window);
         }
     });
+}
+
+
+/// <summary>The real comment service, with its reads passed through a function that may delay them.</summary>
+public class HoldingComments : System.Reflection.DispatchProxy
+{
+    private IPdfCommentService _inner = null!;
+    private Func<Task<IReadOnlyList<PdfComment>>, Task<IReadOnlyList<PdfComment>>> _onRead = null!;
+
+    public void Set(IPdfCommentService inner, Func<Task<IReadOnlyList<PdfComment>>, Task<IReadOnlyList<PdfComment>>> onRead) =>
+        (_inner, _onRead) = (inner, onRead);
+
+    protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+    {
+        var result = method!.Invoke(_inner, args);
+        return method.Name == nameof(IPdfCommentService.ReadCommentsAsync)
+            ? _onRead((Task<IReadOnlyList<PdfComment>>)result!)
+            : result;
+    }
 }

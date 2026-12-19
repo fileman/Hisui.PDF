@@ -28,6 +28,9 @@ Release; copy the notes of the version being released from here into it.
 
 ### Fixes
 
+- **Comments panel: the list could go back to an older state.** After two comment edits in quick succession, the
+  slower read of the first could end after the read of the second and put the earlier comments back in the panel
+  (the document itself was right). The list now always keeps the latest read.
 - A pending crop on a page that redaction turns into an image (an offset or rotated page) now still shows the same part
   of the page. Before this fix, the crop window moved on such pages.
 - Redaction keeps the form fields on the other pages fillable (`/AcroForm` is kept).
