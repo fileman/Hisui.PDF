@@ -78,6 +78,8 @@
   "Cmd.PageLabels": "Etichette di pagina…",
   "Cmd.PageLabels.Tooltip": "Numera le pagine come i, ii, iii, A-1… (etichette di pagina)",
   "Thumbs.Name": "Pagine",
+  "Thumbs.Smaller": "Miniature più piccole (Ctrl+Rotella)",
+  "Thumbs.Larger": "Miniature più grandi (Ctrl+Rotella)",
   "PageTools.Insert.Title": "Inserisci pagine da file",
   "PageTools.Move.Title": "Sposta pagine",
   "PageTools.File": "{0} ({1} pagine)",
