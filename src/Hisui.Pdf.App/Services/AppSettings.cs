@@ -71,6 +71,10 @@ public sealed class AppSettings
     /// <summary>Minutes between crash-recovery copies of documents with unsaved changes; 0 = off.</summary>
     public int AutoSaveMinutes { get; set; } = 2;
 
+    /// <summary>An AI assistant connected through the app's MCP server may see which documents are open, read their
+    /// text, open files and move to pages in this window. It never saves or changes a document.</summary>
+    public bool AllowAssistantControl { get; set; } = true;
+
     /// <summary>OCR languages joined with '+', e.g. "ita+eng" (Tesseract syntax).</summary>
     public string? OcrLanguages { get; set; } = "ita+eng";
 

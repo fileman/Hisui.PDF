@@ -12,6 +12,13 @@ Release; copy the notes of the version being released from here into it.
   previews them, and makes a new PDF or appends them to the open document, optionally with text recognition (OCR).
   It uses Windows Image Acquisition (WIA), so the scanner needs a WIA driver. On Linux and macOS the command is
   disabled and says so.
+- **AI assistants can use Hisui PDF (MCP server).** Started with `--mcp`, the app is a Model Context Protocol server
+  for assistants such as Claude Desktop or Claude Code: they can read, search, compare and render PDF files, and make
+  new ones (merge, split, extract and rotate pages, fill forms, add comments, compress, OCR, convert to Word, HTML,
+  text or images). A tool never changes the file it reads and never overwrites an existing file. Password-protected
+  files, signing, encryption and redaction stay in the app's window. With the app open, an assistant can also see
+  which documents are open, show a file or a page, run a search and read the open document; it cannot edit, save,
+  close or print. *Preferences › AI assistants (MCP)* turns that off and copies the connection settings.
 
 ### Behaviour changes
 

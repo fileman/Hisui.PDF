@@ -90,6 +90,10 @@ the release page. Pre-releases are never offered.
   folder, last opened, size) and pinning.
 - **Localization** — English and Italian UI, switchable at runtime; light, dark
   or system theme (light theme meets WCAG AA contrast).
+- **AI assistants (MCP)** — the app is also a [Model Context Protocol](https://modelcontextprotocol.io/)
+  server: an assistant such as Claude can read, search, convert and edit PDF
+  files with the same engine, and show documents in the open window. See
+  [AI assistants](#ai-assistants-mcp).
 - **Help & diagnostics** — the *? Help* button reports a problem or requests a
   feature on GitHub, checks for updates and opens *View log…* (warnings, errors
   and stack traces from `%APPDATA%\Hisui.PDF\hisui.log`).
@@ -105,6 +109,7 @@ the release page. Pre-releases are never offered.
 - **[Tesseract](https://github.com/charlesw/tesseract)** — OCR for scanned PDFs
 - **[SkiaSharp](https://github.com/mono/SkiaSharp)** — raster compositing
 - **CommunityToolkit.Mvvm** + **Microsoft.Extensions.Hosting** — MVVM & DI
+- **[MCP C# SDK](https://github.com/modelcontextprotocol/csharp-sdk)** — server for AI assistants
 
 ## Project structure
 
@@ -112,6 +117,7 @@ the release page. Pre-releases are never offered.
 |---|---|---|
 | `src/Hisui.Pdf.Core` | `net10.0` | PDF engine, no UI dependencies |
 | `src/Hisui.Pdf.App` | `net10.0` | Avalonia desktop app (MVVM) |
+| `src/Hisui.Pdf.Mcp` | `net10.0` | MCP server tools (the app's `--mcp` mode) |
 | `src/Hisui.Pdf.Installer.Win` | WiX 4 | Windows MSI installer |
 | `tests/Hisui.Pdf.Core.Tests` | `net10.0` | xUnit v3 tests |
 
@@ -152,6 +158,38 @@ the executable, and the native engine binaries are bundled on Windows via the
 
 If a language or native library is missing the app reports a clear message
 instead of failing — the rest of the editor keeps working.
+
+## AI assistants (MCP)
+
+Started with `--mcp`, the executable opens no window: it is an MCP server on
+standard input/output. Add it to the assistant's MCP settings (the app copies
+these lines, with its own path, from *Preferences › AI assistants (MCP) › Copy
+the connection settings*):
+
+```json
+{
+  "mcpServers": {
+    "hisui-pdf": {
+      "command": "C:\\Program Files\\Hisui PDF\\Hisui.Pdf.App.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+For Claude Code: `claude mcp add hisui-pdf -- "<path to Hisui.Pdf.App>" --mcp`.
+
+| Tools | What they do |
+|---|---|
+| `pdf_get_info`, `pdf_read_text`, `pdf_search`, `pdf_read_outline`, `pdf_read_comments`, `pdf_read_form_fields`, `pdf_render_page`, `pdf_compare` | Read a file. Nothing changes on disk. |
+| `pdf_merge`, `pdf_extract_pages`, `pdf_split`, `pdf_rotate_pages`, `pdf_fill_form`, `pdf_set_metadata`, `pdf_add_comment`, `pdf_compress`, `pdf_ocr`, `pdf_convert`, `pdf_export_page_images` | Make a new file. The input is never changed and an existing file is never overwritten. |
+| `app_get_state`, `app_open_document`, `app_go_to_page`, `app_find`, `app_read_document_text` | Act on the open window: list the open documents, show a file or a page, search, read the open document (unsaved changes included). They never edit, save, close or print. |
+
+Limits, by design: files that need a password are refused (the server never
+handles passwords), files protected with permissions are read but not changed,
+and signing, encryption and redaction are done in the app's window only. The
+window tools reach the running app over a named pipe open to the current user
+only, and *Preferences › AI assistants (MCP)* turns them off.
 
 ## License
 

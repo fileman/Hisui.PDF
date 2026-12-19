@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Hisui.Pdf.Core/Hisui.Pdf.Core.csproj" />
     <Project Path="src/Hisui.Pdf.App/Hisui.Pdf.App.csproj" />
+    <Project Path="src/Hisui.Pdf.Mcp/Hisui.Pdf.Mcp.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Hisui.Pdf.App.Tests/Hisui.Pdf.App.Tests.csproj" />

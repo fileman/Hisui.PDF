@@ -42,6 +42,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Hisui.Pdf.Core\Hisui.Pdf.Core.csproj" />
+    <!-- The MCP server the app becomes when started with "mcp" as its mode argument (see McpMode). -->
+    <ProjectReference Include="..\Hisui.Pdf.Mcp\Hisui.Pdf.Mcp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

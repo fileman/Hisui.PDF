@@ -18,6 +18,13 @@ internal sealed class Program
     {
         Startup.Restart(); // the static is initialized lazily; start timing at entry
         MainUtc = DateTime.UtcNow;
+        // "--mcp": this process is the MCP server of an AI assistant (standard input/output), not a window. Checked
+        // before the single-instance hand-over, which would pass the argument to the running app and exit.
+        if (args is ["--mcp", ..])
+        {
+            McpMode.Run();
+            return;
+        }
         if (!SingleInstance.TryBecomePrimary(args)) return;
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }

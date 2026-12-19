@@ -143,6 +143,11 @@ public partial class App : Application
                 target.OpenArgs(args);
             });
 
+            // Requests of the app's MCP server (an AI assistant): answered on the UI thread, see MainWindow.Assistant.cs.
+            var assistantLog = _host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Assistant");
+            SingleInstance.Request = json => Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                () => MainWindow.HandleAssistantRequestAsync(json, settings, assistantLog));
+
             StartupMarks.Mark("show"); // the lifetime shows MainWindow right after this method returns
             desktop.Exit += async (_, _) =>
             {

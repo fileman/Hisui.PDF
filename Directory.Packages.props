@@ -28,6 +28,11 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.16,11.0.0)" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="[10.0.16,11.0.0)" />
   </ItemGroup>
+  <!-- MCP server (the app's "mcp" mode): the official C# SDK, Apache-2.0. 2.4.x is the last line built on the
+       10.x Microsoft.Extensions packages (2.5 moves to 11.x, outside the ranges above). -->
+  <ItemGroup Label="MCP">
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+  </ItemGroup>
   <!-- Avalonia UI — cross-platform desktop (Windows / Linux / macOS). -->
   <ItemGroup Label="Avalonia">
     <PackageVersion Include="Avalonia" Version="12.2.2" />
