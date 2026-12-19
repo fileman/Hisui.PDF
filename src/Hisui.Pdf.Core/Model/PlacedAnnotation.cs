@@ -27,6 +27,8 @@ public sealed record PlacedAnnotation
     public PdfStrokes? Strokes { get; init; }
     public string? StampName { get; init; }
     public string? Subtitle { get; init; }
+    /// <summary>Measuring tools: the scale it was measured at; <see cref="Text"/> holds the measured value.</summary>
+    public MeasureScale? Measure { get; init; }
 
     /// <summary>The input that redraws this annotation as it is (move it with <see cref="AnnotationInputModel.MovedTo"/>).</summary>
     public AnnotationInputModel ToInputModel() => new()
@@ -47,5 +49,6 @@ public sealed record PlacedAnnotation
         Strokes = Strokes,
         StampName = StampName,
         Subtitle = Subtitle,
+        Measure = Measure,
     };
 }

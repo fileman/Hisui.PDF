@@ -27,6 +27,8 @@ public sealed record AnnotationInputModel
     public string? StampName { get; init; }
     /// <summary>Stamp: an optional smaller second line (user name and/or date), fixed when the stamp is made.</summary>
     public string? Subtitle { get; init; }
+    /// <summary>Measuring tools: the scale the shape is measured at (the value itself is worked out from the geometry).</summary>
+    public MeasureScale? Measure { get; init; }
 
     /// <summary>This model placed in <paramref name="rect"/>, its <see cref="Strokes"/> moved and scaled along with it.</summary>
     public AnnotationInputModel MovedTo(PdfRect rect) =>

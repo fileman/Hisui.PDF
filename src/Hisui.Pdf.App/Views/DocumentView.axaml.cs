@@ -64,6 +64,7 @@ public partial class DocumentView : UserControl
             return await dialog.ShowAsync(Owner) ? box.Text ?? "" : null;
         };
         viewModel.PromptLinkAsync = () => NavigationDialogs.PromptLinkAsync(Owner);
+        viewModel.PromptMeasureScaleAsync = (current, calibrated) => MeasureDialogs.PromptScaleAsync(Owner, current, calibrated);
         viewModel.PromptHeaderFooterAsync = () => NavigationDialogs.PromptHeaderFooterAsync(Owner);
         viewModel.ShowReportAsync = (title, text) => NavigationDialogs.ShowReportAsync(Owner, title, text);
         viewModel.ShowReportWithActionAsync = (title, text, notice, action) => NavigationDialogs.ShowReportWithActionAsync(Owner, title, text, notice, action);

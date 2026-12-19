@@ -1210,6 +1210,37 @@
                                         <TextBlock Text="{loc:Tr Tool.Stamp}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <!-- Measuring tools (distance, perimeter, area) and the scale they read at -->
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.MeasureDistance.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=MeasureDistance, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.MeasureDistance}" />
+                                        <TextBlock Text="{loc:Tr Tool.MeasureDistance}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.MeasurePerimeter.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=MeasurePerimeter, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.MeasurePerimeter}" />
+                                        <TextBlock Text="{loc:Tr Tool.MeasurePerimeter}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.MeasureArea.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=MeasureArea, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.MeasureArea}" />
+                                        <TextBlock Text="{loc:Tr Tool.MeasureArea}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <Button Classes="ribbon-small" Command="{Binding SetMeasureScaleCommand}" ToolTip.Tip="{loc:Tr Measure.Scale.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Measure.Scale}" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{Binding MeasureScaleText}" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Classes="ribbon-small" Command="{Binding CalibrateMeasureCommand}" ToolTip.Tip="{loc:Tr Measure.Calibrate.Tooltip}">
+                                    <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Measure.Calibrate}" />
+                                </Button>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.TextEdit.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=TextEdit, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">

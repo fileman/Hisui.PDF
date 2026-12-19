@@ -291,6 +291,9 @@ public partial class MainViewModel
         AnnotationTool.CaptureArea => _loc["Annotate.CaptureTooltip"],
         AnnotationTool.FreeText => _loc["Annotate.FreeTextTooltip"],
         AnnotationTool.Underline or AnnotationTool.StrikeOut or AnnotationTool.Squiggly => _loc["Annotate.Markup.TextTooltip"],
+        AnnotationTool.MeasureDistance when IsCalibratingMeasure => _loc["Measure.CalibrateTooltip"],
+        AnnotationTool.MeasureDistance => _loc["Measure.DistanceTooltip"],
+        AnnotationTool.MeasurePerimeter or AnnotationTool.MeasureArea => _loc["Measure.PolygonTooltip"],
         AnnotationTool.Line or AnnotationTool.Arrow => _loc["Annotate.Markup.LineTooltip"],
         AnnotationTool.Polygon or AnnotationTool.Polyline => _loc["Annotate.Markup.PolygonTooltip"],
         AnnotationTool.Ink => _loc["Annotate.Markup.InkTooltip"],
@@ -301,6 +304,7 @@ public partial class MainViewModel
     partial void OnActiveToolChanged(AnnotationTool value)
     {
         ClearSketch(); // a polygon or ink in progress is dropped, like a pending box
+        IsCalibratingMeasure = false;
         Pending = null;
         OnPropertyChanged(nameof(IsMarkupToolActive));
         OnPropertyChanged(nameof(ShowDragRect));

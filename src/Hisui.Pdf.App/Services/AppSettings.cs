@@ -14,6 +14,10 @@ public sealed class AppSettings
     public int MaxRecentFiles { get; set; } = 30;
     public int PreviewDpi { get; set; } = 150;
 
+    /// <summary>Measuring tools: the scale last set, as "page length, page unit, real length, real unit" in invariant
+    /// culture (e.g. "1,Centimeter,2,Meter"). Null = real size.</summary>
+    public string? MeasureScale { get; set; }
+
     /// <summary>UI language code (e.g. "it", "en"). Null = use the base language.</summary>
     public string? Language { get; set; }
 
