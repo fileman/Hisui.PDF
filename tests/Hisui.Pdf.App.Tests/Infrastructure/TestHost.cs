@@ -40,10 +40,14 @@ public static class TestHost
     }
 }
 
-/// <summary>Settings as the app's defaults, in memory only.</summary>
+/// <summary>Settings as the app's defaults, in memory only, but for the zoom: pages open at 100% instead of fitted to
+/// the width. A fit follows the viewport, so its zoom moves whenever a late render or a scroll bar changes the layout
+/// (deferred while a field is edited, applied when it is left): the page is resized and its field editors rebuilt at a
+/// moment that depends on the machine's speed, and a test holding an editor then finds it gone. A test about fitting
+/// sets the mode itself.</summary>
 public sealed class InMemorySettings : ISettingsService
 {
-    public AppSettings Settings { get; } = new();
+    public AppSettings Settings { get; } = new() { FitMode = "None" };
     public void AddRecentFile(string path) => Settings.RecentFiles.Insert(0, path);
     public void RemoveRecentFile(string path) => Settings.RecentFiles.Remove(path);
     public void SetPinned(string path, bool pinned) { }
