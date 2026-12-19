@@ -34,6 +34,16 @@ public partial class MainViewModel
     [RelayCommand(CanExecute = nameof(HasDocument))]
     private void OpenFind() => IsFindVisible = true;
 
+    /// <summary>Opens the find widget on <paramref name="text"/> (the selected text) and runs the search.</summary>
+    public async Task FindTextAsync(string text)
+    {
+        var query = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (query.Length == 0 || !HasDocument) return;
+        SearchQuery = query;
+        IsFindVisible = true;
+        if (SearchCommand.CanExecute(null)) await SearchCommand.ExecuteAsync(null);
+    }
+
     /// <summary>Hides the widget and its highlights; the query stays for the next Ctrl+F.</summary>
     [RelayCommand]
     private void CloseFind()
