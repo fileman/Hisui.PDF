@@ -22,9 +22,9 @@ public class CommentIconClickTests(UiSession ui)
         using var temp = new TempFolder();
         var window = new MainWindow(services) { Width = 1196, Height = 768 };
         window.Show();
+        var vm = (MainViewModel)window.CurrentView!.DataContext!;
         try
         {
-            var vm = (MainViewModel)window.CurrentView!.DataContext!;
             await vm.OpenPathAsync(temp.Write("doc.pdf", TestPdf.Create(1)));
             Ui.Settle(window);
             Assert.False(vm.IsCommentsPanel);
@@ -58,6 +58,10 @@ public class CommentIconClickTests(UiSession ui)
         }
         finally
         {
+            // The comment is an unsaved change: closing would ask what to do with it and leave the window open (and
+            // in MainWindow's static list for the tests after this one). Undo it first.
+            if (vm.UndoCommand.CanExecute(null)) vm.UndoCommand.Execute(null);
+            await Ui.WaitUntilAsync(() => !vm.HasUnsavedChanges, window);
             window.Close();
             Ui.Settle(window);
         }

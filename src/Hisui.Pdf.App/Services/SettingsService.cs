@@ -30,6 +30,7 @@ internal sealed class SettingsService(ILogger<SettingsService> log) : ISettingsS
         Settings.RecentFiles.Remove(path);
         Settings.PinnedFiles.Remove(path);
         Settings.RecentOpened.Remove(path);
+        Settings.RecentPositions.Remove(path);
         Save();
     }
 
@@ -56,6 +57,8 @@ internal sealed class SettingsService(ILogger<SettingsService> log) : ISettingsS
             Settings.RecentFiles.RemoveAt(Settings.RecentFiles.Count - 1);
         foreach (var gone in Settings.RecentOpened.Keys.Where(p => !Settings.RecentFiles.Contains(p) && !Settings.PinnedFiles.Contains(p)).ToList())
             Settings.RecentOpened.Remove(gone);
+        foreach (var gone in Settings.RecentPositions.Keys.Where(p => !Settings.RecentFiles.Contains(p) && !Settings.PinnedFiles.Contains(p)).ToList())
+            Settings.RecentPositions.Remove(gone);
     }
 
     /// <summary>
