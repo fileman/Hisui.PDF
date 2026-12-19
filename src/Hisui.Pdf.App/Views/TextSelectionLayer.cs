@@ -42,7 +42,7 @@ public sealed class TextSelectionLayer : Canvas
         ContextMenu.Opening += (_, _) => BuildMenu();
     }
 
-    /// <summary>Right-click menu: copy / select all text, capture an area, rotate. Built on open so it reflects the selection.</summary>
+    /// <summary>Right-click menu: copy / select all text, mark or look up the selection, capture an area, rotate. Built on open so it reflects the selection.</summary>
     private void BuildMenu()
     {
         if (ContextMenu is not { } menu) return;
@@ -71,6 +71,19 @@ public sealed class TextSelectionLayer : Canvas
         };
         comment.Click += async (_, _) => await AddCommentAsync();
         menu.Items.Add(comment);
+
+        // Mark the selection in one step, in the tool's current look, and look it up in the document.
+        var hasSelection = SelectedText().Length > 0 && _vm is not null && Page is not null;
+        menu.Items.Add(new Separator());
+        foreach (var (key, tool) in new[] { ("Text.Highlight", AnnotationTool.Highlight), ("Text.Underline", AnnotationTool.Underline), ("Text.StrikeOut", AnnotationTool.StrikeOut) })
+        {
+            var mark = new MenuItem { Header = loc[key], IsEnabled = hasSelection };
+            mark.Click += async (_, _) => await MarkAsync(tool);
+            menu.Items.Add(mark);
+        }
+        var find = new MenuItem { Header = loc["Text.Find"], IsEnabled = hasSelection };
+        find.Click += async (_, _) => { if (_vm is { } v) await v.FindTextAsync(SelectedText()); };
+        menu.Items.Add(find);
         menu.Items.Add(new Separator());
 
         var capture = new MenuItem
@@ -225,6 +238,12 @@ public sealed class TextSelectionLayer : Canvas
     {
         var text = SelectedText();
         if (text.Length > 0 && TopLevel.GetTopLevel(this)?.Clipboard is { } cb) await cb.SetTextAsync(text);
+    }
+
+    private async Task MarkAsync(AnnotationTool tool)
+    {
+        if (_vm is not { } vm || Page is not { } page || Range() is not { } range) return;
+        if (await vm.MarkSelectedTextAsync(page, tool, Words, range.From, range.To)) ClearSelection();
     }
 
     private async Task AddCommentAsync()

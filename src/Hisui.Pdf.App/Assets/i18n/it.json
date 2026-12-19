@@ -1527,5 +1527,9 @@
   "Key.Home": "Home",
   "Key.End": "Fine",
   "Key.Back": "Backspace",
-  "Key.Insert": "Ins"
+  "Key.Insert": "Ins",
+  "Text.Highlight": "Evidenzia",
+  "Text.Underline": "Sottolinea",
+  "Text.StrikeOut": "Barra",
+  "Text.Find": "Cerca nel documento"
 }

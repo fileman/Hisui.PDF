@@ -313,6 +313,31 @@ public partial class MainViewModel
         ? 0
         : Math.Max((points.Max(p => p.X) - points.Min(p => p.X)) * _sketchCanvas.Width, (points.Max(p => p.Y) - points.Min(p => p.Y)) * _sketchCanvas.Height);
 
+    /// <summary>
+    /// Marks words <paramref name="from"/>..<paramref name="to"/> of <paramref name="page"/> (a text selection, in
+    /// reading order) with <paramref name="tool"/> — highlight, underline or strike-out — in that tool's current
+    /// look, with no dialog. Underline and strike-out are one annotation over every line; a highlight is one box per
+    /// line. True when something was marked.
+    /// </summary>
+    public async Task<bool> MarkSelectedTextAsync(PageItemViewModel page, AnnotationTool tool, IReadOnlyList<TextWord> words, int from, int to)
+    {
+        if (tool is not (AnnotationTool.Highlight or AnnotationTool.Underline or AnnotationTool.StrikeOut)) return false;
+        if (_session is null || from < 0 || to >= words.Count || from > to) return false;
+        static PdfPoint Centre(PdfRect b) => new((b.Left + b.Right) / 2, (b.Top + b.Bottom) / 2);
+        if (PdfStrokes.ForWords(words, Centre(words[from].BoundingBox), Centre(words[to].BoundingBox)) is not { Strokes.Count: > 0 } quads) return false;
+
+        if (!ReferenceEquals(SelectedPage, page)) SelectedPage = page; // the annotation goes on the selected page
+        var style = ToolStyles.For(tool);
+        if (tool != AnnotationTool.Highlight)
+        {
+            await ApplyAnnotationAsync(style with { Rect = quads.Bounds, Strokes = quads });
+            return true;
+        }
+        foreach (var line in quads.Strokes)
+            await ApplyAnnotationAsync(style with { Rect = new PdfStrokes([line]).Bounds });
+        return true;
+    }
+
     /// <summary>Author (/T) of new markup, the same name the comments use.</summary>
     private static string MarkupAuthor => Environment.UserName;
 }
