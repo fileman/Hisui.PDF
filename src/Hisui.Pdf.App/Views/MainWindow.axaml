@@ -71,8 +71,10 @@
                 <DockPanel>
                     <Grid Name="PART_TabStrip" DockPanel.Dock="Top" Height="40" ColumnDefinitions="Auto,*,Auto"
                           Background="{DynamicResource RibbonWindowBrush}">
-                        <Border Width="16" Height="16" Margin="14,0,10,0" CornerRadius="4"
-                                VerticalAlignment="Center" Background="{DynamicResource RibbonAccentBrush}" />
+                        <!-- The app's own icon, as on the taskbar -->
+                        <Image Width="18" Height="18" Margin="13,0,9,0" VerticalAlignment="Center"
+                               Source="avares://Hisui.Pdf.App/Assets/HisuiPDF.ico"
+                               RenderOptions.BitmapInterpolationMode="HighQuality" />
                         <!-- Empty strip: drags the window (native move + double-click maximize). -->
                         <Border Grid.Column="1" Background="Transparent"
                                 chrome:WindowDecorationProperties.ElementRole="TitleBar" />

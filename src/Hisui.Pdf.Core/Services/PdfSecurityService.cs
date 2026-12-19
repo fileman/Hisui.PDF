@@ -382,6 +382,18 @@ internal sealed class PdfSecurityService : IPdfSecurityService
     /// ArgumentException on anything else, 18 and 19 included although no such version exists).</summary>
     private static bool IsKnownVersion(int version) => version is >= 12 and <= 17 or 20;
 
+    /// <summary><paramref name="pdf"/> (a copy PDFium has just written, changed in place) with a header PDFsharp reads.
+    /// PDFium writes the source's own header version again, whatever it is: a version there is none of ("%PDF-2.1",
+    /// "%PDF-9.9") is one PDFsharp refuses the whole file for ("not a valid PDF document"), so it becomes 2.0 (or 1.7,
+    /// below 2.0). A known version, or a header of another form, is left as it is.</summary>
+    internal static byte[] WithReadableHeader(byte[] pdf)
+    {
+        if (HeaderVersion(pdf) is not { } version || IsKnownVersion(version)) return pdf;
+        var at = pdf.AsSpan(0, Math.Min(pdf.Length, 1024)).IndexOf("%PDF-"u8);
+        (version >= 20 ? "2.0"u8 : "1.7"u8).CopyTo(pdf.AsSpan(at + 5));
+        return pdf;
+    }
+
     /// <summary>Gives <paramref name="doc"/> the version <paramref name="fileVersion"/> (the original file's header) when it
     /// is a known one above the document's own; otherwise, or if PDFsharp refuses it, the document stays as it is: a header
     /// that can't be kept never fails a decrypt.</summary>
