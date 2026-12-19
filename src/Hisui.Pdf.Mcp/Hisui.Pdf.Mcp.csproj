@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Hisui.Pdf.Mcp</RootNamespace>
+    <AssemblyName>Hisui.Pdf.Mcp</AssemblyName>
+    <Authors>Emanuele Filardo</Authors>
+    <Copyright>Copyright (c) 2026 Emanuele Filardo</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Model Context Protocol server (stdio): lets an AI assistant call the PDF engine as tools. Apache-2.0. -->
+    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hisui.Pdf.Core\Hisui.Pdf.Core.csproj" />
+  </ItemGroup>
+
+</Project>

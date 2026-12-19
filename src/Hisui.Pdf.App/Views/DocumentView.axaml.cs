@@ -471,6 +471,30 @@ public partial class DocumentView : UserControl
         };
         preferences.Items.Add(restoreSession);
 
+        // AI assistants: the app is also an MCP server (started with --mcp, see McpMode). The switch covers what an
+        // assistant may do in this window; the second item gives the lines to paste into the assistant's settings.
+        var assistant = new MenuItem { Header = loc["Menu.Assistant"] };
+        var allowAssistant = new MenuItem
+        {
+            Header = loc["Menu.AssistantAllow"],
+            Icon = _settings.Settings.AllowAssistantControl ? new TextBlock { Text = "✓" } : null,
+        };
+        allowAssistant.Click += (_, _) =>
+        {
+            _settings.Settings.AllowAssistantControl = !_settings.Settings.AllowAssistantControl;
+            _settings.Save();
+        };
+        assistant.Items.Add(allowAssistant);
+        var copyAssistantConfig = new MenuItem { Header = loc["Menu.AssistantCopyConfig"] };
+        copyAssistantConfig.Click += async (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+            await clipboard.SetTextAsync(McpMode.ClientConfiguration());
+            vm.StatusMessage = loc["Status.AssistantConfigCopied"];
+        };
+        assistant.Items.Add(copyAssistantConfig);
+        preferences.Items.Add(assistant);
+
         // Crash-recovery copies: how often, or off; the note says which documents are never copied.
         var autoSave = new MenuItem { Header = loc["Menu.AutoSave"] };
         foreach (var minutes in new[] { 0, 1, 2, 5, 10 })

@@ -33,6 +33,7 @@ public partial class MainViewModel
     private static string CommentAuthor => Environment.UserName;
     private long _commentsVersion = -1;
     private object? _commentsSession; // the session the list was read from: another document may be at the same version
+    private int _commentsRead; // counts the reads started: only the last one started may fill the list
 
     partial void OnSelectedCommentChanged(CommentItem? value)
     {
@@ -43,10 +44,11 @@ public partial class MainViewModel
     /// the page's comment icons are clickable then (they open the panel on the comment), so their places are needed.</summary>
     private async Task RefreshCommentsAsync(bool force = false)
     {
-        if (_session is null) { CommentList = []; _commentsSession = null; RebuildCommentFilters(null); return; }
+        if (_session is null) { _commentsRead++; CommentList = []; _commentsSession = null; RebuildCommentFilters(null); return; }
         if (!force && ReferenceEquals(_commentsSession, _session) && _commentsVersion == _session.Version) return;
         _commentsSession = _session;
         _commentsVersion = _session.Version;
+        var read = ++_commentsRead;
         try
         {
             var keep = SelectedComment; // read first: a list bound to the comments drops its selection when they change
@@ -66,6 +68,9 @@ public partial class MainViewModel
                     foreach (var c in onPage.Where(c => c.InReplyTo is null)) Add(c, false);
                 }
             }
+            // A read started after this one (the document changed again, or was closed) is the one to show: two
+            // edits in a row start two reads, and this older one may end last and would put the old comments back.
+            if (read != _commentsRead) return;
             CommentList = items.OrderBy(i => i.Page.PageNumber).ToList(); // stable: threads stay together
             RebuildCommentFilters(keep);
         }

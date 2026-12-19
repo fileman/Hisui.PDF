@@ -102,6 +102,14 @@ Components
               the glyphs used are embedded in the PDF. Metric-compatible with
               Arial. Unmodified font files.
 
+14. ModelContextProtocol (MCP C# SDK) 2.4.1
+   (incl. ModelContextProtocol.Core, Microsoft.Extensions.AI.Abstractions)
+   License  : Apache-2.0  (Microsoft.Extensions.AI.Abstractions: MIT)
+   Copyright: (c) Anthropic and Contributors; (c) Microsoft Corporation
+   Project  : https://github.com/modelcontextprotocol/csharp-sdk
+   Note     : The protocol layer of the app's MCP server mode ("--mcp"), which
+              lets an AI assistant use the PDF tools.
+
 
 --------------------------------------------------------------------------------
 License texts
@@ -163,7 +171,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Apache License 2.0
 
-Applies to: PdfPig, the PDFium binary packaging (bblanchon.PDFium), the
+Applies to: PdfPig, the MCP C# SDK (ModelContextProtocol), the PDFium binary
+packaging (bblanchon.PDFium), the
 Tesseract .NET wrapper together with the bundled native Tesseract OCR engine,
 and the bundled Tesseract language models (eng/ita "fast" traineddata).
 

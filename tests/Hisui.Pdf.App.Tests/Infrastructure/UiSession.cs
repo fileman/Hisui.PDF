@@ -94,6 +94,31 @@ public static class Ui
         Dispatcher.UIThread.RunJobs();
     }
 
+    /// <summary>
+    /// Closes a main window whatever its documents' state and checks that it is gone. A window with unsaved changes
+    /// asks before closing (MainWindow.OnClosing) and no one answers a prompt on the headless platform, so the window
+    /// would stay open, and in MainWindow's static window list, for every test after it. The test marks the close as
+    /// already confirmed. Fails loudly if the field is renamed.
+    /// </summary>
+    public static async Task CloseDiscardingAsync(Hisui.Pdf.App.Views.MainWindow window)
+    {
+        var confirmed = typeof(Hisui.Pdf.App.Views.MainWindow).GetField("_closeConfirmed",
+                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        ?? throw new InvalidOperationException("MainWindow._closeConfirmed not found: the window would wait for a prompt");
+        confirmed.SetValue(window, true);
+
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        window.Close();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!closed && watch.ElapsedMilliseconds < 10_000)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            await Task.Delay(10);
+        }
+        if (!closed) throw new InvalidOperationException("MainWindow did not close");
+    }
+
     /// <summary>Lets background work (PDF open, renders) finish: yields the UI thread until <paramref name="done"/>
     /// holds, then settles <paramref name="root"/>. Fails after <paramref name="timeoutMs"/>.</summary>
     public static async Task WaitUntilAsync(Func<bool> done, Layoutable root, int timeoutMs = 15_000)
