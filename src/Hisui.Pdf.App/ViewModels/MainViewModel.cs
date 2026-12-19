@@ -52,6 +52,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfAttachmentService _attachments;
     private readonly IPdfSanitizer _sanitizer;
     private readonly IPrintService _print;
+    private readonly IScannerService _scanner;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
     private readonly Microsoft.Extensions.Logging.ILogger _log;
@@ -107,6 +108,7 @@ public partial class MainViewModel : ObservableObject
         IPdfAttachmentService attachments,
         IPdfSanitizer sanitizer,
         IPrintService print,
+        IScannerService scanner,
         IWindowService windows,
         ILocalizer localizer,
         Microsoft.Extensions.Logging.ILogger<MainViewModel> log)
@@ -149,6 +151,7 @@ public partial class MainViewModel : ObservableObject
         _attachments = attachments;
         _sanitizer = sanitizer;
         _print = print;
+        _scanner = scanner;
         _windows = windows;
         _loc = localizer;
         _log = log;

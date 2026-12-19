@@ -29,6 +29,7 @@ public static class TestHost
         services.AddSingleton(Mock.Of<ISignatureService>(s => s.Signatures == Array.Empty<SavedSignature>()));
         services.AddSingleton(new Mock<IPrintService>().Object);
         services.AddSingleton(new Mock<IWindowService>().Object);
+        services.AddSingleton<IScannerService, UnsupportedScannerService>(); // no device access; scan tests register a fake
         services.AddSingleton(Mock.Of<IUpdateService>(u => u.CurrentVersion == new Version(1, 0)));
         services.AddSingleton(new Mock<IOcrLanguageStore>().Object);
         services.AddSingleton<ILocalizer>(Localizer.Instance);

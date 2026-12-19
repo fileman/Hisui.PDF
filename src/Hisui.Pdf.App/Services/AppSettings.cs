@@ -70,6 +70,13 @@ public sealed class AppSettings
     /// <summary>OCR languages joined with '+', e.g. "ita+eng" (Tesseract syntax).</summary>
     public string? OcrLanguages { get; set; } = "ita+eng";
 
+    /// <summary>The scanner, source ("Flatbed" / "Feeder"), colour mode ("Color" / "Grayscale" / "BlackAndWhite") and
+    /// resolution last scanned with; null or 0 = the defaults.</summary>
+    public string? ScanDeviceId { get; set; }
+    public string? ScanSource { get; set; }
+    public string? ScanColor { get; set; }
+    public int ScanDpi { get; set; }
+
     /// <summary>A start with no file reopens the tabs that were open when the app was last closed.</summary>
     public bool RestoreSession { get; set; } = true;
 

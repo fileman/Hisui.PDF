@@ -1052,6 +1052,14 @@
                                         <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Optimize}" />
                                     </Expander.Header>
                                     <StackPanel Spacing="2">
+                                <Button Name="ScanButton" Classes="ribbon-small" Command="{Binding AcquireFromScannerCommand}" ToolTip.Tip="{loc:Tr Cmd.Scan.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="M2 9h12v4H2z M3.5 9L5 3h8.5 M4.5 11h2" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Scan}" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Name="ScanUnsupportedHint" Classes="dialog-hint" Margin="8,0,8,4" Text="{loc:Tr Scan.Unsupported}"
+                                           IsVisible="{Binding !IsScannerSupported}" />
                                 <Button Classes="ribbon-small" Command="{Binding MakeSearchableCommand}" ToolTip.Tip="{loc:Tr Cmd.Ocr.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconOcr}" />
