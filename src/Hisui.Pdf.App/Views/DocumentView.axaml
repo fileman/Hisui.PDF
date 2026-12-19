@@ -54,7 +54,8 @@
         <StreamGeometry x:Key="IconOcr">M4 2h6l2.5 2.5V14H4z M6 6h4 M6 8.5h4 M6 11h2.5</StreamGeometry>
         <StreamGeometry x:Key="IconCompress">M8 2v6 M5.5 5.5L8 8l2.5-2.5 M4 11.5h8 M4 13.5h8</StreamGeometry>
         <StreamGeometry x:Key="IconPages">M3 3h4v4H3z M9 3h4v4H9z M3 9h4v4H3z M9 9h4v4H9z</StreamGeometry>
-        <StreamGeometry x:Key="IconTools">M3 5h10 M3 11h10 M6 3v4 M10 9v4</StreamGeometry>
+        <StreamGeometry x:Key="IconTools">M2 5.5h12v8H2z M6 5.5V3.5h4v2 M2 9h4.5 M9.5 9H14 M6.5 8h3v2h-3z</StreamGeometry>
+        <StreamGeometry x:Key="IconComments">M2.5 3h11v8H7.5l-3 2.5V11h-2z M5 6h6 M5 8.5h4</StreamGeometry>
         <StreamGeometry x:Key="IconBlankPage">M4 2h6l2.5 2.5V14H4z M8 7v4 M6 9h4</StreamGeometry>
         <StreamGeometry x:Key="IconDuplicate">M5.5 5h7v9h-7z M3.5 11V2h7</StreamGeometry>
         <StreamGeometry x:Key="IconReplace">M2.5 5.5h9 M9 3l2.5 2.5L9 8 M13.5 10.5h-9 M7 8l-2.5 2.5L7 13</StreamGeometry>
@@ -103,6 +104,7 @@
         <StreamGeometry x:Key="IconExitFullScreen">M6 2v4H2 M10 2v4h4 M6 14v-4H2 M10 14v-4h4</StreamGeometry>
         <StreamGeometry x:Key="IconContinuous">M4 1.5h8v5H4z M4 9.5h8v5H4z</StreamGeometry>
         <StreamGeometry x:Key="IconSinglePage">M4 2h8v12H4z</StreamGeometry>
+        <StreamGeometry x:Key="IconHelp">M8 1.5a6.5 6.5 0 1 0 .01 0 M6.1 6.3a1.9 1.9 0 1 1 2.9 1.6c-.6.4-1 .8-1 1.5 M8 11.4v.2</StreamGeometry>
 
         <!-- One page with its overlay layers, turned by its rotation: the continuous stack and the two-page views.
              The colour layer lies right over the render, under the overlays (which keep their own colours). -->
@@ -147,9 +149,9 @@
 
     <UserControl.Styles>
 
-        <!-- File backstage pill -->
+        <!-- File backstage pill: a quiet neutral pill, the accent is kept for active state -->
         <Style Selector="Button.ribbon-filepill">
-            <Setter Property="Foreground" Value="{DynamicResource RibbonOnAccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource RibbonTextBrush}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Padding" Value="12,4" />
@@ -157,17 +159,17 @@
             <Setter Property="Margin" Value="0,0,2,0" />
         </Style>
         <Style Selector="Button.ribbon-filepill /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource RibbonAccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource RibbonHoverBrush}" />
             <Setter Property="CornerRadius" Value="6" />
         </Style>
         <Style Selector="Button.ribbon-filepill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource RibbonAccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource RibbonAccentSoftBrush}" />
         </Style>
         <Style Selector="Button.ribbon-filepill:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource RibbonAccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource RibbonAccentSoftBrush}" />
         </Style>
         <Style Selector="Button.ribbon-filepill:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource RibbonOnAccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource RibbonTextBrush}" />
         </Style>
 
         <!-- Ribbon command buttons -->
@@ -643,7 +645,7 @@
             <Border DockPanel.Dock="Top" Height="40" IsVisible="{Binding ShowChrome}"
                     Background="{DynamicResource RibbonTabStripBrush}"
                     BorderBrush="{DynamicResource RibbonDividerBrush}" BorderThickness="0,0,0,1">
-                <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto">
+                <Grid Margin="10,0" ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button Classes="ribbon-filepill" Content="{loc:Tr Ribbon.FilePill}" Click="OnFileBackstageClick"
                                 ToolTip.Tip="{loc:Tr Ribbon.FilePill.Tooltip}" />
@@ -679,17 +681,70 @@
                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                     </Grid>
 
+                    <!-- The active tool's options: set here, taken by each drawing as they are (no dialog in between) -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,8,0"
+                                IsVisible="{Binding IsAnnotationActive}">
+                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasToolOptions}">
+                            <TextBlock Text="{Binding ToolOptionsName}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource RibbonTextBrush}" />
+                            <ItemsControl ItemsSource="{Binding ToolSwatches}" VerticalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ToolSwatch">
+                                        <Button Classes="ribbon-icon" Padding="2" ToolTip.Tip="{Binding Hex}" AutomationProperties.Name="{Binding Hex}"
+                                                CommandParameter="{Binding Hex}"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SetToolColorCommand}">
+                                            <Panel Width="20" Height="20">
+                                                <Ellipse Stroke="{DynamicResource RibbonTextBrush}" StrokeThickness="1.5" IsVisible="{Binding IsSelected}" />
+                                                <Ellipse Width="13" Height="13" Fill="{Binding Brush}"
+                                                         Stroke="{DynamicResource RibbonFloatBorderBrush}" StrokeThickness="1" />
+                                            </Panel>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <ComboBox ItemsSource="{Binding ToolOpacityChoices}" SelectedItem="{Binding ToolOpacity, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolOpacity}" MinHeight="26" MinWidth="72" Padding="8,2,0,2" FontSize="12"
+                                      VerticalAlignment="Center" ToolTip.Tip="{loc:Tr ToolOptions.Opacity}"
+                                      AutomationProperties.Name="{loc:Tr ToolOptions.Opacity}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="x:Int32"><TextBlock Text="{Binding StringFormat='{}{0}%'}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <ComboBox ItemsSource="{Binding ToolLineWidthChoices}" SelectedItem="{Binding ToolLineWidth, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolLineWidth}" MinHeight="26" MinWidth="72" Padding="8,2,0,2" FontSize="12"
+                                      VerticalAlignment="Center" ToolTip.Tip="{loc:Tr ToolOptions.LineWidth}"
+                                      AutomationProperties.Name="{loc:Tr ToolOptions.LineWidth}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="x:Double"><TextBlock Text="{Binding StringFormat='{}{0:0.#} pt'}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <CheckBox Content="{loc:Tr ToolOptions.Fill}" IsChecked="{Binding ToolFill, Mode=TwoWay}"
+                                      IsVisible="{Binding ShowToolFill}" FontSize="12" MinWidth="0" VerticalAlignment="Center" />
+                            <Button Classes="ribbon-icon" Click="OnToolOptionsMoreClick" ToolTip.Tip="{loc:Tr ToolOptions.More}"
+                                    AutomationProperties.Name="{loc:Tr ToolOptions.More}">
+                                <Path Classes="glyph" Width="16" Height="16" Data="M3.5 8v.01 M8 8v.01 M12.5 8v.01" StrokeThickness="2.2" Stretch="None" />
+                            </Button>
+                        </StackPanel>
+                        <Button Classes="ribbon-filepill" Content="{loc:Tr ToolOptions.Done}" Command="{Binding ClearActiveToolCommand}"
+                                ToolTip.Tip="{loc:Tr Tool.Clear.Tooltip}" />
+                    </StackPanel>
+
                     <!-- Find (opens the floating find widget over the page) -->
-                    <Button Grid.Column="2" Classes="ribbon-icon" Click="OnFindClick" IsEnabled="{Binding IsDocumentLoaded}"
+                    <Button Grid.Column="3" Classes="ribbon-icon" Click="OnFindClick" IsEnabled="{Binding IsDocumentLoaded}"
                             ToolTip.Tip="{loc:Tr Find.Open.Tooltip}" AutomationProperties.Name="{loc:Tr Find.Open}">
                         <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconSearch}" />
                     </Button>
 
-                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                         <Border Width="1" Height="18" Background="{DynamicResource RibbonDividerBrush}" Margin="6,0" />
                         <!-- Help in plain sight: report, request, share, updates, about. -->
-                        <Button Classes="ribbon-filepill" Content="{loc:Tr Ribbon.Help}" Click="OnHelpClick"
-                                ToolTip.Tip="{loc:Tr Ribbon.Help.Tooltip}" />
+                        <Button Classes="ribbon-icon" Click="OnHelpClick"
+                                ToolTip.Tip="{loc:Tr Ribbon.Help.Tooltip}" AutomationProperties.Name="{loc:Tr Ribbon.Help}">
+                            <Path Classes="glyph" Width="16" Height="16" Data="{StaticResource IconHelp}" />
+                        </Button>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -699,7 +754,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="56" />
                     <ColumnDefinition Width="0" />
-                    <ColumnDefinition Width="266" MinWidth="200" />
+                    <ColumnDefinition Width="152" MinWidth="140" />
                     <ColumnDefinition Width="5" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
@@ -781,7 +836,7 @@
                                 </MultiBinding>
                             </ToggleButton.IsChecked>
                             <StackPanel Spacing="3" HorizontalAlignment="Center">
-                                <Path Classes="glyph" Width="18" Height="18" Data="{StaticResource IconStickyNote}" />
+                                <Path Classes="glyph" Width="18" Height="18" Data="{StaticResource IconComments}" />
                                 <Viewbox Classes="rail-caption"><TextBlock Classes="rail-caption" Text="{loc:Tr Rail.Comments}" /></Viewbox>
                             </StackPanel>
                         </ToggleButton>
@@ -1090,7 +1145,7 @@
                             <!-- ANNOTA -->
                             <StackPanel Spacing="2"
                                         IsVisible="{Binding RibbonTab, Converter={StaticResource EnumToBool}, ConverterParameter=Annota}">
-                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Annotate}" />
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Markup}" />
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Link.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Link, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -1126,6 +1181,7 @@
                                         <TextBlock Text="{loc:Tr Tool.Squiggly}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Area}" />
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.OcrSelection.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=OcrSelection, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -1140,6 +1196,7 @@
                                         <TextBlock Text="{loc:Tr Tool.CaptureArea}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Shapes}" />
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Rectangle.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Rectangle, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -1189,6 +1246,7 @@
                                         <TextBlock Text="{loc:Tr Tool.Ink}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Content}" />
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.FreeText.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=FreeText, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -2008,12 +2066,12 @@
                         </Grid>
                     </Border>
 
-                    <!-- ── View toolbar: floats bottom-centre over the page — pages · zoom · fit · layout ── -->
+                    <!-- ── View toolbar: docked bottom-centre under the page (the scrollers end above it), or floating where the user dragged it — pages · zoom · fit · layout ── -->
                     <Border x:Name="ViewBar" Classes="floating" Padding="4" Margin="0,0,0,18"
                             HorizontalAlignment="Center" VerticalAlignment="Bottom"
                             IsVisible="{Binding IsDocumentLoaded}" AutomationProperties.Name="{loc:Tr ViewBar.Title}">
                         <StackPanel Orientation="Horizontal" Spacing="1">
-                            <!-- Grip: drag to move the bar over the page, double-click to put it back bottom-centre. -->
+                            <!-- Grip: drag to move the bar over the page, double-click to put it back in its dock. -->
                             <Border x:Name="ViewBarGrip" Classes="vb-grip" Width="14" Background="Transparent" Cursor="SizeAll"
                                     ToolTip.Tip="{loc:Tr ViewBar.Move}" AutomationProperties.Name="{loc:Tr ViewBar.Move}">
                                 <Path Classes="glyph" Width="6" Height="10" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"

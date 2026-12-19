@@ -173,6 +173,9 @@ public partial class DocumentView : UserControl
     // Item height: 130 thumbnail + 6 gap + ~16 label + 10 padding + 4 selection border.
     private const double ThumbItemHeight = 166;
 
+    // The least width a thumbnail column takes: the 96 px box plus its padding and selection border.
+    private const double ThumbColumnWidth = 112;
+
     private void UpdateThumbLayout()
     {
         if (DataContext is not MainViewModel vm || this.FindControl<ListBox>("ThumbList") is not { } list) return;
@@ -182,8 +185,11 @@ public partial class DocumentView : UserControl
         wrap.ItemHeightHint ??= static item => item is PageItemViewModel page ? page.ThumbHeight : double.NaN;
         if (list.Bounds.Width <= 0) return;
 
+        // One column at the panel's own width, so the document keeps the room; more once the splitter makes space
+        // for them. A short document that fits in one column stays in one at any width.
         var fits = vm.Pages.Count * ThumbItemHeight <= list.Bounds.Height;
-        wrap.ItemWidth = Math.Floor(list.Bounds.Width / (fits ? 1 : 2));
+        var columns = fits ? 1 : Math.Max(1, (int)(list.Bounds.Width / ThumbColumnWidth));
+        wrap.ItemWidth = Math.Floor(list.Bounds.Width / columns);
     }
 
     // BodyGrid columns: 0 rail | 1 tool panel | 2 thumbnails | 3 splitter | 4 preview. Full screen hides all but the preview.
@@ -193,7 +199,7 @@ public partial class DocumentView : UserControl
         var cols = BodyGrid.ColumnDefinitions;
         var chrome = vm.ShowChrome;
         var thumbs = chrome && vm.IsThumbnailPanelOpen;
-        var thumbWidth = 266.0;
+        var thumbWidth = 152.0;
         if (!chrome && !_chromeHidden)
         {
             _chromeHidden = true;
@@ -210,9 +216,10 @@ public partial class DocumentView : UserControl
         // (tab switch, split pane, other window); its DataContext is inherited from the view.
         if (vm.IsToolPanelOpen)
             ToolPanelHost.Child ??= ((Avalonia.Controls.Templates.IDataTemplate)ToolPanelHost.Resources["ToolPanelTemplate"]!).Build(vm);
-        cols[2].MinWidth = thumbs ? 200 : 0;
+        cols[2].MinWidth = thumbs ? 140 : 0;
         cols[2].Width = new GridLength(thumbs ? thumbWidth : 0);
         cols[3].Width = new GridLength(thumbs ? 5 : 0);
+        PlaceViewBar(); // full screen: the docked bar gives its strip back to the page
     }
 
     private double _thumbColumnWidth;
@@ -412,6 +419,20 @@ public partial class DocumentView : UserControl
             _settings.Save();
         };
         preferences.Items.Add(confirmClose);
+
+        // Reopen the last session's tabs at the next start with no file; off also forgets the stored tab list.
+        var restoreSession = new MenuItem
+        {
+            Header = loc["Menu.RestoreSession"],
+            Icon = _settings.Settings.RestoreSession ? new TextBlock { Text = "✓" } : null,
+        };
+        restoreSession.Click += (_, _) =>
+        {
+            _settings.Settings.RestoreSession = !_settings.Settings.RestoreSession;
+            if (TopLevel.GetTopLevel(this) is MainWindow window) window.SaveSession(); // stores or empties the list, and saves
+            else _settings.Save();
+        };
+        preferences.Items.Add(restoreSession);
 
         // Crash-recovery copies: how often, or off; the note says which documents are never copied.
         var autoSave = new MenuItem { Header = loc["Menu.AutoSave"] };
@@ -1213,9 +1234,20 @@ public partial class DocumentView : UserControl
             };
         }
 
+        // A tool with nothing to ask but its look draws with the options the command bar shows: no dialog.
+        if (DataContext is MainViewModel vm && vm.ToolStyleFor(tool) is { } style) return style;
+
         var dialog = new AnnotationInputDialog(tool);
         var ok = await dialog.ShowDialog<bool>(Owner);
         return ok ? dialog.Result : null;
+    }
+
+    /// <summary>The active tool's full options (any colour, a fill colour of its own): the dialog, then the bar follows.</summary>
+    private async void OnToolOptionsMoreClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel { HasToolOptions: true } vm) return;
+        var dialog = new AnnotationInputDialog(vm.ActiveTool);
+        if (await dialog.ShowDialog<bool>(Owner)) vm.RefreshToolOptions();
     }
 
     // ── Print ─────────────────────────────────────────────────────────────────

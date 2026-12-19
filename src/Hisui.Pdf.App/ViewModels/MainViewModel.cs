@@ -211,6 +211,7 @@ public partial class MainViewModel : ObservableObject
         _selectionCts?.Cancel();
         _objectListCts?.Cancel();
         _closing.Cancel();
+        RememberPosition(); // a recent file reopens where it was left
         CloseRecovery();
         var buffers = OpenBuffers().ToList();
         _previewCache.Clear();
@@ -318,12 +319,26 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>Opens a specific file. Used by the Open command, command-line args and drag-drop.</summary>
-    public async Task OpenPathAsync(string path)
+    public Task OpenPathAsync(string path) => OpenPathAsync(path, null, fromSession: false);
+
+    /// <summary>Opens <paramref name="path"/> at <paramref name="position"/>, or with none where the file was left
+    /// when it was last open (<see cref="AppSettings.RecentPositions"/>), else at its first page.
+    /// <paramref name="fromSession"/>: a tab of the last session reopened at startup, which never asks for a password
+    /// (a file that needs one stays closed).</summary>
+    internal async Task OpenPathAsync(string path, ReadingPosition? position, bool fromSession)
     {
         if (IsBusy) return; // RunBusyAsync would skip it anyway; don't advertise a path that is not loading
+        RememberPosition(); // of the document this tab shows until now
         OpeningPath = path;
-        try { await OpenPathCoreAsync(path); }
-        finally { OpeningPath = null; }
+        _openingPosition = position ?? RememberedPosition(path);
+        _noPasswordPrompt = fromSession;
+        try { await OpenPathCoreAsync(path, _openingPosition); }
+        finally
+        {
+            OpeningPath = null;
+            _openingPosition = null;
+            _noPasswordPrompt = false;
+        }
     }
 
     /// <summary>File being loaded into this tab right now (null when idle). With <see cref="CurrentPath"/> it lets a
@@ -341,7 +356,7 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
-    private async Task OpenPathCoreAsync(string path)
+    private async Task OpenPathCoreAsync(string path, ReadingPosition? position)
     {
         StartupMarks.Mark("open");
         await RunBusyAsync(_loc["Status.Opening"], async ct =>
@@ -376,8 +391,8 @@ public partial class MainViewModel : ObservableObject
             _settings.AddRecentFile(path);
             FileProbe.Shared.Forget(path); // just read: show its current size, not a stored "not found"
             RefreshRecentFiles();
-            // Show the first page right away; thumbnails fill in behind it.
-            SelectedPage = Pages.FirstOrDefault();
+            // Show the page right away (the first, or the one the file was left at); thumbnails fill in behind it.
+            ApplyPosition(position);
             await RenderThumbnailsAsync(ct);
             // Once, on open: the file on disk keeps its restrictions, what is saved from here has none.
             if (restrictionsRemoved) StatusMessage = _loc["Status.OpenedWithoutRestrictions"];
@@ -972,7 +987,8 @@ public partial class MainViewModel : ObservableObject
         SourcePassword? sourcePassword = null;
         if (wasEncrypted)
         {
-            var password = RequestPasswordAsync is null ? null : await RequestPasswordAsync();
+            // A tab of the last session is never reopened with a password, stored (none is) or asked for at startup.
+            var password = RequestPasswordAsync is null || _noPasswordPrompt ? null : await RequestPasswordAsync();
             if (password is null) return null;
             var encrypted = bytes;
             bytes = await _security.DecryptAsync(encrypted, password, ct);

@@ -43,6 +43,7 @@ public partial class MainWindow : Window
         var all = Open.ToList();
         foreach (var w in all)
             if (!await w.ConfirmAllAsync()) return;
+        Active?.KeepSessionForExit(); // every window's tabs, before they start closing
         foreach (var w in all) { w._closeConfirmed = true; w.Close(); }
     }
     private TabItem? _previousTab; // tab selected before the current one (right-click selects the clicked tab first)
@@ -53,6 +54,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         StartupMarks.Mark("mw.xaml");
         _services = services;
+        if (Open.Count == 0) _sessionFrozen = false; // the first window of a run
         Tabs.SelectionChanged += (_, e) =>
         {
             if (!ReferenceEquals(e.Source, Tabs)) return; // a list inside the shown document bubbles its own selection changes here
@@ -73,6 +75,7 @@ public partial class MainWindow : Window
             LayoutPanes();
             UpdateWindowTitle();
             (Tabs.SelectedItem as Control)?.BringIntoView();
+            ScheduleSessionSave();
         };
         Tabs.TemplateApplied += (_, e) =>
         {
@@ -131,6 +134,7 @@ public partial class MainWindow : Window
             _windowClosed = true;
             Open.Remove(this);
             foreach (var tab in Tabs.Items.OfType<TabItem>().ToList()) RetireTab(tab); // moved-out tabs are gone already
+            OnClosedSession();
         };
         Closing += OnClosing;
         Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(FitCaptionButtons, Avalonia.Threading.DispatcherPriority.Loaded);
@@ -444,10 +448,11 @@ public partial class MainWindow : Window
             dialog.AddText(loc["Recovery.Hint"], hint: true);
             if (!await dialog.ShowAsync(this, loc["Recovery.Restore"])) return;
 
+            await _sessionRestore; // the last session's tabs first: a copy goes into the tab showing its original
             for (var i = 0; i < entries.Count; i++)
             {
                 if (boxes[i].IsChecked != true) MainViewModel.DiscardRecovered(entries[i].Id);
-                else if (ClaimEmptyTab().DataContext is MainViewModel vm) _ = vm.RestoreRecoveredAsync(entries[i]);
+                else if (RecoveryTabFor(entries[i].Info.OriginalPath).DataContext is MainViewModel vm) _ = vm.RestoreRecoveredAsync(entries[i]);
             }
         }
         catch (Exception ex)
@@ -524,6 +529,7 @@ public partial class MainWindow : Window
         var item = new TabItem { Tag = view, Content = new Border(), Header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { label, close } } };
         close.Click += (_, _) => _ = CloseTabAsync(item);
         var loc = Localization.Localizer.Instance;
+        Avalonia.Automation.AutomationProperties.SetName(close, loc["Tab.Close"]);
         var closeThis = new MenuItem { Header = loc["Tab.Close"], InputGesture = new KeyGesture(Key.W, KeyModifiers.Control) };
         var closeOthers = new MenuItem { Header = loc["Tab.CloseOthers"] };
         var closeAll = new MenuItem { Header = loc["Tab.CloseAll"], InputGesture = new KeyGesture(Key.W, KeyModifiers.Control | KeyModifiers.Shift) };
@@ -572,10 +578,15 @@ public partial class MainWindow : Window
             close.Content = vm.HasUnsavedChanges ? "●" : "✕"; // unsaved marker, like an editor tab
             // An empty tab reads "New tab", not a second copy of the app name in front of the documents.
             label.Text = vm.Title.Contains(" — ") ? vm.Title[(vm.Title.IndexOf(" — ", StringComparison.Ordinal) + 3)..] : Localization.Localizer.Instance["Tab.New"];
+            Avalonia.Automation.AutomationProperties.SetName(item, label.Text); // else a screen reader reads the header panel's type
             ToolTip.SetTip(item, vm.CurrentPath is { } p ? $"{Path.GetFileName(p)}\n{p}" : label.Text);
             if (ReferenceEquals(Tabs.SelectedItem, item)) UpdateWindowTitle();
         }
-        PropertyChangedEventHandler hook = (_, e) => { if (e.PropertyName is nameof(MainViewModel.Title) or nameof(MainViewModel.HasUnsavedChanges)) Refresh(); };
+        PropertyChangedEventHandler hook = (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.Title) or nameof(MainViewModel.HasUnsavedChanges)) Refresh();
+            if (e.PropertyName is nameof(MainViewModel.Title) or nameof(MainViewModel.SelectedPage) or nameof(MainViewModel.ZoomLevel)) ScheduleSessionSave();
+        };
         vm.PropertyChanged += hook;
         _hooks[item] = hook;
         Refresh();
@@ -650,6 +661,7 @@ public partial class MainWindow : Window
         if (_closeConfirmed) return;
         e.Cancel = true;
         if (!await ConfirmAllAsync()) return;
+        KeepSessionIfLastWindow();
         _closeConfirmed = true;
         Close();
     }
@@ -693,6 +705,7 @@ public partial class MainWindow : Window
             vm.IsPresenting = false;
         }
         vm.Close();
+        ScheduleSessionSave();
     }
 
     /// <summary>Shows <paramref name="other"/> next to the current tab (or replaces the inactive pane when already split).</summary>

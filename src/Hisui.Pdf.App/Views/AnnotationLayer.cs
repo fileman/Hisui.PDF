@@ -26,8 +26,8 @@ public sealed class AnnotationLayer : Canvas
         set => SetValue(PageProperty, value);
     }
 
-    private static readonly IBrush Accent = new SolidColorBrush(Color.FromRgb(0x00, 0x5F, 0xB8));
-    private static readonly IBrush HoverStroke = new SolidColorBrush(Color.FromArgb(0x90, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush Accent = new SolidColorBrush(Color.FromRgb(0x0F, 0x6E, 0x56));
+    private static readonly IBrush HoverStroke = new SolidColorBrush(Color.FromArgb(0x90, 0x0F, 0x6E, 0x56));
     private const double HandleSize = 7, MinBoxPx = 8;
     // Handle anchors: -1/0/1 on each axis, the corners and the edge midpoints.
     private static readonly (int X, int Y)[] Anchors = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
