@@ -96,6 +96,9 @@ public partial class MainViewModel
         AnnotationTool.Polyline => "Tool.Polyline",
         AnnotationTool.Ink => "Tool.Ink",
         AnnotationTool.Stamp => "Tool.Stamp",
+        AnnotationTool.MeasureDistance => "Tool.MeasureDistance",
+        AnnotationTool.MeasurePerimeter => "Tool.MeasurePerimeter",
+        AnnotationTool.MeasureArea => "Tool.MeasureArea",
         _ => "Tool.ImageOverlay",
     }];
 
@@ -106,6 +109,7 @@ public partial class MainViewModel
             var line = a.Text.Split('\n', 2)[0].Trim();
             return line.Length > 40 ? line[..40] + "…" : line;
         }
+        if (a.Tool.IsMeasure()) return a.Text; // the measured value
         if (a.Tool == AnnotationTool.Stamp) return a.Text.Length > 40 ? a.Text[..40] + "…" : a.Text;
         return $"{a.Rect.Width:P0} × {a.Rect.Height:P0}"; // share of the page
     }

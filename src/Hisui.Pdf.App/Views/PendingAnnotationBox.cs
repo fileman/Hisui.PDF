@@ -567,7 +567,8 @@ public sealed class MarkupShape : Control
         IBrush? fill = !IsSketch && m.FillHex is { } fh && Color.TryParse(fh, out var fc) ? new SolidColorBrush(fc, Math.Clamp(m.Opacity, 0.05, 1)) : null;
         var strokes = m.Strokes?.Strokes ?? [];
 
-        switch (m.Tool)
+        var shape = m.Tool.Shape();
+        switch (shape)
         {
             case var t when t.IsTextMarkup():
                 foreach (var q in strokes.Where(q => q.Count == 4))
@@ -605,6 +606,17 @@ public sealed class MarkupShape : Control
                     foreach (var side in new[] { -1, 1 })
                         context.DrawLine(pen, to, new Point(to.X - len * Math.Cos(angle + side * Math.PI / 6), to.Y - len * Math.Sin(angle + side * Math.PI / 6)));
                 }
+                if (m.Tool.IsMeasure()) // the end ticks of a dimension line
+                {
+                    var tick = IsSketch ? 8 : Math.Max(6, m.LineWidth * 4) * PointScale;
+                    var length = Math.Sqrt(Math.Pow(to.X - from.X, 2) + Math.Pow(to.Y - from.Y, 2));
+                    if (length > 0)
+                    {
+                        var n = new Vector(-(to.Y - from.Y), to.X - from.X) / length * tick / 2;
+                        context.DrawLine(pen, from - n, from + n);
+                        context.DrawLine(pen, to - n, to + n);
+                    }
+                }
                 break;
             }
             case AnnotationTool.Polygon or AnnotationTool.Polyline or AnnotationTool.Ink:
@@ -613,7 +625,7 @@ public sealed class MarkupShape : Control
                     var path = new StreamGeometry();
                     using (var g = path.Open())
                     {
-                        var closed = m.Tool == AnnotationTool.Polygon && stroke.Count > 2;
+                        var closed = shape == AnnotationTool.Polygon && stroke.Count > 2;
                         g.BeginFigure(Map(stroke[0]), closed && fill is not null);
                         foreach (var p in stroke.Skip(1)) g.LineTo(Map(p));
                         if (stroke.Count == 1) g.LineTo(Map(stroke[0])); // a dot
@@ -631,6 +643,24 @@ public sealed class MarkupShape : Control
             case AnnotationTool.Stamp:
                 DrawStamp(context, MapRect(m.Rect).Normalize(), m, brush);
                 break;
+        }
+
+        if (m.Tool.IsMeasure() && strokes.Count > 0 && strokes[0].Count >= 2)
+        {
+            // The measured value beside the shape, as the PDF will show it. While drawing it comes with the sketch; in
+            // the pending box it follows the box as it is resized (the scale is in PDF points, the drawing in pixels).
+            var px = strokes[0].Select(p => { var at = Map(p); return (at.X, at.Y); }).ToList();
+            var label = IsSketch || m.Measure is null
+                ? m.Text
+                : m.Measure.Describe(m.Tool, px.Select(p => (p.X / PointScale, p.Y / PointScale)).ToList());
+            if (label.Length > 0)
+            {
+                var size = IsSketch ? 13 : Math.Max(8, 9 * PointScale);
+                var text = new FormattedText(label, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    new Typeface(StampFamily, FontStyle.Normal, FontWeight.Bold), size, brush);
+                var (cx, cy) = MeasureGeometry.LabelCentre(shape == AnnotationTool.Polygon, px, text.Width, size, width / 2 + 2 * Math.Max(1, PointScale));
+                context.DrawText(text, new Point(cx - text.Width / 2, cy - text.Height / 2));
+            }
         }
     }
 

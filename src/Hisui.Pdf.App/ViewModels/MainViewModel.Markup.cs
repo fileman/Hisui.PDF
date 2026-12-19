@@ -18,6 +18,9 @@ public static class MarkupGlyphs
     public static readonly Geometry Polyline = StreamGeometry.Parse("M1.5 12.5l4-8 4 6 5-8");
     public static readonly Geometry Ink = StreamGeometry.Parse("M1.5 11c2-3 3.5-6 5-6s.5 6 2 6 2.5-5 4-5 1.5 2 2 3");
     public static readonly Geometry Stamp = StreamGeometry.Parse("M6 2.5h4v3.5l-.8 2h-2.4L6 6z M2.5 8h11v3h-11z M3.5 13.5h9");
+    public static readonly Geometry MeasureDistance = StreamGeometry.Parse("M2.5 8h11 M2.5 5v6 M13.5 5v6");
+    public static readonly Geometry MeasurePerimeter = StreamGeometry.Parse("M2.5 12.5l3.5-8 4 6 3.5-7 M1 12.5h3 M12 3.5h3");
+    public static readonly Geometry MeasureArea = StreamGeometry.Parse("M8 1.5l6 4.5-2.5 7.5h-7L2 6z M5.5 9.5l5-5 M7 11.5l4.5-4.5");
 
     public static Geometry? For(AnnotationTool tool) => tool switch
     {
@@ -31,6 +34,9 @@ public static class MarkupGlyphs
         AnnotationTool.Polyline => Polyline,
         AnnotationTool.Ink => Ink,
         AnnotationTool.Stamp => Stamp,
+        AnnotationTool.MeasureDistance => MeasureDistance,
+        AnnotationTool.MeasurePerimeter => MeasurePerimeter,
+        AnnotationTool.MeasureArea => MeasureArea,
         _ => null,
     };
 }
@@ -60,7 +66,7 @@ public partial class MainViewModel
     /// <summary>The plain dashed drag rectangle: area tools and the stamp (the other markup tools draw their own preview).</summary>
     public bool ShowDragRect => IsDragging && (!IsMarkupToolActive || ActiveTool == AnnotationTool.Stamp);
 
-    private bool IsMultiStepTool => ActiveTool is AnnotationTool.Polygon or AnnotationTool.Polyline or AnnotationTool.Ink;
+    private bool IsMultiStepTool => ActiveTool.Shape() is AnnotationTool.Polygon or AnnotationTool.Polyline or AnnotationTool.Ink;
 
     /// <summary>True while a polygon, polyline or ink drawing is in progress (Enter finishes it, Esc cancels it).</summary>
     public bool HasOpenSketch => IsMultiStepTool && _sketchStrokes is { Count: > 0 };
@@ -93,7 +99,7 @@ public partial class MainViewModel
         if (_session is null || SelectedPage is null || canvas.Width <= 0 || canvas.Height <= 0) return false;
         _sketchCanvas = canvas;
         var p = Norm(pos);
-        switch (ActiveTool)
+        switch (ActiveTool.Shape())
         {
             case AnnotationTool.Polygon or AnnotationTool.Polyline:
                 if (clickCount >= 2 && _sketchStrokes is { Count: > 0 }) return true;
@@ -102,7 +108,7 @@ public partial class MainViewModel
                 // A second click on the same spot (the first half of a slow double-click) adds nothing.
                 if (vertices.Count == 0 || Distance(Px(vertices[^1]), pos) >= TinyDragPx) vertices.Add(p);
                 UpdateSketch(p);
-                StatusMessage = _loc["Annotate.Markup.PolygonProgress"];
+                if (!ActiveTool.IsMeasure()) StatusMessage = _loc["Annotate.Markup.PolygonProgress"]; // a measurement shows its value
                 return false;
             case AnnotationTool.Ink:
                 if (clickCount >= 2 && _sketchStrokes is { Count: > 0 } done)
@@ -131,7 +137,7 @@ public partial class MainViewModel
     {
         if (_sketchCanvas.Width <= 0) return;
         var p = Norm(pos);
-        switch (ActiveTool)
+        switch (ActiveTool.Shape())
         {
             case AnnotationTool.Polygon or AnnotationTool.Polyline:
                 if (_sketchStrokes is { Count: > 0 }) UpdateSketch(p);
@@ -179,6 +185,11 @@ public partial class MainViewModel
         var geometry = BuildSketchGeometry(tool, pos);
         ClearSketch();
         if (geometry is not { } g || SelectedPage is null) return;
+        if (tool.IsMeasure())
+        {
+            await FinishMeasureAsync(tool, g.Strokes!);
+            return;
+        }
 
         var model = await getInput(tool);
         if (model is null || model.Tool != tool || ActiveTool != tool) return; // cancelled, or the tool changed meanwhile
@@ -199,12 +210,12 @@ public partial class MainViewModel
     private (PdfRect Rect, PdfStrokes? Strokes, bool Click)? BuildSketchGeometry(AnnotationTool tool, Point pos)
     {
         if (_session is null || SelectedPage is null || _sketchCanvas.Width <= 0) return null;
-        switch (tool)
+        switch (tool.Shape())
         {
             case AnnotationTool.Polygon or AnnotationTool.Polyline:
             {
                 var vertices = _sketchStrokes is { Count: > 0 } s ? s[0] : [];
-                if (vertices.Count < (tool == AnnotationTool.Polygon ? 3 : 2) || Extent(vertices) < TinyDragPx)
+                if (vertices.Count < (tool.Shape() == AnnotationTool.Polygon ? 3 : 2) || Extent(vertices) < TinyDragPx)
                 {
                     StatusMessage = _loc["Annotate.Markup.TooFewPoints"];
                     return null;
@@ -223,7 +234,7 @@ public partial class MainViewModel
         var (from, to) = (Norm(_sketchStart), Norm(pos));
         var (dx, dy) = (Math.Abs(pos.X - _sketchStart.X), Math.Abs(pos.Y - _sketchStart.Y));
         var dragRect = new PdfRect(Math.Min(from.X, to.X), Math.Min(from.Y, to.Y), Math.Max(from.X, to.X), Math.Max(from.Y, to.Y));
-        switch (tool)
+        switch (tool.Shape())
         {
             case AnnotationTool.Stamp:
                 // Exempt from the tiny-drag rule like the sticky note: a click places a default-size stamp.
@@ -264,7 +275,7 @@ public partial class MainViewModel
         var tool = ActiveTool;
         PdfStrokes? strokes;
         var rect = default(PdfRect);
-        switch (tool)
+        switch (tool.Shape())
         {
             case AnnotationTool.Polygon or AnnotationTool.Polyline:
                 var vertices = _sketchStrokes is { Count: > 0 } s ? s[0].ToList() : [];
@@ -277,7 +288,7 @@ public partial class MainViewModel
             default:
                 var (from, to) = (Norm(_sketchStart), cursor ?? Norm(_sketchStart));
                 rect = new PdfRect(Math.Min(from.X, to.X), Math.Min(from.Y, to.Y), Math.Max(from.X, to.X), Math.Max(from.Y, to.Y));
-                strokes = tool switch
+                strokes = tool.Shape() switch
                 {
                     AnnotationTool.Line or AnnotationTool.Arrow => new PdfStrokes([[from, to]]),
                     _ when tool.IsTextMarkup() => TextQuads(from, to),
@@ -285,7 +296,10 @@ public partial class MainViewModel
                 };
                 break;
         }
-        Sketch = tool == AnnotationTool.Stamp ? null : new AnnotationInputModel { Tool = tool, Rect = strokes?.Bounds ?? rect, Strokes = strokes };
+        // A measurement shows its value as it is drawn: beside the shape and in the status bar.
+        var live = tool.IsMeasure() && strokes is not null ? LiveMeasure(tool, strokes) : null;
+        Sketch = tool == AnnotationTool.Stamp ? null : new AnnotationInputModel { Tool = tool, Rect = strokes?.Bounds ?? rect, Strokes = strokes, Text = live ?? string.Empty };
+        if (live is not null) StatusMessage = live;
         _sketchPublishedAt = Environment.TickCount64;
     }
 

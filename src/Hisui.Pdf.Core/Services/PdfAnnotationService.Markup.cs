@@ -31,7 +31,7 @@ internal sealed partial class PdfAnnotationService
         if (!m.Tool.IsMarkupAnnotation())
             throw new ArgumentException($"{m.Tool} is not a markup annotation tool.", nameof(m));
         var strokes = m.Strokes?.Strokes ?? [];
-        var ok = m.Tool switch
+        var ok = m.Tool.Shape() switch
         {
             _ when m.Tool.IsTextMarkup() => strokes.Count > 0 && strokes.All(s => s.Count == 4),
             AnnotationTool.Line or AnnotationTool.Arrow => strokes.Count > 0 && strokes[0].Count >= 2,
@@ -42,6 +42,8 @@ internal sealed partial class PdfAnnotationService
             _ => true, // Ellipse: the rect
         };
         if (!ok) throw new ArgumentException($"Not enough geometry for a {m.Tool} annotation.", nameof(m));
+        if (m.Tool.IsMeasure() && m.Measure is not { IsValid: true })
+            throw new ArgumentException($"A {m.Tool} annotation needs a valid scale.", nameof(m));
     }
 
     // ── Page frame ────────────────────────────────────────────────────────────
@@ -117,7 +119,7 @@ internal sealed partial class PdfAnnotationService
 
     // ── Write ─────────────────────────────────────────────────────────────────
 
-    private static readonly string[] GeometryKeys = ["/QuadPoints", "/L", "/LE", "/Vertices", "/InkList", "/IC", "/Name", "/BS", "/Border", "/AP", "/RD"];
+    private static readonly string[] GeometryKeys = ["/QuadPoints", "/L", "/LE", "/Vertices", "/InkList", "/IC", "/Name", "/BS", "/Border", "/AP", "/RD", "/IT", "/Measure"];
 
     private static void WriteMarkup(PdfDocument doc, PdfPage page, AnnotationInputModel m, string? author, string? id)
     {
@@ -144,7 +146,8 @@ internal sealed partial class PdfAnnotationService
         }
         foreach (var key in GeometryKeys) a.Elements.Remove(key);
 
-        a.Elements.SetName("/Subtype", m.Tool switch
+        var shape = m.Tool.Shape();
+        a.Elements.SetName("/Subtype", shape switch
         {
             AnnotationTool.Underline => "/Underline",
             AnnotationTool.StrikeOut => "/StrikeOut",
@@ -170,6 +173,12 @@ internal sealed partial class PdfAnnotationService
             tag.Elements["/Text"] = new PdfString(m.Text, PdfStringEncoding.Unicode);
             if (!string.IsNullOrWhiteSpace(m.Subtitle)) tag.Elements["/Sub"] = new PdfString(m.Subtitle, PdfStringEncoding.Unicode);
         }
+        if (m.Measure is { } scale && m.Tool.IsMeasure())
+        {
+            tag.Elements["/Scale"] = new PdfArray(doc, Exact(scale.PageLength), Exact(scale.RealLength));
+            tag.Elements["/PU"] = new PdfName("/" + scale.PageUnit);
+            tag.Elements["/RU"] = new PdfName("/" + scale.RealUnit);
+        }
         a.Elements[AnnotKey] = tag;
 
         var width = Math.Max(0.25, m.LineWidth);
@@ -178,8 +187,9 @@ internal sealed partial class PdfAnnotationService
         ap.Append("q ").Append(frame.Cm()).Append(" /GS0 gs ").Append(rgb).Append(" RG ");
         double[] box; // visual points: left top right bottom
         var needsFont = false;
+        IReadOnlyList<(double X, double Y)> measured = [];
 
-        switch (m.Tool)
+        switch (shape)
         {
             case var t when t.IsTextMarkup():
             {
@@ -205,6 +215,18 @@ internal sealed partial class PdfAnnotationService
                       .Append(" l ").Append(F(head[1].X)).Append(' ').Append(F(head[1].Y)).Append(" l S ");
                     pts.AddRange(head);
                 }
+                if (m.Tool.IsMeasure())
+                {
+                    // A dimension line: a short tick across each end.
+                    measured = [p1, p2];
+                    a.Elements["/LE"] = new PdfArray(doc, new PdfName("/Butt"), new PdfName("/Butt"));
+                    foreach (var tick in EndTicks(p1, p2, Math.Max(6, width * 4)))
+                    {
+                        ap.Append(F(tick.From.X)).Append(' ').Append(F(tick.From.Y)).Append(" m ").Append(F(tick.To.X)).Append(' ').Append(F(tick.To.Y)).Append(" l S ");
+                        pts.Add(tick.From);
+                        pts.Add(tick.To);
+                    }
+                }
                 a.Elements["/BS"] = Border(width);
                 box = Bounds(pts, width / 2 + 1);
                 break;
@@ -215,9 +237,10 @@ internal sealed partial class PdfAnnotationService
                 a.Elements["/Vertices"] = RealArray(doc, pts.SelectMany(p => Raw(frame, p)).ToArray());
                 ap.Append(F(width)).Append(" w 1 J 1 j ");
                 PolylinePath(ap, pts);
-                var fill = m.Tool == AnnotationTool.Polygon && m.FillHex is not null;
+                var fill = shape == AnnotationTool.Polygon && m.FillHex is not null;
                 if (fill) SetFill(doc, a, ap, m.FillHex!);
-                ap.Append(m.Tool == AnnotationTool.Polygon ? (fill ? "b " : "s ") : "S ");
+                ap.Append(shape == AnnotationTool.Polygon ? (fill ? "b " : "s ") : "S ");
+                measured = pts;
                 a.Elements["/BS"] = Border(width);
                 box = Bounds(pts, width / 2 + 1);
                 break;
@@ -257,11 +280,93 @@ internal sealed partial class PdfAnnotationService
                 break;
             }
         }
+        if (m.Tool.IsMeasure())
+        {
+            box = WriteMeasure(doc, a, ap, m, measured, rgb, width, box);
+            needsFont = true;
+        }
         ap.Append('Q');
 
         var rect = frame.RawBox(box[0], box[1], box[2], box[3]);
         a.Elements["/Rect"] = RealArray(doc, rect);
         a.Elements["/AP"] = new PdfDictionary(doc) { Elements = { ["/N"] = Appearance(doc, rect, ap.ToString(), opacity, needsFont).Reference } };
+    }
+
+    // ── Measurements ──────────────────────────────────────────────────────────
+
+    private const double MeasureLabelSize = 9; // points
+
+    /// <summary>
+    /// What makes a line, polyline or polygon a measurement other readers understand: the measured value as /Contents,
+    /// the dimension intent (/IT) and the /Measure dictionary with the scale and the unit (ISO 32000-1, 12.9). The value is
+    /// worked out from the geometry (<paramref name="points"/>, visual points) every time, so a moved or resized
+    /// measurement reads right. It is also drawn beside the shape; returns <paramref name="box"/> grown to hold it.
+    /// </summary>
+    private static double[] WriteMeasure(PdfDocument doc, PdfDictionary a, StringBuilder ap, AnnotationInputModel m,
+        IReadOnlyList<(double X, double Y)> points, string rgb, double width, double[] box)
+    {
+        var scale = m.Measure!;
+        var polygon = m.Tool == AnnotationTool.MeasureArea;
+        var label = scale.Describe(m.Tool, points);
+        a.Elements["/Contents"] = new PdfString(label, PdfStringEncoding.Unicode);
+        a.Elements.SetName("/IT", m.Tool switch
+        {
+            AnnotationTool.MeasureDistance => "/LineDimension",
+            AnnotationTool.MeasurePerimeter => "/PolyLineDimension",
+            _ => "/PolygonDimension",
+        });
+
+        PdfArray Format(string unit, double factor)
+        {
+            var nf = new PdfDictionary(doc);
+            nf.Elements.SetName("/Type", "/NumberFormat");
+            nf.Elements["/U"] = new PdfString(unit, PdfStringEncoding.Unicode);
+            nf.Elements["/C"] = Exact(factor);
+            nf.Elements.SetInteger("/D", 100); // two decimals
+            return new PdfArray(doc, nf);
+        }
+        var symbol = scale.RealUnit.Symbol();
+        var measure = new PdfDictionary(doc);
+        measure.Elements.SetName("/Type", "/Measure");
+        measure.Elements.SetName("/Subtype", "/RL");
+        measure.Elements["/R"] = new PdfString(scale.Ratio(CultureInfo.InvariantCulture), PdfStringEncoding.Unicode);
+        measure.Elements["/X"] = Format(symbol, scale.UnitsPerPoint); // user space (points) → the real unit
+        measure.Elements["/D"] = Format(symbol, 1);
+        measure.Elements["/A"] = Format(symbol + "²", 1);
+        a.Elements["/Measure"] = measure;
+
+        var text = WinAnsi(label);
+        var textWidth = TextWidth(text) * MeasureLabelSize;
+        var (cx, cy) = MeasureGeometry.LabelCentre(polygon, points, textWidth, MeasureLabelSize, width / 2 + 2);
+        ap.Append(rgb).Append(" rg ");
+        Text(ap, text, MeasureLabelSize, cx - textWidth / 2, cy + MeasureLabelSize * 0.36);
+        return
+        [
+            Math.Min(box[0], cx - textWidth / 2 - 1), Math.Min(box[1], cy - MeasureLabelSize / 2 - 1),
+            Math.Max(box[2], cx + textWidth / 2 + 1), Math.Max(box[3], cy + MeasureLabelSize / 2 + 1),
+        ];
+    }
+
+    /// <summary>A number written with all the digits a scale needs (a <see cref="PdfReal"/> keeps only a few decimals).</summary>
+    private static PdfLiteral Exact(double value) => new(value.ToString("0.############", CultureInfo.InvariantCulture));
+
+    /// <summary>The ticks across the two ends of a dimension line, <paramref name="length"/> long.</summary>
+    internal static ((double X, double Y) From, (double X, double Y) To)[] EndTicks((double X, double Y) from, (double X, double Y) to, double length)
+    {
+        var len = Math.Sqrt(Math.Pow(to.X - from.X, 2) + Math.Pow(to.Y - from.Y, 2));
+        if (len <= 0) return [];
+        var (nx, ny) = (-(to.Y - from.Y) / len * length / 2, (to.X - from.X) / len * length / 2);
+        return [((from.X - nx, from.Y - ny), (from.X + nx, from.Y + ny)), ((to.X - nx, to.Y - ny), (to.X + nx, to.Y + ny))];
+    }
+
+    private static MeasureScale? ReadScale(PdfDictionary tag)
+    {
+        if (Resolve(tag.Elements["/Scale"]) is not PdfArray { Elements.Count: 2 } s
+            || !Enum.TryParse<MeasureUnit>(tag.Elements.GetName("/PU").TrimStart('/'), out var pageUnit)
+            || !Enum.TryParse<MeasureUnit>(tag.Elements.GetName("/RU").TrimStart('/'), out var realUnit))
+            return null;
+        var scale = new MeasureScale(Number(s.Elements[0]), pageUnit, Number(s.Elements[1]), realUnit);
+        return scale.IsValid ? scale : null;
     }
 
     /// <summary>The markup annotation of this service with /NM <paramref name="id"/>, if the page has it.</summary>
@@ -587,13 +692,16 @@ internal sealed partial class PdfAnnotationService
         }
 
         PdfStrokes? strokes = null;
+        var shape = tool.Shape();
+        var scale = tool.IsMeasure() ? ReadScale(tag) : null;
+        if (tool.IsMeasure() && scale is null) return null; // not a measurement we can redraw
         if (tool.IsTextMarkup())
         {
             var pts = Points(Resolve(e["/QuadPoints"]) as PdfArray);
             strokes = new PdfStrokes(pts.Chunk(4).Where(q => q.Length == 4));
         }
-        else if (tool is AnnotationTool.Line or AnnotationTool.Arrow) strokes = new PdfStrokes([Points(Resolve(e["/L"]) as PdfArray)]);
-        else if (tool is AnnotationTool.Polygon or AnnotationTool.Polyline) strokes = new PdfStrokes([Points(Resolve(e["/Vertices"]) as PdfArray)]);
+        else if (shape is AnnotationTool.Line or AnnotationTool.Arrow) strokes = new PdfStrokes([Points(Resolve(e["/L"]) as PdfArray)]);
+        else if (shape is AnnotationTool.Polygon or AnnotationTool.Polyline) strokes = new PdfStrokes([Points(Resolve(e["/Vertices"]) as PdfArray)]);
         else if (tool == AnnotationTool.Ink && Resolve(e["/InkList"]) is PdfArray ink)
             strokes = new PdfStrokes(ink.Elements.Select(Resolve).OfType<PdfArray>().Select(Points));
 
@@ -622,7 +730,8 @@ internal sealed partial class PdfAnnotationService
             FillHex = Hex(Resolve(e["/IC"]) as PdfArray),
             Opacity = e.ContainsKey("/CA") ? Number(e["/CA"]) : 1,
             LineWidth = bs is not null && bs.Elements.ContainsKey("/W") ? Number(bs.Elements["/W"]) : 1,
-            Text = tag.Elements.GetString("/Text"),
+            Text = tool.IsMeasure() ? e.GetString("/Contents") : tag.Elements.GetString("/Text"),
+            Measure = scale,
             Subtitle = tag.Elements.ContainsKey("/Sub") ? tag.Elements.GetString("/Sub") : null,
             StampName = tool == AnnotationTool.Stamp && e.ContainsKey("/Name") ? StampName(e.GetName("/Name")) : null,
         };

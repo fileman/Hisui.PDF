@@ -15,12 +15,12 @@ internal static class ToolStyles
     public static bool Has(AnnotationTool tool) => tool is AnnotationTool.Highlight or AnnotationTool.Rectangle
         or AnnotationTool.Underline or AnnotationTool.StrikeOut or AnnotationTool.Squiggly
         or AnnotationTool.Line or AnnotationTool.Arrow or AnnotationTool.Polyline or AnnotationTool.Ink
-        or AnnotationTool.Ellipse or AnnotationTool.Polygon;
+        or AnnotationTool.Ellipse or AnnotationTool.Polygon || tool.IsMeasure();
 
     public static bool HasOpacity(AnnotationTool tool) => Has(tool) && tool != AnnotationTool.Rectangle;
 
     public static bool HasLineWidth(AnnotationTool tool) => tool is AnnotationTool.Rectangle or AnnotationTool.Line
-        or AnnotationTool.Arrow or AnnotationTool.Polyline or AnnotationTool.Ink or AnnotationTool.Ellipse or AnnotationTool.Polygon;
+        or AnnotationTool.Arrow or AnnotationTool.Polyline or AnnotationTool.Ink or AnnotationTool.Ellipse or AnnotationTool.Polygon || tool.IsMeasure();
 
     public static bool HasFill(AnnotationTool tool) => tool is AnnotationTool.Rectangle or AnnotationTool.Ellipse or AnnotationTool.Polygon;
 
@@ -41,6 +41,7 @@ internal static class ToolStyles
         AnnotationTool.Rectangle => new() { Tool = tool, ColorHex = "#FF0000", Opacity = 0.4 },
         AnnotationTool.Underline => new() { Tool = tool, ColorHex = "#0000FF", Opacity = 1.0 },
         AnnotationTool.Squiggly => new() { Tool = tool, ColorHex = "#00A000", Opacity = 1.0 },
+        _ when tool.IsMeasure() => new() { Tool = tool, ColorHex = "#FF0000", Opacity = 1.0, LineWidth = 1 }, // a thin dimension line
         _ => new() { Tool = tool, ColorHex = "#FF0000", Opacity = 1.0 },
     };
 }
