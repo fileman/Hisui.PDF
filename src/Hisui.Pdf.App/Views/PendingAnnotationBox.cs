@@ -264,7 +264,7 @@ public sealed class PendingAnnotationBox : Border
                 new Typeface(CellFamily, style, weight), fontPx, Brushes.Black).WidthIncludingTrailingWhitespace;
             _editor.LetterSpacing = pitchPx - advance;
             _overlay.Configure(_editor.Text ?? string.Empty, fontPx, pitchPx, pad, weight, style, fg,
-                new SolidColorBrush(Color.FromArgb(77, 0x1E, 0x90, 0xFF)));
+                new SolidColorBrush(Color.FromArgb(77, 0x0F, 0x6E, 0x56)));
             _overlay.IsVisible = true;
         }
         else

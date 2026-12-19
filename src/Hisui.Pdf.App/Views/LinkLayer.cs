@@ -21,7 +21,7 @@ public sealed class LinkLayer : Canvas
         set => SetValue(PageProperty, value);
     }
 
-    private static readonly IBrush HoverFill = new SolidColorBrush(Color.FromArgb(0x26, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush HoverFill = new SolidColorBrush(Color.FromArgb(0x26, 0x0F, 0x6E, 0x56));
     private MainViewModel? _vm;
     private PageItemViewModel? _subscribed;
     private Size _builtFor;
