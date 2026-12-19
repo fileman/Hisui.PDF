@@ -54,6 +54,10 @@ public sealed class AppSettings
     public double? ViewBarX { get; set; }
     public double? ViewBarY { get; set; }
 
+    /// <summary>Thumbnail size in the Pages panel, as a scale of the standard 96×130 box
+    /// (<see cref="ViewModels.ThumbnailSizes"/>: 0.75 to 2). Shared by every tab and window.</summary>
+    public double ThumbnailSize { get; set; } = 1;
+
     /// <summary>Closing the last tab asks before closing the application.</summary>
     public bool ConfirmCloseLastTab { get; set; } = true;
 

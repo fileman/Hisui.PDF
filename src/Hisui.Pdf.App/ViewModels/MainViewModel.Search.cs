@@ -51,6 +51,48 @@ public partial class MainViewModel
 
     private bool HasMatches => _results.Count > 0;
 
+    /// <summary>One row per match, in match order, for the find widget's results list (virtualized in the view).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowSearchResultsList))]
+    private IReadOnlyList<SearchResultRow> _searchResults = [];
+
+    /// <summary>The find widget's "results list" toggle; the list itself shows only while there are matches.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowSearchResultsList))]
+    private bool _isSearchResultsVisible;
+
+    public bool ShowSearchResultsList => IsSearchResultsVisible && SearchResults.Count > 0;
+
+    /// <summary>
+    /// The current match's row (-1 with no matches): the list's selection. Set by the list when the user picks a row,
+    /// which goes to that match. A list that clears its selection (it does while its rows are replaced) changes nothing.
+    /// </summary>
+    public int CurrentSearchResultIndex
+    {
+        get => _currentMatch;
+        set => GoToSearchResult(value);
+    }
+
+    /// <summary>Makes match <paramref name="index"/> the current one and shows it (also when it already is: the user
+    /// may have scrolled away from it).</summary>
+    public void GoToSearchResult(int index)
+    {
+        if ((uint)index >= (uint)_results.Count) return;
+        var changed = index != _currentMatch;
+        _currentMatch = index;
+        SearchSummary = _loc.Format("Search.Count", _currentMatch + 1, _results.Count);
+        if (changed) OnPropertyChanged(nameof(CurrentSearchResultIndex));
+        _ = NavigateToCurrentMatchAsync();
+    }
+
+    /// <summary>Rebuilds the rows after <see cref="_results"/> changed (new search, replace, marks, cleared).</summary>
+    private void PublishSearchResults()
+    {
+        SearchResults = _results.Count == 0 ? [] : _results.Select(SearchResultRow.From).ToList();
+        // After the rows: replacing them clears the list's selection, and this puts it on the current match again.
+        OnPropertyChanged(nameof(CurrentSearchResultIndex));
+    }
+
     // Changing an option invalidates the "same query → cycle" shortcut so the next Enter re-runs the search.
     partial void OnSearchMatchCaseChanged(bool value) => _lastSearchSignature = null;
     partial void OnSearchWholeWordChanged(bool value) => _lastSearchSignature = null;
@@ -82,6 +124,7 @@ public partial class MainViewModel
         _currentMatch = _results.Count == 0 ? -1 : (uint)select < (uint)_results.Count ? select : 0;
         NextMatchCommand.NotifyCanExecuteChanged();
         PrevMatchCommand.NotifyCanExecuteChanged();
+        PublishSearchResults();
 
         if (_results.Count == 0)
         {
@@ -210,9 +253,7 @@ public partial class MainViewModel
     private void MoveMatch(int delta)
     {
         if (_results.Count == 0) return;
-        _currentMatch = (_currentMatch + delta + _results.Count) % _results.Count;
-        SearchSummary = _loc.Format("Search.Count", _currentMatch + 1, _results.Count);
-        _ = NavigateToCurrentMatchAsync();
+        GoToSearchResult((_currentMatch + delta + _results.Count) % _results.Count);
     }
 
     private async Task NavigateToCurrentMatchAsync()
@@ -278,6 +319,7 @@ public partial class MainViewModel
         _lastSearchSignature = null;
         NextMatchCommand.NotifyCanExecuteChanged();
         PrevMatchCommand.NotifyCanExecuteChanged();
+        PublishSearchResults();
         SearchSummary = summary;
         if (marks.Count > 0) _ = NavigateToCurrentMatchAsync();
         else RecomputeHighlights();
@@ -293,7 +335,25 @@ public partial class MainViewModel
         SearchSummary = string.Empty;
         NextMatchCommand.NotifyCanExecuteChanged();
         PrevMatchCommand.NotifyCanExecuteChanged();
+        PublishSearchResults();
     }
+}
+
+/// <summary>
+/// A match in the results list: its page (1-based) and the match with the text around it. <see cref="Before"/> and
+/// <see cref="After"/> are empty for marks that carry no context (comparison, redaction preview).
+/// </summary>
+public sealed record SearchResultRow(int Index, int PageNumber, string Before, string Match, string After)
+{
+    public static SearchResultRow From(TextSearchResult result, int index) =>
+        new(index, result.PageIndex + 1, OneLine(result.ContextBefore), OneLine(result.MatchedText), OneLine(result.ContextAfter));
+
+    /// <summary>The whole snippet as plain text (screen readers, tooltips).</summary>
+    public string Text => Before + Match + After;
+
+    // A row is one line: a match or context holding a line break would otherwise make its row taller.
+    private static string OneLine(string text) =>
+        text.AsSpan().IndexOfAny('\r', '\n') < 0 ? text : text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
 }
 
 /// <summary>A single search-match rectangle in preview pixel coordinates.</summary>

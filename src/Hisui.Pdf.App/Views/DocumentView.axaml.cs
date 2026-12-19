@@ -88,6 +88,7 @@ public partial class DocumentView : UserControl
         viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
         viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
         viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
+        viewModel.PromptSplitAsync = prompt => PageToolDialogs.SplitAsync(Owner, prompt);
         viewModel.PromptImageImportAsync = title => CreateExportDialogs.ImageImportAsync(Owner, title);
         viewModel.PromptScanAsync = (scanner, prompt) => ScanDialog.ShowAsync(Owner, scanner, prompt);
         viewModel.PromptPageImageExportAsync = prompt => CreateExportDialogs.PageImageExportAsync(Owner, prompt);
@@ -120,6 +121,9 @@ public partial class DocumentView : UserControl
             {
                 case nameof(MainViewModel.IsToolPanelOpen) or nameof(MainViewModel.IsThumbnailPanelOpen):
                     ApplyPanelLayout();
+                    break;
+                case nameof(MainViewModel.ThumbnailSize):
+                    ApplyThumbnailSize(viewModel);
                     break;
                 case nameof(MainViewModel.IsFullScreen):
                     ApplyPanelLayout();
@@ -171,11 +175,39 @@ public partial class DocumentView : UserControl
         StartupMarks.MarkWhenRendered("page", this, StartupMarks.PageRendered);
     }
 
-    // Item height: 130 thumbnail + 6 gap + ~16 label + 10 padding + 4 selection border.
-    private const double ThumbItemHeight = 166;
+    // The thumbnail size the panel's column was last laid out for.
+    private double _thumbSizeApplied = ThumbnailSizes.Default;
 
-    // The least width a thumbnail column takes: the 96 px box plus its padding and selection border.
-    private const double ThumbColumnWidth = 112;
+    /// <summary>The thumbnail size changed (here or in another tab): the panel keeps room for one whole column. A panel
+    /// still at its own width follows the size both ways; one the splitter widened only grows when it must.</summary>
+    private void ApplyThumbnailSize(MainViewModel vm)
+    {
+        var (old, size) = (_thumbSizeApplied, vm.ThumbnailSize);
+        _thumbSizeApplied = size;
+        var column = BodyGrid.ColumnDefinitions[2];
+        if (vm.ShowChrome && vm.IsThumbnailPanelOpen)
+        {
+            var current = column.Width.Value;
+            var followed = Math.Abs(current - ThumbnailSizes.PanelWidth(old)) < 0.5;
+            column.MinWidth = ThumbnailSizes.PanelMinWidth(size);
+            column.Width = new GridLength(followed ? ThumbnailSizes.PanelWidth(size) : Math.Max(current, column.MinWidth));
+        }
+        UpdateThumbLayout();
+        // The rows moved under the viewport: keep the current page in sight.
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (vm.SelectedPage is { } page && vm.Pages.Contains(page)) ThumbList.ScrollIntoView(page);
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
+    // Ctrl+wheel over the thumbnails changes their size (as it zooms the page over the page).
+    private void OnThumbWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || !e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
+        var command = e.Delta.Y > 0 ? vm.LargerThumbnailsCommand : e.Delta.Y < 0 ? vm.SmallerThumbnailsCommand : null;
+        if (command?.CanExecute(null) == true) command.Execute(null);
+        e.Handled = true; // never scroll the list with Ctrl held, at the size limits either
+    }
 
     private void UpdateThumbLayout()
     {
@@ -187,9 +219,9 @@ public partial class DocumentView : UserControl
         if (list.Bounds.Width <= 0) return;
 
         // One column at the panel's own width, so the document keeps the room; more once the splitter makes space
-        // for them. A short document that fits in one column stays in one at any width.
-        var fits = vm.Pages.Count * ThumbItemHeight <= list.Bounds.Height;
-        var columns = fits ? 1 : Math.Max(1, (int)(list.Bounds.Width / ThumbColumnWidth));
+        // for them at the size the user chose. A short document that fits in one column stays in one at any width.
+        var fits = vm.Pages.Count * ThumbnailSizes.ItemHeight(vm.ThumbnailSize) <= list.Bounds.Height;
+        var columns = fits ? 1 : Math.Max(1, (int)(list.Bounds.Width / ThumbnailSizes.ColumnWidth(vm.ThumbnailSize)));
         wrap.ItemWidth = Math.Floor(list.Bounds.Width / columns);
     }
 
@@ -200,7 +232,8 @@ public partial class DocumentView : UserControl
         var cols = BodyGrid.ColumnDefinitions;
         var chrome = vm.ShowChrome;
         var thumbs = chrome && vm.IsThumbnailPanelOpen;
-        var thumbWidth = 152.0;
+        _thumbSizeApplied = vm.ThumbnailSize;
+        var thumbWidth = ThumbnailSizes.PanelWidth(vm.ThumbnailSize);
         if (!chrome && !_chromeHidden)
         {
             _chromeHidden = true;
@@ -217,7 +250,7 @@ public partial class DocumentView : UserControl
         // (tab switch, split pane, other window); its DataContext is inherited from the view.
         if (vm.IsToolPanelOpen)
             ToolPanelHost.Child ??= ((Avalonia.Controls.Templates.IDataTemplate)ToolPanelHost.Resources["ToolPanelTemplate"]!).Build(vm);
-        cols[2].MinWidth = thumbs ? 140 : 0;
+        cols[2].MinWidth = thumbs ? ThumbnailSizes.PanelMinWidth(vm.ThumbnailSize) : 0;
         cols[2].Width = new GridLength(thumbs ? thumbWidth : 0);
         cols[3].Width = new GridLength(thumbs ? 5 : 0);
         PlaceViewBar(); // full screen: the docked bar gives its strip back to the page
@@ -254,6 +287,7 @@ public partial class DocumentView : UserControl
                 tvm.PageSelectionRequested += pages => SelectThumbs(thumbs, pages);
             }
             WireThumbDrag(thumbs);
+            thumbs.AddHandler(PointerWheelChangedEvent, OnThumbWheel, RoutingStrategies.Tunnel);
         }
 
         // Track the scroll viewport (for fit-width/height) and handle the wheel (Ctrl = zoom, edge = page flip).
@@ -630,6 +664,15 @@ public partial class DocumentView : UserControl
     {
         if (command.CanExecute(null)) command.Execute(null);
         e.Handled = true;
+    }
+
+    /// <summary>A click on a row of the find results goes to its match, also when it is already the current one
+    /// (the selection does not change then, so the binding alone would do nothing).</summary>
+    private void OnSearchResultReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.InitialPressMouseButton == MouseButton.Left && DataContext is MainViewModel vm && sender is ListBox list
+            && (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true) is { } item)
+            vm.GoToSearchResult(list.IndexFromContainer(item));
     }
 
     private void OnFindClick(object? sender, RoutedEventArgs e)
