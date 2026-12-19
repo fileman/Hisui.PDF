@@ -58,8 +58,16 @@ public class CommentIconClickTests(UiSession ui)
         }
         finally
         {
+            // Closing is asynchronous (the window asks about unsaved changes first): wait until it is gone, so the next
+            // test does not find this window still in MainWindow's static list.
+            // The comment is unsaved, and closing would ask what to do with it (a dialog that never goes away here).
+            var closing = (MainViewModel)window.CurrentView!.DataContext!;
+            if (closing.UndoCommand.CanExecute(null)) closing.UndoCommand.Execute(null);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
             window.Close();
-            Ui.Settle(window);
+            for (var i = 0; i < 1000 && !closed; i++) { Ui.Settle(window, 1); await Task.Delay(10); }
+            Assert.True(closed, "MainWindow did not close");
         }
     });
 
