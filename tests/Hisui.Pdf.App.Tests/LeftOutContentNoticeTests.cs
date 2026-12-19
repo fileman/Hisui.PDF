@@ -102,7 +102,8 @@ public class LeftOutContentNoticeTests(UiSession ui)
                     await vm.ExtractSelectedCommand.ExecuteAsync(null);
                     break;
                 case "split":
-                    await vm.SplitToSinglePagesCommand.ExecuteAsync(null);
+                    vm.PromptSplitAsync = _ => Task.FromResult<SplitChoice?>(new SplitChoice(SplitMode.SinglePages));
+                    await vm.SplitCommand.ExecuteAsync(null);
                     break;
                 case "delete and save":
                     vm.SelectedPage = vm.Pages[left];

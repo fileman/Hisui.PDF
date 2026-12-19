@@ -130,6 +130,125 @@ internal sealed class PdfPageService : IPdfPageService
             cancellationToken);
     }
 
+    public Task<IReadOnlyList<byte[]>> SplitRangesAsync(byte[] pdf, IReadOnlyList<PageSpan> parts, CancellationToken cancellationToken = default,
+        LeftOutContentReport? report = null)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        ArgumentNullException.ThrowIfNull(parts);
+        if (parts.Count == 0) throw new ArgumentException("No parts.", nameof(parts));
+        return Task.Run<IReadOnlyList<byte[]>>(
+            () =>
+            {
+                using var input = OpenCutSource(pdf, cancellationToken);
+                foreach (var part in parts)
+                    if (part.First < 0 || part.Last >= input.PageCount || part.First > part.Last)
+                        throw new ArgumentOutOfRangeException(
+                            nameof(parts), $"Pages {part.First}..{part.Last} are out of range (0..{input.PageCount - 1}).");
+                // One reach map for every part, with witnesses sized for the small parts (the others walk the pages left out).
+                PageImport.SourceIndex? index = null;
+                if (parts.Any(p => p.Count < input.PageCount))
+                {
+                    var small = parts.Where(p => p.Count <= MaxPagesPerChunkWithWitnesses).Select(p => p.Count).DefaultIfEmpty(-1).Max();
+                    index = new PageImport.SourceIndex(input, small + 1, cancellationToken);
+                    report?.Add(0, index.Work);
+                }
+                var layers = new PageImport.OptionalContentCarrier();
+                var files = new List<byte[]>(parts.Count);
+                foreach (var part in parts)
+                {
+                    var built = BuildPart(input, part, index, layers, cancellationToken);
+                    TraceLeaky(built.KeptWhole, built.Work, report);
+                    files.Add(built.Pdf);
+                }
+                return files;
+            },
+            cancellationToken);
+    }
+
+    public Task<IReadOnlyList<SplitChunk>> SplitByMaxSizeAsync(byte[] pdf, long maxBytes, CancellationToken cancellationToken = default,
+        LeftOutContentReport? report = null)
+    {
+        ArgumentNullException.ThrowIfNull(pdf);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        return Task.Run<IReadOnlyList<SplitChunk>>(
+            () =>
+            {
+                using var input = OpenCutSource(pdf, cancellationToken);
+                var count = input.PageCount;
+                var index = count > 1 ? new PageImport.SourceIndex(input, MaxPagesPerChunkWithWitnesses + 1, cancellationToken) : null;
+                report?.Add(0, index?.Work ?? 0);
+                var layers = new PageImport.OptionalContentCarrier();
+                var chunks = new List<SplitChunk>();
+                // A file's size is not the sum of its pages' (they share fonts and images), so each candidate is built
+                // and measured: doubling steps from the last page that fits, then a bisection up to the first that does not.
+                (byte[] Pdf, int KeptWhole, long Work) Build(int first, int last)
+                {
+                    var built = BuildPart(input, new PageSpan(first, last), index, layers, cancellationToken);
+                    report?.Add(0, built.Work);
+                    return built;
+                }
+                for (var start = 0; start < count;)
+                {
+                    var best = Build(start, start); // a page alone, however large
+                    var last = start;
+                    if (best.Pdf.LongLength <= maxBytes)
+                    {
+                        var tooMany = count; // the first end known not to fit (count: none)
+                        for (var step = 1; last + 1 < count; step *= 2)
+                        {
+                            var end = Math.Min(last + step, count - 1);
+                            var trial = Build(start, end);
+                            if (trial.Pdf.LongLength > maxBytes)
+                            {
+                                tooMany = end;
+                                break;
+                            }
+                            (best, last) = (trial, end);
+                        }
+                        for (int low = last + 1, high = tooMany - 1; low <= high;)
+                        {
+                            var middle = low + (high - low) / 2;
+                            var trial = Build(start, middle);
+                            if (trial.Pdf.LongLength > maxBytes) high = middle - 1;
+                            else
+                            {
+                                (best, last) = (trial, middle);
+                                low = middle + 1;
+                            }
+                        }
+                    }
+                    TraceLeaky(best.KeptWhole, 0, report);
+                    chunks.Add(new SplitChunk(new PageSpan(start, last), best.Pdf));
+                    start = last + 1;
+                }
+                return chunks;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>One file of a split: the pages of <paramref name="part"/> alone, the others cut off for the copy (the cut
+    /// is undone before returning, so the next part starts from the source as it was).</summary>
+    private static (byte[] Pdf, int KeptWhole, long Work) BuildPart(PdfDocument input, PageSpan part, PageImport.SourceIndex? index,
+        PageImport.OptionalContentCarrier layers, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var output = new PdfDocument();
+        output.Info.CopyFrom(input.Info);
+        using var cut = PageImport.CutPathsToPagesLeftOut(input, Enumerable.Range(part.First, part.Count), cancellationToken, index: index);
+        using (layers.Mark(input, cut, cancellationToken))
+            for (var i = part.First; i <= part.Last; i++)
+                AddPageSafe(output, input.Pages[i]);
+        layers.Carry(output);
+        return (Save(output), cut.LeakyPages.Count, cut.Work);
+    }
+
+    private static void TraceLeaky(int keptWhole, long work, LeftOutContentReport? report)
+    {
+        report?.Add(keptWhole, work);
+        if (keptWhole > 0)
+            System.Diagnostics.Trace.TraceWarning($"Hisui.Pdf: {keptWhole} kept page(s) share content they may not use with a page left out; kept whole.");
+    }
+
     public Task<byte[]> BuildFromSessionAsync(PdfDocumentSession session, CancellationToken cancellationToken = default,
         LeftOutContentReport? report = null) =>
         BuildAsync(session, applyCrops: true, cancellationToken, report);

@@ -989,7 +989,7 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Extract}" />
                                     </StackPanel>
                                 </Button>
-                                <Button Classes="ribbon-small" Command="{Binding SplitToSinglePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Split.Tooltip}">
+                                <Button Classes="ribbon-small" Command="{Binding SplitCommand}" ToolTip.Tip="{loc:Tr Cmd.Split.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconSplit}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Split}" />

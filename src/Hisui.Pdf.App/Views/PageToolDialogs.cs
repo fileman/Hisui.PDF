@@ -197,6 +197,61 @@ internal static class PageToolDialogs
             fileFrom is null ? 0 : Int(fileFrom) - 1, fileTo is null ? Math.Max(0, prompt.FilePageCount - 1) : Int(fileTo) - 1);
     }
 
+    // ── Split ────────────────────────────────────────────────────────────────
+
+    public static async Task<SplitChoice?> SplitAsync(Window owner, SplitPrompt prompt)
+    {
+        var loc = Localizer.Instance;
+        var dialog = new FormDialog(loc["Split.Title"], 500);
+        dialog.AddText(loc.Format("Split.Intro", prompt.PageCount), hint: true);
+
+        RadioButton Mode(string text, bool isChecked = false) => dialog.Add(null, new RadioButton { Content = text, GroupName = "splitMode", IsChecked = isChecked });
+        T Indented<T>(T control) where T : Control
+        {
+            control.Margin = new Thickness(24, 0, 0, 0);
+            return control;
+        }
+
+        var single = Mode(loc["Split.SinglePages"], isChecked: true);
+
+        var byRanges = Mode(loc["Split.Ranges"]);
+        var ranges = dialog.Add(null, Indented(new TextBox { Name = "SplitRanges", PlaceholderText = "1-3, 4-10" }));
+        Indented(dialog.AddText(loc["Split.RangesHint"], hint: true));
+        ranges.GotFocus += (_, _) => byRanges.IsChecked = true;
+
+        var everyN = Mode(loc["Split.EveryN"]);
+        var perFile = Number(Math.Min(2, Math.Max(1, prompt.PageCount)), 1, Math.Max(1, prompt.PageCount));
+        dialog.Add(null, Indented(new StackPanel { Spacing = 3, Children = { new TextBlock { Classes = { "caption" }, Text = loc["Split.PagesPerFile"] }, perFile } }));
+        perFile.HorizontalAlignment = HorizontalAlignment.Left;
+        perFile.GotFocus += (_, _) => everyN.IsChecked = true;
+
+        var byBookmarks = Mode(prompt.BookmarkCount > 0 ? loc.Format("Split.Bookmarks", prompt.BookmarkCount) : loc["Split.BookmarksNone"]);
+        byBookmarks.IsEnabled = prompt.BookmarkCount > 0;
+
+        var bySize = Mode(loc["Split.MaxSize"]);
+        var megabytes = Number(10, (decimal)SplitChoice.MinMegabytes, 100000, "0.##");
+        megabytes.HorizontalAlignment = HorizontalAlignment.Left;
+        dialog.Add(null, Indented(new StackPanel { Spacing = 3, Children = { new TextBlock { Classes = { "caption" }, Text = loc["Split.MaxSizeMb"] }, megabytes } }));
+        Indented(dialog.AddText(loc["Split.MaxSizeHint"], hint: true));
+        megabytes.GotFocus += (_, _) => bySize.IsChecked = true;
+
+        dialog.AddText(loc["Split.Names"], hint: true);
+        var error = dialog.AddText("", hint: true);
+        error.IsVisible = false;
+
+        SplitChoice? choice = null;
+        var ok = await dialog.ShowAsync(owner, loc["Cmd.Split"], () =>
+        {
+            var mode = byRanges.IsChecked == true ? SplitMode.Ranges : everyN.IsChecked == true ? SplitMode.EveryN
+                : byBookmarks.IsChecked == true ? SplitMode.Bookmarks : bySize.IsChecked == true ? SplitMode.MaxSize : SplitMode.SinglePages;
+            choice = SplitChoice.Create(mode, prompt, ranges.Text, Int(perFile), (double)(megabytes.Value ?? 0), out var errorKey);
+            error.IsVisible = choice is null;
+            if (choice is null) error.Text = loc.Format(errorKey!, prompt.PageCount);
+            return choice is not null;
+        });
+        return ok ? choice : null;
+    }
+
     // ── Replace ──────────────────────────────────────────────────────────────
 
     public static async Task<ReplaceChoice?> ReplaceAsync(Window owner, ReplacePrompt prompt)
