@@ -43,12 +43,13 @@ public partial class MainViewModel
     /// the page's comment icons are clickable then (they open the panel on the comment), so their places are needed.</summary>
     private async Task RefreshCommentsAsync(bool force = false)
     {
-        if (_session is null) { CommentList = []; _commentsSession = null; return; }
+        if (_session is null) { CommentList = []; _commentsSession = null; RebuildCommentFilters(null); return; }
         if (!force && ReferenceEquals(_commentsSession, _session) && _commentsVersion == _session.Version) return;
         _commentsSession = _session;
         _commentsVersion = _session.Version;
         try
         {
+            var keep = SelectedComment; // read first: a list bound to the comments drops its selection when they change
             var items = new List<CommentItem>();
             foreach (var id in _session.Pages.Select(p => p.SourceDocumentId).Distinct().ToList())
             {
@@ -66,9 +67,7 @@ public partial class MainViewModel
                 }
             }
             CommentList = items.OrderBy(i => i.Page.PageNumber).ToList(); // stable: threads stay together
-            var keep = SelectedComment;
-            SelectedComment = keep is null ? null
-                : CommentList.FirstOrDefault(c => ReferenceEquals(c.Page, keep.Page) && c.Comment.AnnotIndex == keep.Comment.AnnotIndex);
+            RebuildCommentFilters(keep);
         }
         catch (Exception ex)
         {
@@ -85,6 +84,7 @@ public partial class MainViewModel
             RibbonTab = RibbonTab.Comments;
             IsToolPanelOpen = true;
         }
+        if (!VisibleComments.Contains(item)) ClearCommentFilters(); // hidden by a filter: the panel could not show it
         SelectedComment = item;
     }
 

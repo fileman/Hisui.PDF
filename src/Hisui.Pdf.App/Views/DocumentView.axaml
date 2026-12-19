@@ -412,6 +412,13 @@
         <Style Selector="ToggleButton.fw:checked /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
         </Style>
+        <!-- The thumbnail size buttons in the Pages panel's header: small, in the caption's colour. -->
+        <Style Selector="Button.fw.thumb-size">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Foreground" Value="{DynamicResource RibbonCaptionBrush}" />
+        </Style>
         <!-- A view-mode toggle shows its on state (unlike the chevron, whose rotation already does). -->
         <Style Selector="ToggleButton.view-toggle:checked /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource RibbonAccentSoftBrush}" />
@@ -1490,9 +1497,46 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Delete}" />
                                     </StackPanel>
                                 </Button>
+                                <!-- Filters, order and summary export of the list below -->
+                                <StackPanel Spacing="4" IsVisible="{Binding !!CommentList.Count}">
+                                    <TextBlock Classes="panel-caption" Text="{loc:Tr Comments.Filter.Section}" />
+                                    <ComboBox x:Name="CommentAuthorFilter" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              ItemsSource="{Binding CommentAuthorOptions}" SelectedItem="{Binding SelectedCommentAuthor, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Filter.Author}" AutomationProperties.Name="{loc:Tr Comments.Filter.Author}" />
+                                    <ComboBox x:Name="CommentTypeFilter" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              ItemsSource="{Binding CommentTypeOptions}" SelectedItem="{Binding SelectedCommentType, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Filter.Type}" AutomationProperties.Name="{loc:Tr Comments.Filter.Type}" />
+                                    <TextBox x:Name="CommentPageFilterBox" Margin="8,0,4,0" Text="{Binding CommentPageFilter}"
+                                             PlaceholderText="{loc:Tr Comments.Filter.Pages}"
+                                             ToolTip.Tip="{loc:Tr Comments.Filter.Pages.Tooltip}" AutomationProperties.Name="{loc:Tr Comments.Filter.Pages}" />
+                                    <TextBlock Text="{loc:Tr Comments.Filter.PagesInvalid}" TextWrapping="Wrap" FontSize="11" Margin="8,0,4,0"
+                                               Foreground="#C42B1C" IsVisible="{Binding IsCommentPageFilterInvalid}" />
+                                    <ComboBox x:Name="CommentSortBox" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              SelectedIndex="{Binding CommentSortIndex, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Sort}" AutomationProperties.Name="{loc:Tr Comments.Sort}">
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Page}" />
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Date}" />
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Author}" />
+                                    </ComboBox>
+                                    <Button Classes="ribbon-small" Command="{Binding ClearCommentFiltersCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconClose}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Filter.Clear}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding ExportCommentsCommand}" ToolTip.Tip="{loc:Tr Comments.Export.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconExport}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Export}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock x:Name="CommentCountLabel" Classes="dialog-hint" Text="{Binding CommentCountText}" FontSize="11" Margin="8,2,4,0" />
+                                </StackPanel>
                                 <TextBlock Classes="dialog-hint" Text="{loc:Tr Comments.Empty}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
                                            IsVisible="{Binding !CommentList.Count}" />
-                                <ListBox ItemsSource="{Binding CommentList}" SelectedItem="{Binding SelectedComment, Mode=TwoWay}"
+                                <TextBlock x:Name="CommentNoMatchLabel" Classes="dialog-hint" Text="{loc:Tr Comments.NoMatch}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
+                                           IsVisible="{Binding IsCommentFilterResultEmpty}" />
+                                <ListBox x:Name="CommentListBox" ItemsSource="{Binding VisibleComments}" SelectedItem="{Binding SelectedComment, Mode=TwoWay}"
                                          Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:CommentItem">
@@ -1687,9 +1731,22 @@
                         </MultiBinding>
                     </Border.IsVisible>
                     <DockPanel Margin="14,14" IsVisible="{Binding IsDocumentLoaded}">
-                        <TextBlock DockPanel.Dock="Top" Text="{Binding PageCountLabel}"
-                                   FontSize="11" FontWeight="SemiBold" LetterSpacing="1"
-                                   Foreground="{DynamicResource RibbonCaptionBrush}" Margin="2,0,0,12" />
+                        <!-- Header: the page count, and the thumbnail size (also Ctrl+wheel over the list) -->
+                        <DockPanel DockPanel.Dock="Top" Margin="2,-2,-4,10">
+                            <Button x:Name="ThumbLargerButton" DockPanel.Dock="Right" Classes="fw thumb-size"
+                                    Command="{Binding LargerThumbnailsCommand}"
+                                    ToolTip.Tip="{loc:Tr Thumbs.Larger}" AutomationProperties.Name="{loc:Tr Thumbs.Larger}">
+                                <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M8 4.5v7 M4.5 8h7" />
+                            </Button>
+                            <Button x:Name="ThumbSmallerButton" DockPanel.Dock="Right" Classes="fw thumb-size"
+                                    Command="{Binding SmallerThumbnailsCommand}"
+                                    ToolTip.Tip="{loc:Tr Thumbs.Smaller}" AutomationProperties.Name="{loc:Tr Thumbs.Smaller}">
+                                <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M4.5 8h7" />
+                            </Button>
+                            <TextBlock Text="{Binding PageCountLabel}" VerticalAlignment="Center"
+                                       FontSize="11" FontWeight="SemiBold" LetterSpacing="1" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource RibbonCaptionBrush}" />
+                        </DockPanel>
                       <Panel>
                         <!-- Ctrl/Shift extend the selection; drag moves the selected pages (code-behind); the context
                              menu (right click, Shift+F10, Menu key) and the keys below reach every page command. -->
@@ -1760,7 +1817,7 @@
                                             </Panel>
                                         </Border>
                                         <TextBlock Text="{Binding Label}" FontSize="11.5"
-                                                   HorizontalAlignment="Center" MaxWidth="110" TextTrimming="CharacterEllipsis"
+                                                   HorizontalAlignment="Center" MaxWidth="{Binding LabelMaxWidth}" TextTrimming="CharacterEllipsis"
                                                    ToolTip.Tip="{Binding PageNumber}"
                                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                     </StackPanel>
