@@ -216,7 +216,7 @@ public partial class MainViewModel
     {
         SaveCommand.NotifyCanExecuteChanged();
         SaveAsCommand.NotifyCanExecuteChanged();
-        SplitToSinglePagesCommand.NotifyCanExecuteChanged();
+        SplitCommand.NotifyCanExecuteChanged();
         MakeSearchableCommand.NotifyCanExecuteChanged();
         CompressCommand.NotifyCanExecuteChanged();
         PrintCommand.NotifyCanExecuteChanged();

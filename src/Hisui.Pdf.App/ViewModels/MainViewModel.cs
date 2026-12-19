@@ -711,33 +711,6 @@ public partial class MainViewModel : ObservableObject
         });
     }
 
-    [RelayCommand(CanExecute = nameof(HasDocument))]
-    private async Task SplitToSinglePagesAsync()
-    {
-        if (!HasDocument) return;
-
-        var folder = await _dialogs.PickFolderAsync();
-        if (folder is null) return;
-
-        var zone = MostRestrictiveSourceZone();
-        var password = DocumentOutputPassword();
-        await RunBusyAsync(_loc["Status.Splitting"], async ct =>
-        {
-            var leftOut = new LeftOutContentReport();
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
-            var chunks = await _pageService.SplitEveryAsync(current, 1, ct, leftOut);
-            var outcome = OutputProtection.AsBefore;
-            for (var i = 0; i < chunks.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var file = Path.Combine(folder, $"pagina-{i + 1:D3}.pdf");
-                var bytes = chunks[i];
-                outcome = await WriteOutputAsync(file, zone, password, OutputKind.Pdf, bytes, ct);
-            }
-            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome), leftOut);
-        });
-    }
-
     /// <summary><paramref name="status"/>, and when a kept page was copied with content of the pages left out that could
     /// not be checked (<paramref name="report"/>), that the file may still hold parts of those pages.</summary>
     private string LeftOutNotice(string status, LeftOutContentReport report) => LeftOutNotice(status, report.MayHoldLeftOutContent);

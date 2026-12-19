@@ -24,6 +24,19 @@ public interface IPdfPageService
     Task<IReadOnlyList<byte[]>> SplitEveryAsync(byte[] pdf, int pagesPerChunk, CancellationToken cancellationToken = default,
         LeftOutContentReport? report = null);
 
+    /// <summary>Splits a document into one file per entry of <paramref name="parts"/> (see <see cref="SplitPlan"/>), in
+    /// that order; the entries may overlap or repeat. <paramref name="report"/>: as for <see cref="ExtractPagesAsync"/>,
+    /// over every part.</summary>
+    Task<IReadOnlyList<byte[]>> SplitRangesAsync(byte[] pdf, IReadOnlyList<PageSpan> parts, CancellationToken cancellationToken = default,
+        LeftOutContentReport? report = null);
+
+    /// <summary>Splits a document into files of consecutive pages, each holding as many pages as fit in
+    /// <paramref name="maxBytes"/> (the size of the file as this service writes it; pages are added while the file
+    /// stays within the limit). A page that alone is larger than the limit gets a file of its own, over the limit.
+    /// <paramref name="report"/>: as for <see cref="ExtractPagesAsync"/>, over every file made.</summary>
+    Task<IReadOnlyList<SplitChunk>> SplitByMaxSizeAsync(byte[] pdf, long maxBytes, CancellationToken cancellationToken = default,
+        LeftOutContentReport? report = null);
+
     /// <summary>Materialises a <see cref="PdfDocumentSession"/> back into a single PDF, with each page's crop written as
     /// its /CropBox and the session's page labels as the catalog's /PageLabels. When the session is one source as
     /// is (<see cref="PdfDocumentSession.UnchangedSingleSource"/>), returns that source's bytes unchanged (same array),

@@ -88,6 +88,7 @@ public partial class DocumentView : UserControl
         viewModel.PromptPageLabelsAsync = prompt => PageToolDialogs.PageLabelsAsync(Owner, prompt);
         viewModel.PromptPagePositionAsync = prompt => PageToolDialogs.PagePositionAsync(Owner, prompt);
         viewModel.PromptReplaceAsync = prompt => PageToolDialogs.ReplaceAsync(Owner, prompt);
+        viewModel.PromptSplitAsync = prompt => PageToolDialogs.SplitAsync(Owner, prompt);
         viewModel.PromptImageImportAsync = title => CreateExportDialogs.ImageImportAsync(Owner, title);
         viewModel.PromptPageImageExportAsync = prompt => CreateExportDialogs.PageImageExportAsync(Owner, prompt);
         viewModel.PromptPageColorsAsync = (paper, ink) => PromptPageColorsAsync(Owner, paper, ink);
