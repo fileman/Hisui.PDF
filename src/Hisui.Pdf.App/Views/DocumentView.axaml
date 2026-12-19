@@ -2012,7 +2012,7 @@
                                 <Binding Path="IsDocumentLoaded" />
                             </MultiBinding>
                         </Border.IsVisible>
-                        <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto">
+                        <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto">
                             <ToggleButton Grid.RowSpan="2" Classes="fw fw-chevron" VerticalAlignment="Top" Margin="0,0,2,0"
                                           Width="22" IsChecked="{Binding IsReplaceVisible}"
                                           ToolTip.Tip="{loc:Tr Replace.Toggle}" AutomationProperties.Name="{loc:Tr Replace.Toggle}">
@@ -2020,7 +2020,7 @@
                             </ToggleButton>
 
                             <!-- Find row: field (with options inside) · count · previous · next · close -->
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                            <StackPanel x:Name="FindRow" Grid.Column="1" Orientation="Horizontal" Spacing="2">
                                 <TextBox x:Name="SearchBox" Width="260" Text="{Binding SearchQuery}"
                                          PlaceholderText="{loc:Tr Search.Placeholder}"
                                          AutomationProperties.Name="{loc:Tr Search.Placeholder}">
@@ -2056,6 +2056,12 @@
                                         ToolTip.Tip="{loc:Tr Search.Next}" AutomationProperties.Name="{loc:Tr Search.Next}">
                                     <Path Classes="glyph" Width="14" Height="14" Data="{StaticResource IconDown}" />
                                 </Button>
+                                <ToggleButton x:Name="SearchResultsToggle" Classes="fw view-toggle" IsChecked="{Binding IsSearchResultsVisible}"
+                                              ToolTip.Tip="{loc:Tr Search.Results.Toggle}"
+                                              AutomationProperties.Name="{loc:Tr Search.Results.Toggle}">
+                                    <Path Classes="glyph" Width="14" Height="14" Stretch="None"
+                                          Data="M1 3h1.5 M5 3h8 M1 7h1.5 M5 7h8 M1 11h1.5 M5 11h8" />
+                                </ToggleButton>
                                 <Border Classes="fw-sep" />
                                 <Button Classes="fw" Command="{Binding CloseFindCommand}"
                                         ToolTip.Tip="{loc:Tr Find.Close}" AutomationProperties.Name="{loc:Tr Find.Close}">
@@ -2083,6 +2089,46 @@
                                 <Button Classes="fw-text" Content="{loc:Tr Replace.All}" Command="{Binding ReplaceAllCommand}"
                                         ToolTip.Tip="{loc:Tr Replace.All.Tooltip}" />
                             </StackPanel>
+
+                            <!-- Results list: page · snippet with the match in bold; the selected row is the current match.
+                                 As wide as the find row (long snippets are trimmed, not scrolled); rows are virtualized. -->
+                            <ListBox x:Name="SearchResultsList" Grid.Row="2" Grid.Column="1" Margin="0,6,0,0" MaxHeight="280"
+                                     Width="{Binding #FindRow.Bounds.Width}" HorizontalAlignment="Left"
+                                     Background="Transparent" BorderThickness="0" Padding="0"
+                                     IsVisible="{Binding ShowSearchResultsList}"
+                                     ItemsSource="{Binding SearchResults}"
+                                     SelectedIndex="{Binding CurrentSearchResultIndex, Mode=TwoWay}"
+                                     SelectionMode="Single" PointerReleased="OnSearchResultReleased"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.Name="{loc:Tr Search.Results.Title}">
+                                <ListBox.Styles>
+                                    <Style Selector="ListBoxItem">
+                                        <Setter Property="Padding" Value="8,4" />
+                                        <Setter Property="MinHeight" Value="0" />
+                                        <Setter Property="CornerRadius" Value="5" />
+                                    </Style>
+                                </ListBox.Styles>
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <VirtualizingStackPanel />
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SearchResultRow">
+                                        <Grid ColumnDefinitions="58,*" AutomationProperties.Name="{Binding Text}">
+                                            <StackPanel Orientation="Horizontal" Spacing="3">
+                                                <TextBlock Classes="fw-muted" Text="{loc:Tr Search.Results.PageAbbr}" />
+                                                <TextBlock Classes="fw-muted" Text="{Binding PageNumber}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" FontSize="12.5" VerticalAlignment="Center"
+                                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource RibbonTextBrush}">
+                                                <Run Text="{Binding Before, Mode=OneTime}" /><Run Text="{Binding Match, Mode=OneTime}" FontWeight="Bold" /><Run Text="{Binding After, Mode=OneTime}" />
+                                            </TextBlock>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
                         </Grid>
                     </Border>
 

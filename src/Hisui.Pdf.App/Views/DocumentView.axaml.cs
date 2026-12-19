@@ -663,6 +663,15 @@ public partial class DocumentView : UserControl
         e.Handled = true;
     }
 
+    /// <summary>A click on a row of the find results goes to its match, also when it is already the current one
+    /// (the selection does not change then, so the binding alone would do nothing).</summary>
+    private void OnSearchResultReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.InitialPressMouseButton == MouseButton.Left && DataContext is MainViewModel vm && sender is ListBox list
+            && (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true) is { } item)
+            vm.GoToSearchResult(list.IndexFromContainer(item));
+    }
+
     private void OnFindClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) ShowFind(vm, replace: false);

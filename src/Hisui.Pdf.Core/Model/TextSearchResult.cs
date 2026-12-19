@@ -11,4 +11,10 @@ public sealed class TextSearchResult
     /// yields several boxes (one per line); a single-word match yields one.
     /// </summary>
     public required IReadOnlyList<PdfRect> Boxes { get; init; }
+
+    /// <summary>The page's text just before the match (see <see cref="TextSnippet"/>); empty when not known.</summary>
+    public string ContextBefore { get; init; } = "";
+
+    /// <summary>The page's text just after the match; empty when not known.</summary>
+    public string ContextAfter { get; init; } = "";
 }
