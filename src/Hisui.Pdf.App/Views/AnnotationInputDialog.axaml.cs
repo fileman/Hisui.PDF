@@ -2,6 +2,7 @@ using System.IO;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using Hisui.Pdf.App.Localization;
+using Hisui.Pdf.App.ViewModels;
 using Hisui.Pdf.Core.Model;
 
 namespace Hisui.Pdf.App.Views;
@@ -164,12 +165,19 @@ public partial class AnnotationInputDialog : Window
                 SetNumber("OpacityInput", 0.25);
                 break;
         }
+
+        // The look-only tools start from what the command bar shows for them.
+        if (ToolStyles.Has(tool)) Restore(ToolStyles.For(tool));
     }
 
     /// <summary>Starts a markup tool's form from the options applied to it last.</summary>
     private void RestoreMarkup(AnnotationTool tool)
     {
-        if (!s_lastMarkup.TryGetValue(tool, out var last)) return;
+        if (s_lastMarkup.TryGetValue(tool, out var last)) Restore(last);
+    }
+
+    private void Restore(AnnotationInputModel last)
+    {
         SetText("ColorInput", last.ColorHex);
         SetNumber("OpacityInput", last.Opacity);
         SetNumber("LineWidthInput", last.LineWidth);
@@ -292,6 +300,7 @@ public partial class AnnotationInputDialog : Window
             Subtitle = subtitle,
         };
         if (_tool.IsMarkupAnnotation()) s_lastMarkup[_tool] = Result;
+        ToolStyles.Set(Result);
 
         Close(true);
     }

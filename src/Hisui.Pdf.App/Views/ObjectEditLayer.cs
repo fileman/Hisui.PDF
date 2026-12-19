@@ -35,19 +35,19 @@ public sealed class ObjectEditLayer : Control
     private const double HandleSize = 8, HandleReach = 6, PickTolerance = 3, MinVisiblePx = 3, MinBoxPx = 6, KeepOnPagePx = 8,
         DragThreshold = 3;
 
-    private static readonly Color AccentColor = Color.FromRgb(0x00, 0x5F, 0xB8);
-    private static readonly IPen EditablePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0xA0, 0x00, 0x5F, 0xB8)), 1);
+    private static readonly Color AccentColor = Color.FromRgb(0x0F, 0x6E, 0x56);
+    private static readonly IPen EditablePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0xA0, 0x0F, 0x6E, 0x56)), 1);
     private static readonly IPen LockedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(0x99, 0x80, 0x80, 0x80)), 1, new ImmutableDashStyle([2, 2], 0));
     private static readonly IPen HoverPen = new ImmutablePen(new ImmutableSolidColorBrush(AccentColor), 1.5);
     private static readonly IPen LockedHoverPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x70, 0x70, 0x70)), 1.5, new ImmutableDashStyle([2, 2], 0));
-    private static readonly IBrush HoverFill = new ImmutableSolidColorBrush(Color.FromArgb(0x1C, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush HoverFill = new ImmutableSolidColorBrush(Color.FromArgb(0x1C, 0x0F, 0x6E, 0x56));
     private static readonly IPen SelectedPen = new ImmutablePen(new ImmutableSolidColorBrush(AccentColor), 2);
     private static readonly IPen LockedSelectedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x60, 0x60, 0x60)), 2, new ImmutableDashStyle([2, 2], 0));
-    private static readonly IBrush SelectedFill = new ImmutableSolidColorBrush(Color.FromArgb(0x2C, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush SelectedFill = new ImmutableSolidColorBrush(Color.FromArgb(0x2C, 0x0F, 0x6E, 0x56));
     private static readonly IBrush LockedSelectedFill = new ImmutableSolidColorBrush(Color.FromArgb(0x22, 0x80, 0x80, 0x80));
     private static readonly IPen ClipPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0xE8, 0x6A, 0x00)), 1.2, new ImmutableDashStyle([4, 3], 0));
     private static readonly IPen GhostPen = new ImmutablePen(new ImmutableSolidColorBrush(AccentColor), 1.5, new ImmutableDashStyle([4, 3], 0));
-    private static readonly IBrush GhostFill = new ImmutableSolidColorBrush(Color.FromArgb(0x24, 0x00, 0x5F, 0xB8));
+    private static readonly IBrush GhostFill = new ImmutableSolidColorBrush(Color.FromArgb(0x24, 0x0F, 0x6E, 0x56));
     private static readonly IPen HandlePen = new ImmutablePen(new ImmutableSolidColorBrush(AccentColor), 1);
 
     private enum DragKind { None, Pending, Move, Resize }

@@ -40,18 +40,19 @@
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="RibbonAccentBrush"      Color="#5DCAA5" />
                     <SolidColorBrush x:Key="RibbonOnAccentBrush"    Color="#11201C" />
-                    <SolidColorBrush x:Key="RibbonAccentSoftBrush"  Color="#145DCAA5" />
-                    <SolidColorBrush x:Key="RibbonWindowBrush"      Color="#11201C" />
-                    <SolidColorBrush x:Key="RibbonBarBrush"         Color="#15261F" />
-                    <SolidColorBrush x:Key="RibbonTabStripBrush"    Color="#172A24" />
-                    <SolidColorBrush x:Key="RibbonStatusBrush"      Color="#172A24" />
-                    <SolidColorBrush x:Key="RibbonThumbPanelBrush"  Color="#172A24" />
-                    <SolidColorBrush x:Key="RibbonPreviewBrush"     Color="#0C1814" />
-                    <SolidColorBrush x:Key="RibbonTextBrush"        Color="#EAF7F1" />
-                    <SolidColorBrush x:Key="RibbonSubtleTextBrush"  Color="#9A9A9A" />
-                    <SolidColorBrush x:Key="RibbonCaptionBrush"     Color="#8A8A8A" />
-                    <SolidColorBrush x:Key="RibbonDividerBrush"     Color="#0DFFFFFF" />
-                    <SolidColorBrush x:Key="RibbonHoverBrush"       Color="#0EFFFFFF" />
+                    <!-- Neutral greys for the surfaces: the green is the accent only (active tool, selection, primary action). -->
+                    <SolidColorBrush x:Key="RibbonAccentSoftBrush"  Color="#245DCAA5" />
+                    <SolidColorBrush x:Key="RibbonWindowBrush"      Color="#1B1C1D" />
+                    <SolidColorBrush x:Key="RibbonBarBrush"         Color="#1F2021" />
+                    <SolidColorBrush x:Key="RibbonTabStripBrush"    Color="#222324" />
+                    <SolidColorBrush x:Key="RibbonStatusBrush"      Color="#222324" />
+                    <SolidColorBrush x:Key="RibbonThumbPanelBrush"  Color="#1F2021" />
+                    <SolidColorBrush x:Key="RibbonPreviewBrush"     Color="#131414" />
+                    <SolidColorBrush x:Key="RibbonTextBrush"        Color="#ECECEC" />
+                    <SolidColorBrush x:Key="RibbonSubtleTextBrush"  Color="#A3A3A3" />
+                    <SolidColorBrush x:Key="RibbonCaptionBrush"     Color="#8F8F8F" />
+                    <SolidColorBrush x:Key="RibbonDividerBrush"     Color="#17FFFFFF" />
+                    <SolidColorBrush x:Key="RibbonHoverBrush"       Color="#12FFFFFF" />
                     <SolidColorBrush x:Key="RibbonDisabledBrush"    Color="#5A5A5A" />
                     <SolidColorBrush x:Key="RibbonSuccessBrush"     Color="#1D9E75" />
                     <SolidColorBrush x:Key="RibbonCriticalBrush"    Color="#FF99A4" />
