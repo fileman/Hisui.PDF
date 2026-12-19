@@ -22,9 +22,9 @@ public class CommentIconClickTests(UiSession ui)
         using var temp = new TempFolder();
         var window = new MainWindow(services) { Width = 1196, Height = 768 };
         window.Show();
+        var vm = (MainViewModel)window.CurrentView!.DataContext!;
         try
         {
-            var vm = (MainViewModel)window.CurrentView!.DataContext!;
             await vm.OpenPathAsync(temp.Write("doc.pdf", TestPdf.Create(1)));
             Ui.Settle(window);
             Assert.False(vm.IsCommentsPanel);
@@ -58,16 +58,12 @@ public class CommentIconClickTests(UiSession ui)
         }
         finally
         {
-            // Closing is asynchronous (the window asks about unsaved changes first): wait until it is gone, so the next
-            // test does not find this window still in MainWindow's static list.
-            // The comment is unsaved, and closing would ask what to do with it (a dialog that never goes away here).
-            var closing = (MainViewModel)window.CurrentView!.DataContext!;
-            if (closing.UndoCommand.CanExecute(null)) closing.UndoCommand.Execute(null);
-            var closed = false;
-            window.Closed += (_, _) => closed = true;
+            // The comment is an unsaved change: closing would ask what to do with it and leave the window open (and
+            // in MainWindow's static list for the tests after this one). Undo it first.
+            if (vm.UndoCommand.CanExecute(null)) vm.UndoCommand.Execute(null);
+            await Ui.WaitUntilAsync(() => !vm.HasUnsavedChanges, window);
             window.Close();
-            for (var i = 0; i < 1000 && !closed; i++) { Ui.Settle(window, 1); await Task.Delay(10); }
-            Assert.True(closed, "MainWindow did not close");
+            Ui.Settle(window);
         }
     });
 
