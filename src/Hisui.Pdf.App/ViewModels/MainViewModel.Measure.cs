@@ -13,8 +13,6 @@ namespace Hisui.Pdf.App.ViewModels;
 /// </summary>
 public partial class MainViewModel
 {
-    private const string MeasureColorHex = "#D32F2F";
-
     /// <summary>The scale new measurements are read at (kept in the settings, shared by every tab).</summary>
     public MeasureScale MeasureScale
     {
@@ -91,11 +89,8 @@ public partial class MainViewModel
 
         var measured = MeasureScale;
         var value = measured.Describe(tool, points);
-        Pending = new AnnotationInputModel
-        {
-            Tool = tool, Rect = strokes.Bounds, Strokes = strokes, Measure = measured, Text = value,
-            ColorHex = MeasureColorHex, LineWidth = 1, Opacity = 1,
-        };
+        // Its look (colour, opacity, line width) is the one set in the command bar's tool options: no dialog.
+        Pending = ToolStyles.For(tool) with { Rect = strokes.Bounds, Strokes = strokes, Measure = measured, Text = value };
         StatusMessage = _loc.Format("Measure.Placed", value);
     }
 }

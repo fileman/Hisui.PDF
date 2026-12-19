@@ -50,8 +50,18 @@ public class MeasureToolsTests(UiSession ui)
         }
         finally
         {
+            // The measurements left the document changed: save it (to the test's own folder), or the window stays
+            // open on its "save changes?" prompt and the tests after this one find it.
+            if (window.CurrentView?.DataContext is MainViewModel { HasUnsavedChanges: true } changed)
+            {
+                changed.ActiveTool = AnnotationTool.None;
+                await changed.SaveCommand.ExecuteAsync(null);
+                await Ui.WaitUntilAsync(() => !changed.IsBusy && !changed.HasUnsavedChanges, window);
+            }
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
             window.Close();
-            Ui.Settle(window);
+            await Ui.WaitUntilAsync(() => closed, window);
         }
     });
 
@@ -187,12 +197,52 @@ public class MeasureToolsTests(UiSession ui)
             Ui.Settle(window);
             Assert.Single(radios, r => r.IsChecked == true);
             Assert.DoesNotContain("Measure.", vm.CanvasTooltip); // a real text, not a missing key
+            // The command bar offers the tool's look: colour, opacity and line width, no fill.
+            Assert.True(vm.HasToolOptions);
+            Assert.True(vm.ShowToolOpacity);
+            Assert.True(vm.ShowToolLineWidth);
+            Assert.False(vm.ShowToolFill);
+            Assert.DoesNotContain("Tool.", vm.ToolOptionsName);
+            Assert.Equal(1, vm.ToolLineWidth); // a thin dimension line by default
         }
+        // Under their own caption.
+        var captions = window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.Classes.Contains("panel-caption") && t.IsEffectivelyVisible).Select(t => t.Text).ToList();
+        Assert.Contains(captions, c => c is "MISURA" or "MEASURE");
         var buttons = window.GetVisualDescendants().OfType<Button>().ToList();
         Assert.Contains(buttons, b => ReferenceEquals(b.Command, vm.SetMeasureScaleCommand));
         Assert.Contains(buttons, b => ReferenceEquals(b.Command, vm.CalibrateMeasureCommand));
         Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == vm.MeasureScaleText);
         return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task AMeasurement_TakesTheLookSetInTheCommandBar() => WithDocumentAsync(async (window, vm, canvas) =>
+    {
+        var before = vm.ToolStyleFor(AnnotationTool.MeasureDistance)!;
+        try
+        {
+            vm.SetToolColorCommand.Execute("#0000FF");
+            vm.ToolLineWidth = 2;
+            var (from, to) = (new Point(canvas.Width * 0.3, canvas.Height * 0.3), new Point(canvas.Width * 0.6, canvas.Height * 0.3));
+            vm.SketchPressed(from, canvas, 1);
+            vm.SketchMoved(to);
+            Assert.True(vm.SketchReleased(to));
+            await vm.FinishSketchAsync(to, NoDialog);
+
+            Assert.Equal("#0000FF", vm.Pending!.ColorHex);
+            Assert.Equal(2, vm.Pending.LineWidth);
+            Assert.Null(vm.Pending.FillHex);
+            await vm.CommitPendingAsync(vm.Pending);
+            await Ui.WaitUntilAsync(() => vm.Pages[0].Placed.Count == 1 && !vm.IsBusy, window);
+            Assert.Equal("#0000FF", vm.Pages[0].Placed[0].ColorHex);
+            Assert.Equal(2, vm.Pages[0].Placed[0].LineWidth, 3);
+        }
+        finally
+        {
+            // The look is kept for the running session: put it back for the other tests.
+            vm.SetToolColorCommand.Execute(before.ColorHex);
+            vm.ToolLineWidth = before.LineWidth;
+        }
     });
 
     [Theory]
@@ -224,7 +274,7 @@ public class MeasureToolsTests(UiSession ui)
             "Measure.Calibrate.Tooltip", "Measure.Scale.Title", "Measure.Scale.Hint", "Measure.Scale.OnPage", "Measure.Scale.Real",
             "Measure.Scale.Invalid", "Measure.Calibrate.Title", "Measure.Calibrate.Hint", "Measure.Calibrate.Real",
             "Measure.CalibrateTooltip", "Measure.CalibrateLive", "Measure.DistanceTooltip", "Measure.PolygonTooltip",
-            "Measure.ScaleSet", "Measure.Placed",
+            "Measure.ScaleSet", "Measure.Placed", "Panel.Section.Measure",
             .. Enum.GetNames<MeasureUnit>().Select(u => "Measure.Unit." + u),
         ];
         var texts = new Dictionary<string, Dictionary<string, string>>();

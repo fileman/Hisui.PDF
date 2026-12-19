@@ -1246,28 +1246,7 @@
                                         <TextBlock Text="{loc:Tr Tool.Ink}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
-                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Content}" />
-                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.FreeText.Tooltip}"
-                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=FreeText, Mode=TwoWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconFreeText}" />
-                                        <TextBlock Text="{loc:Tr Tool.FreeText}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </RadioButton>
-                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.StickyNote.Tooltip}"
-                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=StickyNote, Mode=TwoWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconStickyNote}" />
-                                        <TextBlock Text="{loc:Tr Tool.StickyNote}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </RadioButton>
-                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Stamp.Tooltip}"
-                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Stamp, Mode=TwoWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Stamp}" />
-                                        <TextBlock Text="{loc:Tr Tool.Stamp}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </RadioButton>
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Measure}" />
                                 <!-- Measuring tools (distance, perimeter, area) and the scale they read at -->
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.MeasureDistance.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=MeasureDistance, Mode=TwoWay}">
@@ -1299,6 +1278,28 @@
                                 <Button Classes="ribbon-small" Command="{Binding CalibrateMeasureCommand}" ToolTip.Tip="{loc:Tr Measure.Calibrate.Tooltip}">
                                     <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Measure.Calibrate}" />
                                 </Button>
+                                <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Content}" />
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.FreeText.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=FreeText, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconFreeText}" />
+                                        <TextBlock Text="{loc:Tr Tool.FreeText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.StickyNote.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=StickyNote, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{StaticResource IconStickyNote}" />
+                                        <TextBlock Text="{loc:Tr Tool.StickyNote}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.Stamp.Tooltip}"
+                                             IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=Stamp, Mode=TwoWay}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph-tool" Width="15" Height="15" Data="{x:Static vm:MarkupGlyphs.Stamp}" />
+                                        <TextBlock Text="{loc:Tr Tool.Stamp}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                                 <RadioButton Classes="tool" GroupName="AnnotTools" ToolTip.Tip="{loc:Tr Tool.TextEdit.Tooltip}"
                                              IsChecked="{Binding ActiveTool, Converter={StaticResource EnumToBool}, ConverterParameter=TextEdit, Mode=TwoWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
