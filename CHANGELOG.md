@@ -5,6 +5,14 @@ Release; copy the notes of the version being released from here into it.
 
 ## Unreleased
 
+### New
+
+- **Acquire from scanner (Windows).** Tools → Scan and optimise → "Acquire from scanner" (also in the File menu) scans
+  one or more pages from the flatbed or the document feeder, in colour, greyscale or black and white at 75–600 DPI,
+  previews them, and makes a new PDF or appends them to the open document, optionally with text recognition (OCR).
+  It uses Windows Image Acquisition (WIA), so the scanner needs a WIA driver. On Linux and macOS the command is
+  disabled and says so.
+
 ### Behaviour changes
 
 - **Marks on cropped or offset pages now show where other viewers show them.** Every tool (markup, form fields, text

@@ -22,9 +22,6 @@ namespace Hisui.Pdf.App.ViewModels;
 /// </summary>
 public partial class MainViewModel : ObservableObject
 {
-    // 40 DPI made each A4 thumbnail ~600 KB for a 94x128 slot; 32 stays sharp up to ~280% display scaling.
-    private const int ThumbnailDpi = 32;
-
     private readonly IPdfPageService _pageService;
     private readonly IPdfRenderer _renderer;
     private readonly IFileDialogService _dialogs;
@@ -55,6 +52,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IPdfAttachmentService _attachments;
     private readonly IPdfSanitizer _sanitizer;
     private readonly IPrintService _print;
+    private readonly IScannerService _scanner;
     private readonly IWindowService _windows;
     private readonly ILocalizer _loc;
     private readonly Microsoft.Extensions.Logging.ILogger _log;
@@ -110,6 +108,7 @@ public partial class MainViewModel : ObservableObject
         IPdfAttachmentService attachments,
         IPdfSanitizer sanitizer,
         IPrintService print,
+        IScannerService scanner,
         IWindowService windows,
         ILocalizer localizer,
         Microsoft.Extensions.Logging.ILogger<MainViewModel> log)
@@ -124,6 +123,7 @@ public partial class MainViewModel : ObservableObject
         _isCoverAlone = settings.Settings.SpreadCoverAlone;
         _fitMode = Enum.TryParse<PageFitMode>(settings.Settings.FitMode, ignoreCase: true, out var fit) && Enum.IsDefined(fit) ? fit : PageFitMode.None;
         _alignToLast = settings.Settings.AlignToLastSelected;
+        LoadThumbnailSize();
         _annotations = annotations;
         _forms = forms;
         _formDetector = formDetector;
@@ -151,6 +151,7 @@ public partial class MainViewModel : ObservableObject
         _attachments = attachments;
         _sanitizer = sanitizer;
         _print = print;
+        _scanner = scanner;
         _windows = windows;
         _loc = localizer;
         _log = log;
@@ -168,6 +169,7 @@ public partial class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(PageCountLabel));
             OnPropertyChanged(nameof(SignatureBarText));
             RaiseObjectEditTextsChanged();
+            RebuildCommentFilters(SelectedComment);
             if (!IsBusy) StatusMessage = _loc["Status.Ready"];
         };
         _loc.PropertyChanged += _onLanguageChanged;
@@ -726,33 +728,6 @@ public partial class MainViewModel : ObservableObject
         });
     }
 
-    [RelayCommand(CanExecute = nameof(HasDocument))]
-    private async Task SplitToSinglePagesAsync()
-    {
-        if (!HasDocument) return;
-
-        var folder = await _dialogs.PickFolderAsync();
-        if (folder is null) return;
-
-        var zone = MostRestrictiveSourceZone();
-        var password = DocumentOutputPassword();
-        await RunBusyAsync(_loc["Status.Splitting"], async ct =>
-        {
-            var leftOut = new LeftOutContentReport();
-            var current = await _pageService.BuildFromSessionAsync(_session!, ct, leftOut);
-            var chunks = await _pageService.SplitEveryAsync(current, 1, ct, leftOut);
-            var outcome = OutputProtection.AsBefore;
-            for (var i = 0; i < chunks.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var file = Path.Combine(folder, $"pagina-{i + 1:D3}.pdf");
-                var bytes = chunks[i];
-                outcome = await WriteOutputAsync(file, zone, password, OutputKind.Pdf, bytes, ct);
-            }
-            StatusMessage = LeftOutNotice(OutputProtections.Notice(_loc, _loc.Format("Status.Split", chunks.Count, folder), outcome), leftOut);
-        });
-    }
-
     /// <summary><paramref name="status"/>, and when a kept page was copied with content of the pages left out that could
     /// not be checked (<paramref name="report"/>), that the file may still hold parts of those pages.</summary>
     private string LeftOutNotice(string status, LeftOutContentReport report) => LeftOutNotice(status, report.MayHoldLeftOutContent);
@@ -1020,9 +995,13 @@ public partial class MainViewModel : ObservableObject
                 PageNumber = i + 1,
                 Label = _session.PageLabel(i),
                 RotationAngle = (int)pageRef.Rotation,
+                ThumbScale = ThumbnailSize,
             };
             if (_thumbCache.TryGetValue((pageRef.SourceDocumentId, pageRef.SourcePageIndex), out var thumb))
+            {
+                item.ThumbDpi = _thumbCacheDpi;
                 item.Thumbnail = thumb;
+            }
             PreparePage(item);
             items.Add(item);
         }
@@ -1076,17 +1055,18 @@ public partial class MainViewModel : ObservableObject
             await Task.Yield(); // let the caller finish (e.g. select the first page) before the first render
             if (await LoadPageSizesAsync(ct)) // an edit changed a page's size: re-lay the stack out
                 foreach (var item in Pages) PreparePage(item);
+            var dpi = ThumbnailDpi; // a change of size cancels this pass and starts another
             foreach (var item in Pages.ToList())
             {
                 if (_closed || ct.IsCancellationRequested || _session is not { } session) return;
-                if (item.Thumbnail is not null) continue;
+                if (item.Thumbnail is not null && item.ThumbDpi == dpi) continue; // none, or one made for a smaller box
 
                 var key = (item.SourceDocumentId, item.SourcePageIndex);
                 if (!_thumbCache.TryGetValue(key, out var thumb))
                 {
                     while (_previewRendersPending > 0) await Task.Delay(15, ct); // a page on screen is rendering
                     var source = session.GetSource(item.SourceDocumentId);
-                    var page = await _renderer.RenderPageAsync(source, item.SourcePageIndex, ThumbnailDpi, ct);
+                    var page = await _renderer.RenderPageAsync(source, item.SourcePageIndex, dpi, ct);
                     // Stale when the document was edited or replaced meanwhile: a newer pass renders it again.
                     if (ct.IsCancellationRequested || !ReferenceEquals(_session, session) ||
                         !ReferenceEquals(session.GetSource(item.SourceDocumentId), source)) return;
@@ -1094,6 +1074,7 @@ public partial class MainViewModel : ObservableObject
                     _thumbCache[key] = thumb;
                 }
 
+                item.ThumbDpi = dpi;
                 item.Thumbnail = thumb;
                 if (!_pageSizes.ContainsKey(item.SourceDocumentId)) PreparePage(item); // no size read: use the thumbnail's
             }
@@ -1121,7 +1102,7 @@ public partial class MainViewModel : ObservableObject
             item.SetBaseSize(new Avalonia.Size(ToPixels(size.Width, dpi), ToPixels(size.Height, dpi)));
             return;
         }
-        var scale = (double)dpi / ThumbnailDpi;
+        var scale = (double)dpi / item.ThumbDpi;
         item.SetBaseSize(item.Thumbnail is { } t
             ? new Avalonia.Size(t.Size.Width * scale, t.Size.Height * scale)
             : new Avalonia.Size(8.27 * dpi, 11.69 * dpi)); // A4

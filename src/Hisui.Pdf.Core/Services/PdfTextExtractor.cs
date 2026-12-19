@@ -89,12 +89,19 @@ internal sealed class PdfTextExtractor : IPdfTextExtractor
             spans.Add((sb.Length, sb.Length + text.Length, box));
             sb.Append(text);
         }
-        foreach (System.Text.RegularExpressions.Match m in pattern.Matches(sb.ToString()))
+        var haystack = sb.ToString();
+        foreach (System.Text.RegularExpressions.Match m in pattern.Matches(haystack))
         {
             if (m.Length == 0) continue;
             var (start, end) = (m.Index, m.Index + m.Length);
             var boxes = spans.Where(s => s.Start < end && s.End > start).Select(s => s.Box).ToList();
-            if (boxes.Count > 0) yield return new TextSearchResult { MatchedText = m.Value, PageIndex = pageIndex, Boxes = boxes };
+            if (boxes.Count == 0) continue;
+            var snippet = TextSnippet.Around(haystack, start, end);
+            yield return new TextSearchResult
+            {
+                MatchedText = m.Value, PageIndex = pageIndex, Boxes = boxes,
+                ContextBefore = snippet.Before, ContextAfter = snippet.After,
+            };
         }
     }
 
@@ -508,8 +515,13 @@ internal sealed class PdfTextExtractor : IPdfTextExtractor
         foreach (var (hit, end) in MatchRanges(haystack, needle, options))
         {
             var boxes = spans.Where(s => s.Start < end && s.End > hit).Select(s => words[s.Word].Box).ToList();
-            if (boxes.Count > 0)
-                results.Add(new TextSearchResult { MatchedText = haystack[hit..end], PageIndex = pageIndex, Boxes = boxes });
+            if (boxes.Count == 0) continue;
+            var snippet = TextSnippet.Around(haystack, hit, end);
+            results.Add(new TextSearchResult
+            {
+                MatchedText = snippet.Match, PageIndex = pageIndex, Boxes = boxes,
+                ContextBefore = snippet.Before, ContextAfter = snippet.After,
+            });
         }
         return results;
     }

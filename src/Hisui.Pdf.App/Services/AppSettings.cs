@@ -58,6 +58,10 @@ public sealed class AppSettings
     public double? ViewBarX { get; set; }
     public double? ViewBarY { get; set; }
 
+    /// <summary>Thumbnail size in the Pages panel, as a scale of the standard 96×130 box
+    /// (<see cref="ViewModels.ThumbnailSizes"/>: 0.75 to 2). Shared by every tab and window.</summary>
+    public double ThumbnailSize { get; set; } = 1;
+
     /// <summary>Closing the last tab asks before closing the application.</summary>
     public bool ConfirmCloseLastTab { get; set; } = true;
 
@@ -69,6 +73,13 @@ public sealed class AppSettings
 
     /// <summary>OCR languages joined with '+', e.g. "ita+eng" (Tesseract syntax).</summary>
     public string? OcrLanguages { get; set; } = "ita+eng";
+
+    /// <summary>The scanner, source ("Flatbed" / "Feeder"), colour mode ("Color" / "Grayscale" / "BlackAndWhite") and
+    /// resolution last scanned with; null or 0 = the defaults.</summary>
+    public string? ScanDeviceId { get; set; }
+    public string? ScanSource { get; set; }
+    public string? ScanColor { get; set; }
+    public int ScanDpi { get; set; }
 
     /// <summary>A start with no file reopens the tabs that were open when the app was last closed.</summary>
     public bool RestoreSession { get; set; } = true;

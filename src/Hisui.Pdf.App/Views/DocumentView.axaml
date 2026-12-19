@@ -412,6 +412,13 @@
         <Style Selector="ToggleButton.fw:checked /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
         </Style>
+        <!-- The thumbnail size buttons in the Pages panel's header: small, in the caption's colour. -->
+        <Style Selector="Button.fw.thumb-size">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Foreground" Value="{DynamicResource RibbonCaptionBrush}" />
+        </Style>
         <!-- A view-mode toggle shows its on state (unlike the chevron, whose rotation already does). -->
         <Style Selector="ToggleButton.view-toggle:checked /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource RibbonAccentSoftBrush}" />
@@ -982,7 +989,7 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Extract}" />
                                     </StackPanel>
                                 </Button>
-                                <Button Classes="ribbon-small" Command="{Binding SplitToSinglePagesCommand}" ToolTip.Tip="{loc:Tr Cmd.Split.Tooltip}">
+                                <Button Classes="ribbon-small" Command="{Binding SplitCommand}" ToolTip.Tip="{loc:Tr Cmd.Split.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconSplit}" />
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Split}" />
@@ -1045,6 +1052,14 @@
                                         <TextBlock Classes="panel-caption" Text="{loc:Tr Panel.Section.Optimize}" />
                                     </Expander.Header>
                                     <StackPanel Spacing="2">
+                                <Button Name="ScanButton" Classes="ribbon-small" Command="{Binding AcquireFromScannerCommand}" ToolTip.Tip="{loc:Tr Cmd.Scan.Tooltip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Classes="glyph" Width="15" Height="15" Data="M2 9h12v4H2z M3.5 9L5 3h8.5 M4.5 11h2" />
+                                        <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Cmd.Scan}" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Name="ScanUnsupportedHint" Classes="dialog-hint" Margin="8,0,8,4" Text="{loc:Tr Scan.Unsupported}"
+                                           IsVisible="{Binding !IsScannerSupported}" />
                                 <Button Classes="ribbon-small" Command="{Binding MakeSearchableCommand}" ToolTip.Tip="{loc:Tr Cmd.Ocr.Tooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconOcr}" />
@@ -1522,9 +1537,46 @@
                                         <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Delete}" />
                                     </StackPanel>
                                 </Button>
+                                <!-- Filters, order and summary export of the list below -->
+                                <StackPanel Spacing="4" IsVisible="{Binding !!CommentList.Count}">
+                                    <TextBlock Classes="panel-caption" Text="{loc:Tr Comments.Filter.Section}" />
+                                    <ComboBox x:Name="CommentAuthorFilter" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              ItemsSource="{Binding CommentAuthorOptions}" SelectedItem="{Binding SelectedCommentAuthor, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Filter.Author}" AutomationProperties.Name="{loc:Tr Comments.Filter.Author}" />
+                                    <ComboBox x:Name="CommentTypeFilter" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              ItemsSource="{Binding CommentTypeOptions}" SelectedItem="{Binding SelectedCommentType, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Filter.Type}" AutomationProperties.Name="{loc:Tr Comments.Filter.Type}" />
+                                    <TextBox x:Name="CommentPageFilterBox" Margin="8,0,4,0" Text="{Binding CommentPageFilter}"
+                                             PlaceholderText="{loc:Tr Comments.Filter.Pages}"
+                                             ToolTip.Tip="{loc:Tr Comments.Filter.Pages.Tooltip}" AutomationProperties.Name="{loc:Tr Comments.Filter.Pages}" />
+                                    <TextBlock Text="{loc:Tr Comments.Filter.PagesInvalid}" TextWrapping="Wrap" FontSize="11" Margin="8,0,4,0"
+                                               Foreground="#C42B1C" IsVisible="{Binding IsCommentPageFilterInvalid}" />
+                                    <ComboBox x:Name="CommentSortBox" HorizontalAlignment="Stretch" Margin="8,0,4,0"
+                                              SelectedIndex="{Binding CommentSortIndex, Mode=TwoWay}"
+                                              ToolTip.Tip="{loc:Tr Comments.Sort}" AutomationProperties.Name="{loc:Tr Comments.Sort}">
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Page}" />
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Date}" />
+                                        <ComboBoxItem Content="{loc:Tr Comments.Sort.Author}" />
+                                    </ComboBox>
+                                    <Button Classes="ribbon-small" Command="{Binding ClearCommentFiltersCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconClose}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Filter.Clear}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Classes="ribbon-small" Command="{Binding ExportCommentsCommand}" ToolTip.Tip="{loc:Tr Comments.Export.Tooltip}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <Path Classes="glyph" Width="15" Height="15" Data="{StaticResource IconExport}" />
+                                            <TextBlock Classes="ribbon-label-sm" Text="{loc:Tr Comments.Export}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock x:Name="CommentCountLabel" Classes="dialog-hint" Text="{Binding CommentCountText}" FontSize="11" Margin="8,2,4,0" />
+                                </StackPanel>
                                 <TextBlock Classes="dialog-hint" Text="{loc:Tr Comments.Empty}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
                                            IsVisible="{Binding !CommentList.Count}" />
-                                <ListBox ItemsSource="{Binding CommentList}" SelectedItem="{Binding SelectedComment, Mode=TwoWay}"
+                                <TextBlock x:Name="CommentNoMatchLabel" Classes="dialog-hint" Text="{loc:Tr Comments.NoMatch}" TextWrapping="Wrap" FontSize="11" Margin="8,4"
+                                           IsVisible="{Binding IsCommentFilterResultEmpty}" />
+                                <ListBox x:Name="CommentListBox" ItemsSource="{Binding VisibleComments}" SelectedItem="{Binding SelectedComment, Mode=TwoWay}"
                                          Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:CommentItem">
@@ -1719,9 +1771,22 @@
                         </MultiBinding>
                     </Border.IsVisible>
                     <DockPanel Margin="14,14" IsVisible="{Binding IsDocumentLoaded}">
-                        <TextBlock DockPanel.Dock="Top" Text="{Binding PageCountLabel}"
-                                   FontSize="11" FontWeight="SemiBold" LetterSpacing="1"
-                                   Foreground="{DynamicResource RibbonCaptionBrush}" Margin="2,0,0,12" />
+                        <!-- Header: the page count, and the thumbnail size (also Ctrl+wheel over the list) -->
+                        <DockPanel DockPanel.Dock="Top" Margin="2,-2,-4,10">
+                            <Button x:Name="ThumbLargerButton" DockPanel.Dock="Right" Classes="fw thumb-size"
+                                    Command="{Binding LargerThumbnailsCommand}"
+                                    ToolTip.Tip="{loc:Tr Thumbs.Larger}" AutomationProperties.Name="{loc:Tr Thumbs.Larger}">
+                                <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M8 4.5v7 M4.5 8h7" />
+                            </Button>
+                            <Button x:Name="ThumbSmallerButton" DockPanel.Dock="Right" Classes="fw thumb-size"
+                                    Command="{Binding SmallerThumbnailsCommand}"
+                                    ToolTip.Tip="{loc:Tr Thumbs.Smaller}" AutomationProperties.Name="{loc:Tr Thumbs.Smaller}">
+                                <Path Classes="glyph" Width="16" Height="16" Stretch="None" Data="M4.5 8h7" />
+                            </Button>
+                            <TextBlock Text="{Binding PageCountLabel}" VerticalAlignment="Center"
+                                       FontSize="11" FontWeight="SemiBold" LetterSpacing="1" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource RibbonCaptionBrush}" />
+                        </DockPanel>
                       <Panel>
                         <!-- Ctrl/Shift extend the selection; drag moves the selected pages (code-behind); the context
                              menu (right click, Shift+F10, Menu key) and the keys below reach every page command. -->
@@ -1792,7 +1857,7 @@
                                             </Panel>
                                         </Border>
                                         <TextBlock Text="{Binding Label}" FontSize="11.5"
-                                                   HorizontalAlignment="Center" MaxWidth="110" TextTrimming="CharacterEllipsis"
+                                                   HorizontalAlignment="Center" MaxWidth="{Binding LabelMaxWidth}" TextTrimming="CharacterEllipsis"
                                                    ToolTip.Tip="{Binding PageNumber}"
                                                    Foreground="{DynamicResource RibbonSubtleTextBrush}" />
                                     </StackPanel>
@@ -1987,7 +2052,7 @@
                                 <Binding Path="IsDocumentLoaded" />
                             </MultiBinding>
                         </Border.IsVisible>
-                        <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto">
+                        <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto">
                             <ToggleButton Grid.RowSpan="2" Classes="fw fw-chevron" VerticalAlignment="Top" Margin="0,0,2,0"
                                           Width="22" IsChecked="{Binding IsReplaceVisible}"
                                           ToolTip.Tip="{loc:Tr Replace.Toggle}" AutomationProperties.Name="{loc:Tr Replace.Toggle}">
@@ -1995,7 +2060,7 @@
                             </ToggleButton>
 
                             <!-- Find row: field (with options inside) · count · previous · next · close -->
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                            <StackPanel x:Name="FindRow" Grid.Column="1" Orientation="Horizontal" Spacing="2">
                                 <TextBox x:Name="SearchBox" Width="260" Text="{Binding SearchQuery}"
                                          PlaceholderText="{loc:Tr Search.Placeholder}"
                                          AutomationProperties.Name="{loc:Tr Search.Placeholder}">
@@ -2031,6 +2096,12 @@
                                         ToolTip.Tip="{loc:Tr Search.Next}" AutomationProperties.Name="{loc:Tr Search.Next}">
                                     <Path Classes="glyph" Width="14" Height="14" Data="{StaticResource IconDown}" />
                                 </Button>
+                                <ToggleButton x:Name="SearchResultsToggle" Classes="fw view-toggle" IsChecked="{Binding IsSearchResultsVisible}"
+                                              ToolTip.Tip="{loc:Tr Search.Results.Toggle}"
+                                              AutomationProperties.Name="{loc:Tr Search.Results.Toggle}">
+                                    <Path Classes="glyph" Width="14" Height="14" Stretch="None"
+                                          Data="M1 3h1.5 M5 3h8 M1 7h1.5 M5 7h8 M1 11h1.5 M5 11h8" />
+                                </ToggleButton>
                                 <Border Classes="fw-sep" />
                                 <Button Classes="fw" Command="{Binding CloseFindCommand}"
                                         ToolTip.Tip="{loc:Tr Find.Close}" AutomationProperties.Name="{loc:Tr Find.Close}">
@@ -2058,6 +2129,46 @@
                                 <Button Classes="fw-text" Content="{loc:Tr Replace.All}" Command="{Binding ReplaceAllCommand}"
                                         ToolTip.Tip="{loc:Tr Replace.All.Tooltip}" />
                             </StackPanel>
+
+                            <!-- Results list: page · snippet with the match in bold; the selected row is the current match.
+                                 As wide as the find row (long snippets are trimmed, not scrolled); rows are virtualized. -->
+                            <ListBox x:Name="SearchResultsList" Grid.Row="2" Grid.Column="1" Margin="0,6,0,0" MaxHeight="280"
+                                     Width="{Binding #FindRow.Bounds.Width}" HorizontalAlignment="Left"
+                                     Background="Transparent" BorderThickness="0" Padding="0"
+                                     IsVisible="{Binding ShowSearchResultsList}"
+                                     ItemsSource="{Binding SearchResults}"
+                                     SelectedIndex="{Binding CurrentSearchResultIndex, Mode=TwoWay}"
+                                     SelectionMode="Single" PointerReleased="OnSearchResultReleased"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.Name="{loc:Tr Search.Results.Title}">
+                                <ListBox.Styles>
+                                    <Style Selector="ListBoxItem">
+                                        <Setter Property="Padding" Value="8,4" />
+                                        <Setter Property="MinHeight" Value="0" />
+                                        <Setter Property="CornerRadius" Value="5" />
+                                    </Style>
+                                </ListBox.Styles>
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <VirtualizingStackPanel />
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SearchResultRow">
+                                        <Grid ColumnDefinitions="58,*" AutomationProperties.Name="{Binding Text}">
+                                            <StackPanel Orientation="Horizontal" Spacing="3">
+                                                <TextBlock Classes="fw-muted" Text="{loc:Tr Search.Results.PageAbbr}" />
+                                                <TextBlock Classes="fw-muted" Text="{Binding PageNumber}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" FontSize="12.5" VerticalAlignment="Center"
+                                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource RibbonTextBrush}">
+                                                <Run Text="{Binding Before, Mode=OneTime}" /><Run Text="{Binding Match, Mode=OneTime}" FontWeight="Bold" /><Run Text="{Binding After, Mode=OneTime}" />
+                                            </TextBlock>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
                         </Grid>
                     </Border>
 
