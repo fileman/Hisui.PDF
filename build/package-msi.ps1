@@ -5,8 +5,9 @@
 .DESCRIPTION
   1. Installs the WiX v4 dotnet tool if not already present.
   2. Runs dotnet publish (win-x64 profile).
-  3. Builds the WiX project → bin/installer/HisuiPDF-{Version}-win-x64.msi
-  4. Signs the MSI with signtool.exe.
+  3. Builds the Explorer menu labels DLL (src/Hisui.Pdf.ShellExt, Visual Studio's MSBuild + C++ workload).
+  4. Builds the WiX project → bin/installer/HisuiPDF-{Version}-win-x64.msi
+  5. Signs the MSI with signtool.exe.
 
 .PARAMETER Version
   Version string embedded in the MSI (default: 1.0.0).
@@ -160,7 +161,17 @@ Write-Host "Publishing win-x64..."
 & dotnet publish "$root\src\Hisui.Pdf.App\Hisui.Pdf.App.csproj" /p:PublishProfile=win-x64
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
-# ---- 5. build MSI -----------------------------------------------------------
+# ---- 5. build the Explorer menu labels (resource-only DLL) ------------------
+
+Write-Host ""
+Write-Host "Building Hisui.Pdf.ShellExt (Version $Version)..."
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$msbuild = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+if (-not $msbuild) { throw "MSBuild with the C++ toolset not found: install Visual Studio's 'Desktop development with C++' workload" }
+& $msbuild "$root\src\Hisui.Pdf.ShellExt\Hisui.Pdf.ShellExt.vcxproj" -nologo -v:m -p:Configuration=Release -p:Platform=x64 -p:HisuiVersion=$Version
+if ($LASTEXITCODE -ne 0) { throw "Hisui.Pdf.ShellExt build failed" }
+
+# ---- 6. build MSI -----------------------------------------------------------
 
 Write-Host ""
 Write-Host "Building MSI (Version $Version)..."
@@ -173,7 +184,7 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
     -p:Version=$Version
 if ($LASTEXITCODE -ne 0) { throw "WiX build failed" }
 
-# ---- 6. sign MSI ------------------------------------------------------------
+# ---- 7. sign MSI ------------------------------------------------------------
 
 Write-Host ""
 Write-Host "Signing MSI..."

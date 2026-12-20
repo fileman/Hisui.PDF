@@ -43,6 +43,7 @@
       <ComponentGroupRef Id="TessdataFiles" />
       <ComponentRef Id="PdfDocumentIcon" />
       <ComponentRef Id="OpenWithPdf" />
+      <ComponentRef Id="ShellExtDll" />
       <ComponentRef Id="ContextMenuPdf" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
@@ -101,19 +102,51 @@
     </Component>
   </Fragment>
 
-  <!-- ─── Explorer right-click "Open with Hisui PDF" (also shown when several PDFs are selected;
-         the "Open with" submenu is hidden for multi-selection). Explorer runs the command once per file. ─ -->
+  <!-- ─── Explorer right-click: "Hisui PDF" submenu on PDFs (classic menu: Windows 10, and "Show more options" on
+         Windows 11). Explorer runs the chosen command once per selected file; the app coalesces the merge and batch
+         launches, skips non-PDF arguments and opens a lone merged file normally, so every item is always shown.
+         Subkeys are listed in name order, hence the numeric prefixes; CommandFlags 0x20 = separator before.
+         Labels are "@dll,-id" strings from the resource-only Hisui.Pdf.ShellExt.dll (src/Hisui.Pdf.ShellExt/src/
+         Resources.rc), so Explorer shows them in Italian for an Italian UI language and in English otherwise.
+         No MultiSelectModel, on purpose: Explorer then hides the submenu above 15 selected files. Each selected file
+         starts an app process of its own, all at once; with the limit lifted, 200 files would start 200 processes
+         together (each loads the runtime and hands its file to the first within 10 s, or opens a window of its own),
+         which has not been shown to stay safe. Bigger selections go through Batch processing in the app. ─ -->
   <Fragment>
+    <Component Id="ShellExtDll" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="HisuiShellExtDll" Source="..\..\bin\shellext\x64\Release\Hisui.Pdf.ShellExt.dll" KeyPath="yes" />
+    </Component>
     <Component Id="ContextMenuPdf" Directory="INSTALLFOLDER" Guid="*">
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Open" Name="MUIVerb" Type="string" Value="Open with Hisui PDF" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Open" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.Open\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; &quot;%1&quot;" KeyPath="yes" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToWord" Name="MUIVerb" Type="string" Value="Convert to Word with Hisui PDF" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToWord" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToWord\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert docx &quot;%1&quot;" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages" Name="MUIVerb" Type="string" Value="Convert to images with Hisui PDF" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
-      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf.ToImages\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert png &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf" Name="MUIVerb" Type="string" Value="Hisui PDF" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf" Name="Icon" Type="string" Value="[INSTALLFOLDER]Hisui.Pdf.App.exe,0" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf" Name="SubCommands" Type="string" Value="" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\01Open" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-101" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\01Open\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; &quot;%1&quot;" KeyPath="yes" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\02Word" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-102" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\02Word" Name="CommandFlags" Type="integer" Value="32" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\02Word\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert docx &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\03Excel" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-103" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\03Excel\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert xlsx &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\04PowerPoint" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-104" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\04PowerPoint\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert pptx &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\05Text" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-105" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\05Text\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert txt &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\06Images" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-106" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\06Images\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --convert png &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\07Merge" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-107" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\07Merge" Name="CommandFlags" Type="integer" Value="32" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\07Merge\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --merge &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\08Compress" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-108" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\08Compress\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --compress &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\09Ocr" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-109" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\09Ocr\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --ocr &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\10PdfA" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-110" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\10PdfA\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --pdfa &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\11Print" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-111" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\11Print\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --print &quot;%1&quot;" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\12Batch" Name="MUIVerb" Type="string" Value="@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-112" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\12Batch" Name="CommandFlags" Type="integer" Value="32" />
+      <RegistryValue Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\HisuiPdf\shell\12Batch\command" Type="string" Value="&quot;[INSTALLFOLDER]Hisui.Pdf.App.exe&quot; --batch &quot;%1&quot;" />
     </Component>
   </Fragment>
 

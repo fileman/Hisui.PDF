@@ -213,11 +213,12 @@ internal static class ToolDialogs
 
     // ── Batch ─────────────────────────────────────────────────────────────────
 
-    public static async Task<BatchRequest?> PromptBatchAsync(Window owner)
+    /// <param name="initial">Files listed when the dialog opens (the command line's <c>--batch</c>), duplicates once.</param>
+    public static async Task<BatchRequest?> PromptBatchAsync(Window owner, IReadOnlyList<string> initial)
     {
         var loc = Localizer.Instance;
         var dialog = new FormDialog(loc["Batch.Title"], 560);
-        var files = new ObservableCollection<string>();
+        var files = new ObservableCollection<string>(initial.Distinct(StringComparer.OrdinalIgnoreCase));
         var list = dialog.Add(loc["Batch.Files"], new ListBox
         {
             ItemsSource = files, Height = 180,

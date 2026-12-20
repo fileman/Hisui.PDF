@@ -41,6 +41,19 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: tests\Hisui.Pdf.App.Tests\bin\Release\net10.0\Hisui.Pdf.App.Tests.exe
 
+      # Explorer menu labels: resource-only C++ project (not in the .slnx), built with Visual Studio's MSBuild so it
+      # can't rot between releases (the MSI installs its output).
+      - name: Build Hisui.Pdf.ShellExt
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild with the C++ toolset not found' }
+          & $msbuild src\Hisui.Pdf.ShellExt\Hisui.Pdf.ShellExt.vcxproj -nologo -v:m -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path bin\shellext\x64\Release\Hisui.Pdf.ShellExt.dll)) { throw 'Hisui.Pdf.ShellExt.dll not built' }
+
       - name: Upload test logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v6

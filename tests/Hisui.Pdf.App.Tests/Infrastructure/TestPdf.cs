@@ -10,6 +10,30 @@ public static class TestPdf
     /// <summary>A4 portrait pages, each visually distinct; encrypted with <paramref name="openPassword"/> when given.</summary>
     public static byte[] Create(int pageCount, string? openPassword = null) => Create(Enumerable.Repeat(false, pageCount), openPassword);
 
+    /// <summary>A PDF encrypted with permissions only: no open password, an owner password, printing and copying
+    /// refused.</summary>
+    public static byte[] CreateRestricted(int pageCount)
+    {
+        using var document = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(Create(pageCount)), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Modify);
+        document.SecuritySettings.OwnerPassword = "owner";
+        document.SecuritySettings.PermitPrint = false;
+        document.SecuritySettings.PermitExtractContent = false;
+        using var stream = new MemoryStream();
+        document.Save(stream);
+        return stream.ToArray();
+    }
+
+    /// <summary>A PDF encrypted with no open password and every permission granted (an owner password, nothing
+    /// refused): encrypted, yet restricted in nothing.</summary>
+    public static byte[] CreateEncryptedUnrestricted(int pageCount)
+    {
+        using var document = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(Create(pageCount)), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Modify);
+        document.SecuritySettings.OwnerPassword = "owner";
+        using var stream = new MemoryStream();
+        document.Save(stream);
+        return stream.ToArray();
+    }
+
     /// <summary>One A4 page per entry, landscape where the entry is true.</summary>
     public static byte[] Create(IEnumerable<bool> landscape, string? openPassword = null)
     {

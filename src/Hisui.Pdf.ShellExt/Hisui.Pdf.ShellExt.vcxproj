@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Resource-only DLL (x64, no code, no entry point, no exports) with the labels of Explorer's classic "Hisui PDF"
+  submenu: English and Italian string tables plus version info (src/Resources.rc). Installed by the MSI, which points
+  each verb's MUIVerb at it ("@...\Hisui.Pdf.ShellExt.dll,-<id>").
+
+  Not part of Hisui.Pdf.slnx (dotnet build can't build a .vcxproj): build it with Visual Studio's MSBuild before the MSI:
+    msbuild src\Hisui.Pdf.ShellExt\Hisui.Pdf.ShellExt.vcxproj -p:Configuration=Release -p:Platform=x64 -p:HisuiVersion=1.2.3
+  Output: bin\shellext\x64\<Configuration>\Hisui.Pdf.ShellExt.dll (Product.wxs takes the Release one).
+  Needs the C++ build tools and a Windows 10/11 SDK (rc.exe, link.exe, winres.h). HisuiVersion is the app's X.Y.Z
+  (default 1.0.0); the DLL's file version is X.Y.Z.0.
+-->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{2CEF7C1A-834F-4AB9-85B6-99AC3DA931EA}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>HisuiPdfShellExt</RootNamespace>
+    <!-- 10.0 = the newest Windows 10/11 SDK installed. -->
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <!-- The installed Visual Studio's default toolset (v143 with VS 2022 on windows-latest, newer with later VS). -->
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\bin\shellext\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)obj\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>Hisui.Pdf.ShellExt</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+    <GenerateManifest>false</GenerateManifest>
+    <HisuiVersion Condition="'$(HisuiVersion)' == ''">1.0.0</HisuiVersion>
+    <HisuiFileVersion>$(HisuiVersion).0</HisuiFileVersion>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <!-- Resources only: no entry point, no CRT, no import libraries. -->
+    <Link>
+      <NoEntryPoint>true</NoEntryPoint>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
+      <AdditionalDependencies></AdditionalDependencies>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ResourceCompile Include="src\Resources.rc" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+
+  <!-- Version.g.h: the four-part file version for Resources.rc's VERSIONINFO, rewritten only when it changes. -->
+  <Target Name="HisuiWriteVersionHeader" BeforeTargets="ResourceCompile">
+    <MakeDir Directories="$(IntDir)" />
+    <WriteLinesToFile File="$(IntDir)Version.g.h" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="#pragma once;#define HISUI_VERSION_COMMA $(HisuiFileVersion.Replace('.', ','));#define HISUI_VERSION_STR &quot;$(HisuiFileVersion)&quot;" />
+  </Target>
+</Project>

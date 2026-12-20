@@ -1,0 +1,80 @@
+// Labels of Explorer's classic "Hisui PDF" submenu on PDFs. Product.wxs sets each verb's MUIVerb to
+// "@[INSTALLFOLDER]Hisui.Pdf.ShellExt.dll,-<id>" with the ids below, so Explorer loads the string table matching the
+// user's UI language: Italian for any Italian UI, English for every other.
+// Both tables are SUBLANG_NEUTRAL (any it-* / en-* matches) and neither is LANG_NEUTRAL: the resource loader takes a
+// LANG_NEUTRAL table before it tries the UI languages, so Italian users would get English.
+
+#include <winres.h>
+
+// HISUI_VERSION_COMMA (e.g. 1,2,3,0) and HISUI_VERSION_STR (e.g. "1.2.3.0"): written into $(IntDir) by the project
+// from HisuiVersion (target HisuiWriteVersionHeader).
+#include "Version.g.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION HISUI_VERSION_COMMA
+ PRODUCTVERSION HISUI_VERSION_COMMA
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004b0"
+        BEGIN
+            VALUE "CompanyName", "Hisui"
+            VALUE "FileDescription", "Hisui PDF Explorer menu labels"
+            VALUE "FileVersion", HISUI_VERSION_STR
+            VALUE "InternalName", "Hisui.Pdf.ShellExt"
+            VALUE "LegalCopyright", "Copyright (C) Hisui"
+            VALUE "OriginalFilename", "Hisui.Pdf.ShellExt.dll"
+            VALUE "ProductName", "Hisui PDF"
+            VALUE "ProductVersion", HISUI_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0000, 1200
+    END
+END
+
+// Ids: Product.wxs, ...\shell\HisuiPdf\shell\<NN><Name>\MUIVerb. \x2026 is the ellipsis.
+
+LANGUAGE LANG_ENGLISH, SUBLANG_NEUTRAL
+
+STRINGTABLE
+BEGIN
+    101 L"Open"
+    102 L"Convert to Word"
+    103 L"Convert to Excel"
+    104 L"Convert to PowerPoint"
+    105 L"Convert to text"
+    106 L"Convert to images"
+    107 L"Merge selected files"
+    108 L"Compress"
+    109 L"Make searchable (OCR)"
+    110 L"Convert to PDF/A-2b"
+    111 L"Print"
+    112 L"Batch processing\x2026"
+END
+
+LANGUAGE LANG_ITALIAN, SUBLANG_NEUTRAL
+
+STRINGTABLE
+BEGIN
+    101 L"Apri"
+    102 L"Converti in Word"
+    103 L"Converti in Excel"
+    104 L"Converti in PowerPoint"
+    105 L"Converti in testo"
+    106 L"Converti in immagini"
+    107 L"Unisci i file selezionati"
+    108 L"Comprimi"
+    109 L"Rendi ricercabile (OCR)"
+    110 L"Converti in PDF/A-2b"
+    111 L"Stampa"
+    112 L"Elaborazione multipla\x2026"
+END

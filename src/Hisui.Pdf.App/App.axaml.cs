@@ -84,14 +84,13 @@ public partial class App : Application
             // The line above is posted at Background priority, so it also counts work queued behind the first frame.
             // The marks time the steps in between and the frame actually drawn ("frame": its composition batch
             // rendered); with a file on the command line a second line times its first page ("page").
-            // A file to open is any argument but a "--convert docx|txt|png" pair, as MainWindow.OpenArgs reads them
-            // (a missing or failing one ends the marks: StartupMarks.PageAbandoned).
-            var startArgs = desktop.Args ?? [];
-            for (var i = 0; i < startArgs.Length; i++)
-            {
-                if (startArgs[i] == "--convert" && i + 1 < startArgs.Length && startArgs[i + 1] is "docx" or "txt" or "png") i++;
-                else StartupMarks.ExpectPage = true;
-            }
+            // A file to open is one an open, convert or print action takes, as CommandLineActions reads them (a missing or
+            // failing one ends the marks: StartupMarks.PageAbandoned).
+            var launchLog = _host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Launch");
+            Action<string> ignoredArgument = argument => launchLog.LogWarning("Command line: {Argument} ignored", argument);
+            SingleInstance.Log = line => launchLog.LogWarning("{Line}", line); // e.g. the pipe could not be served
+            var startActions = CommandLineActions.Parse(desktop.Args ?? [], ignoredArgument);
+            StartupMarks.ExpectPage = CommandLineActions.OpensPage(startActions);
             StartupMarks.Log = line => startupLog.LogInformation("{Marks}", line);
             window.Opened += (_, _) =>
             {
@@ -122,15 +121,19 @@ public partial class App : Application
             if (settings.Settings.CheckForUpdates)
                 window.Opened += (_, _) => _ = window.CurrentView?.CheckForUpdatesAsync(manual: false);
 
-            // "Open with" / command-line: open every file passed (the first reuses the empty startup tab).
-            window.OpenArgs(desktop.Args ?? []);
+            // "Open with" / command-line: run every action passed (the first file reuses the empty startup tab). Explorer's
+            // classic menu launches once per file: the merge and batch launches that arrive together, this one and those
+            // forwarded by single instance, run as one (LaunchCoalescer). Everything here is on the UI thread.
+            var launches = new LaunchCoalescer(
+                (delay, callback) => Avalonia.Threading.DispatcherTimer.RunOnce(callback, delay),
+                action => (MainWindow.Active ?? window).RunLaunch(action));
+            foreach (var action in startActions) launches.Add(action);
 
             // Arguments forwarded by later launches (single instance) open as extra tabs here.
             SingleInstance.Received = args => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                var target = MainWindow.Active ?? window;
-                target.Bring();
-                target.OpenArgs(args);
+                (MainWindow.Active ?? window).Bring();
+                foreach (var action in CommandLineActions.Parse(args, ignoredArgument)) launches.Add(action);
             });
 
             StartupMarks.Mark("show"); // the lifetime shows MainWindow right after this method returns

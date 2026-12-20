@@ -18,8 +18,9 @@ public partial class MainViewModel
     /// <summary>Set by the view: the OCR languages dialog; returns the languages to use (null = cancelled).</summary>
     public Func<IOcrLanguageStore, IReadOnlyList<string>, Task<IReadOnlyList<string>?>>? PromptOcrLanguagesAsync { get; set; }
 
-    /// <summary>Set by the view: files, action and output folder for a batch run (null = cancelled).</summary>
-    public Func<Task<BatchRequest?>>? PromptBatchAsync { get; set; }
+    /// <summary>Set by the view: files, action and output folder for a batch run (null = cancelled); the dialog starts
+    /// with the files passed.</summary>
+    public Func<IReadOnlyList<string>, Task<BatchRequest?>>? PromptBatchAsync { get; set; }
 
     /// <summary>OCR languages in use, e.g. ["ita", "eng"]: only installed ones (falls back to the bundled pair).</summary>
     private IReadOnlyList<string> OcrLanguages
@@ -49,9 +50,13 @@ public partial class MainViewModel
 
     /// <summary>Runs one action over many files, writing the results into a folder; a failure skips only that file.</summary>
     [RelayCommand]
-    private async Task BatchAsync()
+    private Task BatchAsync() => BatchFilesAsync([]);
+
+    /// <summary>The batch run with its dialog listing <paramref name="files"/> first (the command line's
+    /// <c>--batch</c>).</summary>
+    public async Task BatchFilesAsync(IReadOnlyList<string> files)
     {
-        if (PromptBatchAsync is null || await PromptBatchAsync() is not { Files.Count: > 0 } request) return;
+        if (PromptBatchAsync is null || await PromptBatchAsync(files) is not { Files.Count: > 0 } request) return;
         var report = new StringBuilder();
         var done = 0;
         await RunBusyAsync(_loc["Batch.Running"], async ct =>
@@ -64,13 +69,12 @@ public partial class MainViewModel
                 StatusMessage = _loc.Format("Batch.Progress", i + 1, request.Files.Count, Path.GetFileName(file));
                 try
                 {
-                    var bytes = await File.ReadAllBytesAsync(file, ct);
-                    if (await _security.IsEncryptedAsync(bytes, ct)) { report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]); continue; }
-                    // As on open: permissions only, encrypted where PDFsharp does not apply it -> the tools get PDFium's
-                    // decrypted copy (they would read its content still encrypted), and the result has no restrictions.
-                    var decrypted = await _security.DecryptPermissionsOnlyAsync(bytes, ct);
-                    var (output, ext, note) = await RunBatchActionAsync(request.Action, decrypted ?? bytes, bytes.Length, ct);
-                    if (decrypted is not null) note = note is null ? _loc["Batch.RestrictionsRemoved"] : note + "; " + _loc["Batch.RestrictionsRemoved"];
+                    var (skip, output, ext, note, _) = await RunBatchFileAsync(request.Action, file, skipRestricted: false, ct);
+                    if (skip != BatchFileSkip.None)
+                    {
+                        report.AppendLine("✖ " + Path.GetFileName(file) + ": " + _loc["Batch.Encrypted"]);
+                        continue;
+                    }
                     var target = UniquePath(Path.Combine(request.OutputFolder, name + ext));
                     // Not the open document's: each result carries its own input file's Mark of the Web (rebuilt).
                     var zone = await Task.Run(() => ReadZone(file), ct);
@@ -87,6 +91,35 @@ public partial class MainViewModel
         });
         StatusMessage = _loc.Format("Batch.Done", done, request.Files.Count);
         if (ShowReportAsync is not null && report.Length > 0) await ShowReportAsync(_loc["Batch.Title"], report.ToString());
+    }
+
+    /// <summary>Why <see cref="RunBatchFileAsync"/> left a file alone.</summary>
+    private enum BatchFileSkip { None, Encrypted, Restricted }
+
+    /// <summary>Reads <paramref name="file"/> and runs <paramref name="action"/> on it. Skipped, never prompted: a file
+    /// that needs a password (<see cref="BatchFileSkip.Encrypted"/>), and with <paramref name="skipRestricted"/> one
+    /// encrypted with permissions only that refuses something (<see cref="BatchFileSkip.Restricted"/>: its result would
+    /// have none of its restrictions; a batch run writes it with a note instead). <c>Unchanged</c>: the output is the input as read
+    /// (nothing to gain: Compress found no saving, OCR no scanned page).</summary>
+    private async Task<(BatchFileSkip Skip, byte[] Output, string Extension, string? Note, bool Unchanged)> RunBatchFileAsync(
+        BatchAction action, string file, bool skipRestricted, CancellationToken ct)
+    {
+        var bytes = await File.ReadAllBytesAsync(file, ct);
+        // One read answers both: RequiresOpenPassword is what IsEncryptedAsync answers.
+        var security = await _security.ReadSecurityInfoAsync(bytes, null, ct);
+        if (security.RequiresOpenPassword) return (BatchFileSkip.Encrypted, [], "", null, false);
+        // Restricted: encrypted and refusing something, or encrypted in a way not read (nothing known to grant all).
+        if (skipRestricted && security.IsEncrypted && (!security.Known || security.Permissions != PdfPermissions.All))
+            return (BatchFileSkip.Restricted, [], "", null, false);
+        // As on open: permissions only, encrypted where PDFsharp does not apply it -> the tools get PDFium's
+        // decrypted copy (they would read its content still encrypted), and the result has no restrictions.
+        var decrypted = await _security.DecryptPermissionsOnlyAsync(bytes, ct);
+        // Encrypted, yet its permissions were not read (PDFsharp saw no /Encrypt): restricted for all we know.
+        if (skipRestricted && decrypted is not null && !security.IsEncrypted) return (BatchFileSkip.Restricted, [], "", null, false);
+        var input = decrypted ?? bytes;
+        var (output, ext, note) = await RunBatchActionAsync(action, input, bytes.Length, ct);
+        if (decrypted is not null) note = note is null ? _loc["Batch.RestrictionsRemoved"] : note + "; " + _loc["Batch.RestrictionsRemoved"];
+        return (BatchFileSkip.None, output, ext, note, ReferenceEquals(output, input));
     }
 
     /// <param name="fileLength">Length of the input file (<paramref name="pdf"/> may be a decrypted copy of it): what

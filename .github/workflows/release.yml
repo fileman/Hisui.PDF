@@ -104,6 +104,12 @@ jobs:
           # the updater reads the version from the MSI name
           $v = $env:BUILD_VERSION
           dotnet publish $env:PROJECT /p:PublishProfile=win-x64 -p:Version="$v"
+          # Explorer menu labels (resource-only DLL, Visual Studio's MSBuild): bin/shellext/x64/Release/Hisui.Pdf.ShellExt.dll, installed by the MSI
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild with the C++ toolset not found' }
+          & $msbuild src/Hisui.Pdf.ShellExt/Hisui.Pdf.ShellExt.vcxproj -nologo -v:m -p:Configuration=Release -p:Platform=x64 -p:HisuiVersion="$v"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Setup.exe elevates before running the MSI (AppLocker blocks unsigned MSIs for standard users);
           # it builds the MSI too via ProjectReference
           dotnet build src/Hisui.Pdf.Setup.Win/Hisui.Pdf.Setup.Win.wixproj -c Release -p:Version="$v"

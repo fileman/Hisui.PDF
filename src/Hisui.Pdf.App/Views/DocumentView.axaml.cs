@@ -76,7 +76,7 @@ public partial class DocumentView : UserControl
         viewModel.PromptProfileAsync = (initial, title, check) => ConformanceDialog.ShowAsync(Owner, initial, title, check);
         viewModel.PromptSignatureAsync = (invisible, certifyRefusal) => ToolDialogs.PromptSignatureAsync(Owner, _signatures, invisible, certifyRefusal);
         viewModel.PromptOcrLanguagesAsync = (store, current) => ToolDialogs.PromptOcrLanguagesAsync(Owner, store, current);
-        viewModel.PromptBatchAsync = () => ToolDialogs.PromptBatchAsync(Owner);
+        viewModel.PromptBatchAsync = files => ToolDialogs.PromptBatchAsync(Owner, files);
         viewModel.PromptProtectAsync = () => SecurityDialogs.PromptProtectAsync(Owner);
         viewModel.ShowSecurityAsync = summary => SecurityDialogs.ShowSecurityAsync(Owner, summary);
         viewModel.PromptSanitizeAsync = (report, encrypted) => SecurityDialogs.PromptSanitizeAsync(Owner, report, encrypted);
@@ -1218,7 +1218,11 @@ public partial class DocumentView : UserControl
 
     // ── Print ─────────────────────────────────────────────────────────────────
 
-    private async void OnPrintClick(object? sender, RoutedEventArgs e)
+    private async void OnPrintClick(object? sender, RoutedEventArgs e) => await PrintAsync();
+
+    /// <summary>Shows the print dialog for the document (the File menu's Print, Ctrl+P, the command line's
+    /// <c>--print</c>) and prints what it is given. Never throws: an error shows on the status line.</summary>
+    public async Task PrintAsync()
     {
         if (DataContext is not MainViewModel vm || !vm.IsDocumentLoaded) return;
         try

@@ -265,18 +265,70 @@ public partial class MainWindow : Window
     private static DocumentView? ViewOf(TabItem? item) => item?.Tag as DocumentView;
 
     // Context-menu conversions can arrive together (one launch per selected file): ask for save locations one at a time.
+    // Print dialogs take turns the same way.
     private static readonly SemaphoreSlim ConvertGate = new(1, 1);
 
-    /// <summary>Handles command-line arguments: files to open, optionally preceded by <c>--convert docx|txt|png</c>
-    /// (open the file, then export it).</summary>
-    public void OpenArgs(IReadOnlyList<string> args)
+    // Command-line work that runs on a tab's view model (compress, OCR, PDF/A, batch): one job at a time, so a job never
+    // finds its tab busy with the previous one (RunBusyAsync would skip it).
+    private static readonly SemaphoreSlim WorkGate = new(1, 1);
+
+    /// <summary>Runs one command-line action (<see cref="CommandLineActions"/>, joined by <see cref="LaunchCoalescer"/>)
+    /// in this window: open, convert (open, then ask where to save), print (open, then the print dialog), merge (one new
+    /// unsaved document; one file opens as itself), compress / OCR / PDF/A (new files beside the sources), batch (the
+    /// batch dialog with the files listed).</summary>
+    public void RunLaunch(LaunchAction action)
     {
-        string? convert = null;
-        for (var i = 0; i < args.Count; i++)
+        switch (action.Kind)
         {
-            if (args[i] == "--convert" && i + 1 < args.Count && args[i + 1] is "docx" or "txt" or "png") convert = args[++i];
-            else OpenInTabWhenFound(args[i], convert, emptyTabIfMissing: false);
+            case LaunchActionKind.Open:
+                foreach (var file in action.Files) OpenInTabWhenFound(file);
+                break;
+            case LaunchActionKind.Convert:
+                foreach (var file in action.Files) OpenInTabWhenFound(file, action.Format);
+                break;
+            case LaunchActionKind.Print:
+                foreach (var file in action.Files) OpenInTabWhenFound(file, print: true);
+                break;
+            case LaunchActionKind.Merge when action.Files.Count < 2: // nothing to merge: the file opens as itself
+                foreach (var file in action.Files) OpenInTabWhenFound(file);
+                break;
+            case LaunchActionKind.Merge:
+                if (ClaimEmptyTab().DataContext is MainViewModel merged) _ = merged.MergeFilesAsync(action.Files);
+                break;
+            case LaunchActionKind.Compress:
+                _ = RunWorkAsync(vm => vm.ProcessBesideAsync(action.Files, BatchAction.Compress));
+                break;
+            case LaunchActionKind.Ocr:
+                _ = RunWorkAsync(vm => vm.ProcessBesideAsync(action.Files, BatchAction.Ocr));
+                break;
+            case LaunchActionKind.PdfA:
+                _ = RunWorkAsync(vm => vm.ProcessBesideAsync(action.Files, BatchAction.PdfA));
+                break;
+            case LaunchActionKind.Batch:
+                _ = RunWorkAsync(vm => vm.BatchFilesAsync(action.Files));
+                break;
         }
+    }
+
+    /// <summary>Runs <paramref name="work"/> after the command-line jobs before it, on the view model of a tab that is
+    /// not busy (the selected one first, else a new tab), brought forward so its status line shows. Never throws.</summary>
+    private async Task RunWorkAsync(Func<MainViewModel, Task> work)
+    {
+        await WorkGate.WaitAsync();
+        try
+        {
+            var idle = Tabs.Items.OfType<TabItem>().OrderBy(t => ReferenceEquals(t, Tabs.SelectedItem) ? 0 : 1)
+                .FirstOrDefault(t => ViewOf(t) is { DataContext: MainViewModel { IsBusy: false, OpeningPath: null } vm } v
+                                     && (vm.IsDocumentLoaded || !_claimed.Contains(v))); // a claimed empty tab is about to load
+            if (idle is not null) Tabs.SelectedItem = idle;
+            var view = ViewOf(idle) ?? AddTab();
+            if (view.DataContext is MainViewModel target) await work(target);
+        }
+        catch (Exception ex)
+        {
+            _services.GetService<ILogger<MainWindow>>()?.LogError(ex, "A command-line job failed");
+        }
+        finally { WorkGate.Release(); }
     }
 
     // Opens waiting for their existence check, chained so tabs keep the order they were asked in. No link faults (each
@@ -286,7 +338,7 @@ public partial class MainWindow : Window
     /// <summary>Like <see cref="OpenInTab"/>, once a check off the UI thread (a dead network share takes the SMB
     /// timeout to answer) finds <paramref name="path"/>. A missing file opens nothing, or an empty tab with
     /// <paramref name="emptyTabIfMissing"/>. Files are checked at once but open in call order.</summary>
-    public void OpenInTabWhenFound(string path, string? convert = null, bool emptyTabIfMissing = false)
+    public void OpenInTabWhenFound(string path, string? convert = null, bool emptyTabIfMissing = false, bool print = false)
     {
         var found = FileProbe.Shared.ExistsAsync(path);
         var previous = _pendingOpens;
@@ -297,7 +349,7 @@ public partial class MainWindow : Window
             await previous;
             try
             {
-                if (await found) OpenInTab(path, convert);
+                if (await found) OpenInTab(path, convert, print);
                 else
                 {
                     StartupMarks.PageAbandoned();
@@ -312,15 +364,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Opens <paramref name="path"/> in the selected tab when it is empty, otherwise in a new tab, and
-    /// optionally exports it to <paramref name="convert"/>. With no path, adds an empty tab.</summary>
-    public void OpenInTab(string? path = null, string? convert = null)
+    /// optionally exports it to <paramref name="convert"/> or shows the print dialog for it (<paramref name="print"/>).
+    /// With no path, adds an empty tab.</summary>
+    public void OpenInTab(string? path = null, string? convert = null, bool print = false)
     {
-        // A file that is already open (or loading) is brought forward instead of loaded into a second tab. A --convert
-        // request still loads its own copy: the export must not pick up the open tab's unsaved edits.
-        if (path is not null && convert is null && ActivateExisting(path)) return;
+        // A file that is already open (or loading) is brought forward instead of loaded into a second tab. A --convert or
+        // --print request still loads its own copy: the export or the print must not pick up the open tab's unsaved edits.
+        if (path is not null && convert is null && !print && ActivateExisting(path)) return;
         var view = path is null ? AddTab() : ClaimEmptyTab();
         if (path is not null && view.DataContext is MainViewModel vm)
-            _ = OpenAndConvertAsync(vm, path, convert);
+            _ = OpenAndConvertAsync(view, vm, path, convert, print);
     }
 
     /// <summary>Shows a document made in the app (e.g. from images) as an unsaved document in an empty tab.</summary>
@@ -399,13 +452,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private static async Task OpenAndConvertAsync(MainViewModel vm, string path, string? convert)
+    private static async Task OpenAndConvertAsync(DocumentView view, MainViewModel vm, string path, string? convert, bool print)
     {
         await vm.OpenPathAsync(path);
-        if (convert is null || !vm.IsDocumentLoaded) return;
+        if ((convert is null && !print) || !vm.IsDocumentLoaded) return;
 
         await ConvertGate.WaitAsync();
-        try { await vm.ConvertAsync(convert); }
+        try
+        {
+            if (convert is not null) await vm.ConvertAsync(convert);
+            else await view.PrintAsync();
+        }
         finally { ConvertGate.Release(); }
     }
 
