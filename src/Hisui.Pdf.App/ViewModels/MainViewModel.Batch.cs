@@ -116,6 +116,11 @@ public partial class MainViewModel
         var decrypted = await _security.DecryptPermissionsOnlyAsync(bytes, ct);
         // Encrypted, yet its permissions were not read (PDFsharp saw no /Encrypt): restricted for all we know.
         if (skipRestricted && decrypted is not null && !security.IsEncrypted) return (BatchFileSkip.Restricted, [], "", null, false);
+        // Permissions only, encrypted where PDFsharp applies it: it reads the file, but opens it for changes only with
+        // the owner password, which Compress, PDF/A and OCR need. They get the copy decrypted with the empty open
+        // password (PDFium's, the whole file), and the result has no restrictions either.
+        if (decrypted is null && security.IsEncrypted && action is BatchAction.Ocr or BatchAction.Compress or BatchAction.PdfA)
+            decrypted = await _security.DecryptAsync(bytes, "", ct);
         var input = decrypted ?? bytes;
         var (output, ext, note) = await RunBatchActionAsync(action, input, bytes.Length, ct);
         if (decrypted is not null) note = note is null ? _loc["Batch.RestrictionsRemoved"] : note + "; " + _loc["Batch.RestrictionsRemoved"];

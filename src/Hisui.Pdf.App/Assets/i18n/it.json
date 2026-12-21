@@ -1035,7 +1035,7 @@
   "Launch.Suffix.PdfA": " (PDF-A-2b)",
   "Launch.NoGain": "già compatto, nessuna copia scritta",
   "Launch.NoScans": "nessuna pagina scansionata, nessuna copia scritta",
-  "Launch.Restricted": "ha restrizioni sui permessi, saltato: la copia non le manterrebbe. Elaborazione multipla può comunque provarci, senza restrizioni",
+  "Launch.Restricted": "ha restrizioni sui permessi, saltato: la copia non le manterrebbe. Elaborazione multipla lo elabora, scrivendo una copia senza restrizioni",
   "Launch.MergedTitle": "{0} (unito).pdf",
   "Launch.Merged": "{0} file uniti: {1} pagine (non ancora salvato)",
   "Launch.MergeSkipped": "Esclusi: {0}",

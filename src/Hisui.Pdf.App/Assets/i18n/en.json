@@ -1035,7 +1035,7 @@
   "Launch.Suffix.PdfA": " (PDF-A-2b)",
   "Launch.NoGain": "already compact, no copy written",
   "Launch.NoScans": "no scanned pages, no copy written",
-  "Launch.Restricted": "has permission restrictions, skipped: the copy would not keep them. Batch processing can still try, without the restrictions",
+  "Launch.Restricted": "has permission restrictions, skipped: the copy would not keep them. Batch processing handles it, writing a copy without the restrictions",
   "Launch.MergedTitle": "{0} (merged).pdf",
   "Launch.Merged": "{0} files merged: {1} pages (not saved yet)",
   "Launch.MergeSkipped": "Left out: {0}",

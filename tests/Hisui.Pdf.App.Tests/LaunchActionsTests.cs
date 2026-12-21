@@ -204,16 +204,19 @@ public class LaunchActionsTests(UiSession ui)
         }
     });
 
+    /// <summary>Batch processing handles a file with permission restrictions only (owner password, which PDFsharp reads
+    /// but opens for changes only with that password): each action writes its result, the PDF ones from the decrypted
+    /// copy, without the restrictions, and say so.</summary>
     [Theory]
     [InlineData(BatchAction.Compress)]
     [InlineData(BatchAction.Ocr)]
     [InlineData(BatchAction.PdfA)]
     [InlineData(BatchAction.Text)]
-    public Task Batch_DoesNotSkipARestrictedFile(BatchAction action) => ui.RunAsync(async () =>
+    public Task Batch_HandlesARestrictedFile(BatchAction action) => ui.RunAsync(async () =>
     {
         using var services = Services();
         using var temp = new TempFolder();
-        var file = temp.Write("restricted.pdf", TestPdf.CreateRestricted(1));
+        var file = temp.Write("restricted.pdf", TestPdf.CreateRestricted(2));
         var output = Directory.CreateDirectory(Path.Combine(temp.Path, "out")).FullName;
         var vm = services.GetRequiredService<MainViewModel>();
         vm.PromptBatchAsync = _ => Task.FromResult<BatchRequest?>(new BatchRequest([file], action, output));
@@ -223,12 +226,48 @@ public class LaunchActionsTests(UiSession ui)
         {
             await vm.BatchFilesAsync([]);
 
-            // The batch runs its action on the file, as before, never the Explorer skip. (How that run ends is the
-            // batch's own behaviour, unchanged here: Compress and PDF/A currently stop at PDFsharp's owner-password check.)
             Assert.NotNull(report);
-            Assert.Contains("restricted.pdf", report);
+            Assert.StartsWith("✔ restricted.pdf", report);
             Assert.DoesNotContain("Launch.Restricted", report);
-            if (action is BatchAction.Ocr or BatchAction.Text) Assert.Single(Directory.GetFiles(output));
+            Assert.DoesNotContain("owner password", report, StringComparison.OrdinalIgnoreCase);
+            var written = Assert.Single(Directory.GetFiles(output));
+            if (action is BatchAction.Text) return;
+            Assert.Contains("Batch.RestrictionsRemoved", report);
+            var security = services.GetRequiredService<Hisui.Pdf.Core.Abstractions.IPdfSecurityService>();
+            var result = await File.ReadAllBytesAsync(written, TestContext.Current.CancellationToken);
+            Assert.False((await security.ReadSecurityInfoAsync(result)).IsEncrypted);
+            using var doc = PdfSharp.Pdf.IO.PdfReader.Open(new MemoryStream(result), PdfSharp.Pdf.IO.PdfDocumentOpenMode.Modify);
+            Assert.Equal(2, doc.PageCount);
+        }
+        finally
+        {
+            vm.Close();
+        }
+    });
+
+    /// <summary>A file that needs an open password is still skipped by Batch processing, never prompted for.</summary>
+    [Theory]
+    [InlineData(BatchAction.Compress)]
+    [InlineData(BatchAction.PdfA)]
+    public Task Batch_SkipsAFileThatNeedsAnOpenPassword(BatchAction action) => ui.RunAsync(async () =>
+    {
+        using var services = Services();
+        using var temp = new TempFolder();
+        var file = temp.Write("locked.pdf", TestPdf.Create(1, openPassword: "pw"));
+        var output = Directory.CreateDirectory(Path.Combine(temp.Path, "out")).FullName;
+        var vm = services.GetRequiredService<MainViewModel>();
+        var asked = false;
+        vm.RequestPasswordAsync = () => { asked = true; return Task.FromResult<string?>("pw"); };
+        vm.PromptBatchAsync = _ => Task.FromResult<BatchRequest?>(new BatchRequest([file], action, output));
+        string? report = null;
+        vm.ShowReportAsync = (_, text) => { report = text; return Task.CompletedTask; };
+        try
+        {
+            await vm.BatchFilesAsync([]);
+
+            Assert.False(asked);
+            Assert.Equal("✖ locked.pdf: Batch.Encrypted", report?.Trim());
+            Assert.Empty(Directory.GetFiles(output));
         }
         finally
         {
