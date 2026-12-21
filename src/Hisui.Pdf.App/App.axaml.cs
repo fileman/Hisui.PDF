@@ -139,6 +139,8 @@ public partial class App : Application
             StartupMarks.Mark("show"); // the lifetime shows MainWindow right after this method returns
             desktop.Exit += async (_, _) =>
             {
+                // First: a launch arriving from now on would be taken and then lost with the windows gone; it runs on its own.
+                SingleInstance.Stop();
                 (settings as SettingsService)?.Flush(); // settings are written in the background: finish before exiting
                 MainViewModel.FlushRecovery(TimeSpan.FromSeconds(5)); // the closed tabs' copies are deleted in the background too
                 await _host.StopAsync();
