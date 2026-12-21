@@ -22,6 +22,7 @@ public static class SingleInstance
     private static List<string[]>? _pending = [];
     private static Action<string[]>? _received;
     private static Mutex? _mutex;
+    private static readonly CancellationTokenSource Listening = new();
 
     /// <summary>Set once the UI is ready; arguments that arrived earlier are delivered immediately.</summary>
     public static Action<string[]>? Received
@@ -73,7 +74,7 @@ public static class SingleInstance
         _mutex = new Mutex(true, Id, out var created);
         if (created)
         {
-            _ = Task.Run(() => ListenAsync(Id, Deliver, CancellationToken.None));
+            _ = Task.Run(() => ListenAsync(Id, Deliver, Listening.Token));
             return true;
         }
 
@@ -83,6 +84,12 @@ public static class SingleInstance
         // while. If the primary never takes them, run as an independent instance rather than dropping the files.
         return !Forward(Id, args, HandOverTimeout);
     }
+
+    /// <summary>Stops serving the pipe; the app calls it as it exits, once its windows are gone. A later launch is then
+    /// not taken here, where its files would be lost, but runs on its own; a line read after this is not delivered.
+    /// A line delivered just before it is still answered, and its post to the UI thread may then never run: that
+    /// window is now as short as the exit's start, no longer the whole exit.</summary>
+    public static void Stop() => Listening.Cancel();
 
     /// <summary>Hands <paramref name="args"/> to the instance serving <paramref name="pipeName"/>. True once that instance
     /// has answered that it took them; false when it could not be reached or refused within <paramref name="timeout"/>
@@ -132,29 +139,66 @@ public static class SingleInstance
         return await reader.ReadLineAsync(cts.Token) == Taken;
     }
 
-    private static NamedPipeServerStream CreateServer(string pipeName, bool first) =>
-        new(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+    /// <summary>How many connections the primary serves at once. One that sends nothing keeps its place for up to
+    /// <see cref="HandOverTimeout"/>; past this many, the next connection waits for a place (still connected, so the pipe
+    /// name stays taken) before another instance is made. A process that opens the pipe over and over can then delay
+    /// later launches, never make the primary create instances without end (until kernel memory or the pipe's limit runs
+    /// out, which once ended ListenAsync for good, and every later launch ran on its own).</summary>
+    public const int MaxServing = 32;
+
+    /// <summary>The longest pause between attempts to make a server instance while the pipe has none left to give.</summary>
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(2);
+
+    private static NamedPipeServerStream CreateServer(string pipeName, bool first, int maxInstances) =>
+        new(pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None));
+
+    /// <summary>Makes the next server instance. While the pipe has no instance left to give (another process of this
+    /// user holds them all) it tries again, less and less often, until it can or <paramref name="ct"/> is cancelled,
+    /// rather than give up serving the pipe for good. With a limit on instances that is "All pipe instances are busy"
+    /// (IOException); with none (the app's), Windows makes instances until kernel memory runs out, and the constructor
+    /// then throws OutOfMemoryException: as transient here as the other, once that process lets them go.</summary>
+    private static async Task<NamedPipeServerStream> CreateNextAsync(string pipeName, int maxInstances, CancellationToken ct)
+    {
+        var delay = TimeSpan.FromMilliseconds(50);
+        var logged = false;
+        while (true)
+        {
+            try { return CreateServer(pipeName, first: false, maxInstances); }
+            catch (Exception ex) when (ex is IOException or OutOfMemoryException)
+            {
+                if (!logged) WriteLog($"Single instance: no pipe instance free ({ex.GetType().Name}); trying again");
+                logged = true;
+            }
+            await Task.Delay(delay, ct);
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
+        }
+    }
 
     /// <summary>Waits for a client on <paramref name="server"/>; a failure (also one ConnectNamedPipe reports at once)
     /// comes out of the task, never out of the call.</summary>
     private static async Task AcceptAsync(NamedPipeServerStream server, CancellationToken ct) => await server.WaitForConnectionAsync(ct);
 
     /// <summary>
-    /// Serves <paramref name="pipeName"/> until <paramref name="ct"/> is cancelled (the app: for as long as the process
-    /// runs), handing each launch's arguments to <paramref name="deliver"/> once. The first server instance must be the
-    /// pipe's first (FirstPipeInstance): a pipe of that name made earlier by another process is never joined. Each next
-    /// instance is created, and waiting, before the one just connected is read, so a burst of launches is served at once
-    /// and the name is never free for another process to take meanwhile. When the pipe can't be served (taken, or
-    /// refused), this instance runs on its own: later launches don't reach it and run on their own too (their
-    /// CurrentUserOnly connection fails, or times out). Internal to the app; public for its tests.
+    /// Serves <paramref name="pipeName"/> until <paramref name="ct"/> is cancelled (the app: until <see cref="Stop"/>, as
+    /// it exits), handing each launch's arguments to <paramref name="deliver"/> once; a line read after that is neither
+    /// delivered nor answered. The first server instance must be the pipe's first (FirstPipeInstance): a pipe of that
+    /// name made earlier by another process is never joined. Each next instance is created, and waiting, before the one
+    /// just connected is read, so a burst of launches is served at once and the name is never free for another process
+    /// to take meanwhile; at most <see cref="MaxServing"/> are served at a time. When the pipe can't be served (taken,
+    /// or refused), this instance runs on its own: later launches don't reach it and run on their own too (their
+    /// CurrentUserOnly connection fails, or times out). <paramref name="maxInstances"/> limits the pipe's instances, for
+    /// tests only (the app's pipe has no limit). Internal to the app; public for its tests.
     /// </summary>
-    public static async Task ListenAsync(string pipeName, Action<string[]> deliver, CancellationToken ct)
+    public static async Task ListenAsync(string pipeName, Action<string[]> deliver, CancellationToken ct,
+        int maxInstances = NamedPipeServerStream.MaxAllowedServerInstances)
     {
-        NamedPipeServerStream? server = null;
+        // Never disposed: ServeAsync calls still running when this returns release their place into it.
+        var places = new SemaphoreSlim(MaxServing, MaxServing);
+        NamedPipeServerStream? server = null, connected = null;
         try
         {
-            server = CreateServer(pipeName, first: true);
+            server = CreateServer(pipeName, first: true, maxInstances);
             var waiting = AcceptAsync(server, ct);
             while (true)
             {
@@ -162,55 +206,77 @@ public static class SingleInstance
                 catch (IOException)
                 {
                     // A client that connected and left at once breaks this instance: replace it, the new one first.
-                    var broken = server;
-                    server = CreateServer(pipeName, first: false);
+                    connected = server;
+                    server = null;
+                    server = await CreateNextAsync(pipeName, maxInstances, ct);
                     waiting = AcceptAsync(server, ct);
+                    var broken = connected;
+                    connected = null;
                     await broken.DisposeAsync();
                     continue;
                 }
-                var connected = server;
+                connected = server;
                 server = null;
+                await places.WaitAsync(ct);
                 try
                 {
-                    server = CreateServer(pipeName, first: false);
+                    server = await CreateNextAsync(pipeName, maxInstances, ct);
                     waiting = AcceptAsync(server, ct);
                 }
-                finally
+                catch
                 {
-                    // On a thread of its own: the read may complete at once, and must not hold up the next client.
-                    _ = Task.Run(() => ServeAsync(connected, deliver));
+                    places.Release();
+                    throw;
                 }
+                var serving = connected;
+                connected = null;
+                // On a thread of its own: the read may complete at once, and must not hold up the next client.
+                _ = Task.Run(() => ServeAsync(serving, deliver, places, ct));
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            if (server is not null) await server.DisposeAsync();
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
             WriteLog($"Single instance: the pipe can't be served ({ex.GetType().Name}: {ex.Message}); running on its own");
+        }
+        finally
+        {
+            // A connection not yet served gets no answer: its launch runs on its own.
+            if (connected is not null) await connected.DisposeAsync();
             if (server is not null) await server.DisposeAsync();
         }
     }
 
     /// <summary>Reads one launch's line, delivers it, answers <see cref="Taken"/>, then waits for the client to close
-    /// (closing first could drop the answer unread). A client that sends nothing gets nothing, within
-    /// <see cref="HandOverTimeout"/>.</summary>
-    private static async Task ServeAsync(NamedPipeServerStream connected, Action<string[]> deliver)
+    /// (closing first could drop the answer unread), and gives its place back. A client that sends nothing gets
+    /// nothing, within <see cref="HandOverTimeout"/>; once <paramref name="stop"/> is cancelled, a line not yet
+    /// delivered never is, and gets no answer.</summary>
+    private static async Task ServeAsync(NamedPipeServerStream connected, Action<string[]> deliver, SemaphoreSlim places,
+        CancellationToken stop)
     {
-        await using (connected)
+        try
         {
-            try
+            await using (connected)
             {
-                using var cts = new CancellationTokenSource(HandOverTimeout);
-                using var reader = new StreamReader(connected, Encoding.UTF8, false, 1024, leaveOpen: true);
-                if (await reader.ReadLineAsync(cts.Token) is not { } line || !line.StartsWith("A:")) return;
-                deliver(line[2..].Split('\t', StringSplitOptions.RemoveEmptyEntries));
-                await connected.WriteAsync(Encoding.ASCII.GetBytes(Taken + "\n"), cts.Token);
-                await connected.FlushAsync(cts.Token);
-                _ = await connected.ReadAsync(new byte[1], cts.Token);
+                try
+                {
+                    using var timeout = new CancellationTokenSource(HandOverTimeout);
+                    using var reading = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, stop);
+                    using var reader = new StreamReader(connected, Encoding.UTF8, false, 1024, leaveOpen: true);
+                    if (await reader.ReadLineAsync(reading.Token) is not { } line || !line.StartsWith("A:")) return;
+                    if (stop.IsCancellationRequested) return; // the app is exiting: the launch runs on its own
+                    deliver(line[2..].Split('\t', StringSplitOptions.RemoveEmptyEntries));
+                    // Delivered: answer even if the app starts exiting now, or the launch would open the files again.
+                    await connected.WriteAsync(Encoding.ASCII.GetBytes(Taken + "\n"), timeout.Token);
+                    await connected.FlushAsync(timeout.Token);
+                    _ = await connected.ReadAsync(new byte[1], timeout.Token);
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException) { /* client vanished: keep listening */ }
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException) { /* client vanished: keep listening */ }
+        }
+        finally
+        {
+            places.Release();
         }
     }
 
